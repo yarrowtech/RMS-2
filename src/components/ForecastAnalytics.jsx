@@ -2771,6 +2771,39 @@ function ProductCleanupView() {
   const [applying, setApplying] = useState(false);
   const [result, setResult] = useState(null);
 
+  // GST backfill — a separate flow from the name/metadata cleanup above:
+  // a barcode created purely from the Stock file (no tax column of its
+  // own) borrows a real tax rate from that barcode's own past sales
+  // history at creation time. If Stock was uploaded before Sales ever
+  // existed, there was nothing to borrow yet, so it got stuck at 0% GST
+  // forever — uploading Sales afterward never goes back and fixes an
+  // already-created product. This is the one-time catch-up for that gap.
+  const [gstPreview, setGstPreview] = useState(null);
+  const [gstError, setGstError] = useState(null);
+  const [gstLoading, setGstLoading] = useState(true);
+  const [gstApplying, setGstApplying] = useState(false);
+  const [gstResult, setGstResult] = useState(null);
+
+  const loadGst = useCallback(() => {
+    setGstLoading(true); setGstError(null);
+    faFetch("/api/forecast-analytics/data-hub/products/gst-backfill/preview")
+      .then(setGstPreview)
+      .catch((e) => setGstError(e.message))
+      .finally(() => setGstLoading(false));
+  }, []);
+
+  const applyGstBackfill = async () => {
+    if (!window.confirm("Backfill GST for products that have a real tax rate in their own past sales history? Products with no sales history at all will be left untouched and still need a manual GST entry.")) return;
+    setGstApplying(true); setGstError(null); setGstResult(null);
+    try {
+      const response = await faFetch("/api/forecast-analytics/data-hub/products/gst-backfill/apply", {
+        method: "POST", body: JSON.stringify({ confirm: true }),
+      });
+      setGstResult(response);
+      loadGst();
+    } catch (e) { setGstError(e.message); } finally { setGstApplying(false); }
+  };
+
   const load = useCallback(() => {
     setLoading(true); setError(null);
     faFetch("/api/forecast-analytics/data-hub/products/enrichment/preview")
@@ -2779,7 +2812,7 @@ function ProductCleanupView() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); loadGst(); }, [load, loadGst]);
 
   const apply = async () => {
     if (!window.confirm("Apply these Raphaaa Product Master improvements? Original imported names will be preserved. Historical bills, stock quantities, barcodes and prices will not change.")) return;
@@ -2849,6 +2882,53 @@ function ProductCleanupView() {
       )}
 
       {result && <div className="fa-panel border-l-4 border-emerald-400 p-5 text-sm text-emerald-800"><b>Cleanup applied.</b> {result.product_names_fixed} product name(s) fixed and {result.products_updated} Product Master record(s) enriched. {result.stock_descriptions_synced > 0 && <>{result.stock_descriptions_synced} stock record(s) were refreshed so HQ Admin&apos;s Store-wise Inventory shows the same name — no re-import needed. </>}Stock quantities, barcodes and prices were not changed.</div>}
+
+      <ErrorBanner message={gstError} />
+
+      <div className="fa-panel p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="max-w-3xl">
+            <h4 className="flex items-center gap-2 text-sm font-bold text-slate-900"><CheckCircle2 size={15} className="text-indigo-600" /> GST backfill</h4>
+            <p className="mt-1 text-xs leading-5 text-slate-500">Fixes products stuck at 0% GST because they were created from the Stock file before any Sales history existed to borrow a real tax rate from. Looks up each affected barcode&apos;s own past sales and applies the real rate found there — a barcode with no sales history at all is left untouched and still needs a manual GST entry.</p>
+          </div>
+          <button onClick={loadGst} disabled={gstLoading || gstApplying} className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"><RefreshCw size={13} /> Refresh</button>
+        </div>
+      </div>
+
+      {gstLoading ? <div className="fa-panel p-8 text-center text-sm text-slate-400">Checking 0% GST products…</div> : gstPreview && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <StatTile label="Products at 0% GST" value={gstPreview.zero_gst_products ?? 0} tone={gstPreview.zero_gst_products ? "rose" : "emerald"} />
+            <StatTile label="Fixable from sales history" value={gstPreview.fixable_from_sales_history ?? 0} tone={gstPreview.fixable_from_sales_history ? "amber" : "emerald"} />
+            <StatTile label="No sales history at all" value={gstPreview.still_no_sales_history ?? 0} />
+          </div>
+
+          {gstPreview.rows?.length > 0 && (
+            <div className="fa-panel overflow-hidden">
+              <div className="border-b border-slate-100 px-5 py-3 text-xs font-bold uppercase tracking-wide text-slate-500">Will be fixed</div>
+              <div className="max-h-[24rem] overflow-auto">
+                <table className="w-full text-sm">
+                  <thead><tr>{["Barcode / SKU", "Product", "Current GST", "Found GST (from sales)"].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2.5 text-left font-bold uppercase">{h}</th>)}</tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {gstPreview.rows.map((row) => (
+                      <tr key={row.product_id}>
+                        <td className="px-4 py-2.5"><span className="block font-mono text-xs text-slate-700">{row.barcode || "—"}</span><span className="text-[10px] text-slate-400">{row.sku || "No SKU"}</span></td>
+                        <td className="px-4 py-2.5 font-semibold text-slate-700">{row.product_name || "—"}</td>
+                        <td className="px-4 py-2.5 text-rose-600 font-bold">0%</td>
+                        <td className="px-4 py-2.5 text-emerald-700 font-bold">{row.found_gst_rate}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <button onClick={applyGstBackfill} disabled={gstApplying || !gstPreview.fixable_from_sales_history} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-50"><CheckCircle2 size={15} /> {gstApplying ? "Applying…" : `Backfill GST for ${gstPreview.fixable_from_sales_history ?? 0} products`}</button>
+        </>
+      )}
+
+      {gstResult && <div className="fa-panel border-l-4 border-emerald-400 p-5 text-sm text-emerald-800"><b>GST backfill applied.</b> {gstResult.products_fixed} product(s) fixed from their own sales history. {gstResult.products_still_zero > 0 && <>{gstResult.products_still_zero} product(s) have no sales history at all and still need a manual GST entry.</>}</div>}
     </div>
   );
 }

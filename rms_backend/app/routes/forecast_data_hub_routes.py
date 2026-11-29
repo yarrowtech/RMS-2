@@ -1641,6 +1641,83 @@ async def apply_product_enrichment(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# GST backfill (Raphaaa only) -- one-time retroactive fix for a specific
+# sequencing gap: a barcode created from the STOCK file (no tax column of
+# its own) borrows a real tax rate from that barcode's past sales history
+# at creation time (see _borrow_tax_rates_from_sales / commit_stock_snapshot
+# above) -- but if Stock was uploaded before Sales had ever been imported,
+# there WAS no sales history yet to borrow from, so the product was created
+# stuck at 0% GST. Uploading Sales afterward never goes back and fixes an
+# already-existing product's gst_rate (sales import only ever CREATES new
+# products for barcodes it's never seen, never updates existing ones), so
+# that 0% silently sticks around forever unless something does this pass.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/products/gst-backfill/preview")
+async def preview_gst_backfill(ctx: TenantCtx = Depends(_raphaaa_enrichment_context)):
+    tenant_id = ctx["tenant_id"]
+    query = {"tenant_id": tenant_id, "source": "data_hub_import", "gst_rate": {"$lte": 0}}
+    zero_gst = await product_collection.find(query).to_list(length=None)
+    barcodes = [_text(p.get("barcode")) for p in zero_gst if _text(p.get("barcode"))]
+    rates_by_barcode = await _borrow_tax_rates_from_sales(tenant_id, barcodes)
+
+    fixable, still_missing = [], 0
+    for p in zero_gst:
+        barcode = _text(p.get("barcode"))
+        rate = rates_by_barcode.get(barcode)
+        if rate:
+            fixable.append({
+                "product_id": str(p["_id"]), "barcode": barcode, "sku": _text(p.get("sku")),
+                "product_name": _text(p.get("product_name")), "current_gst_rate": 0.0, "found_gst_rate": rate,
+            })
+        else:
+            still_missing += 1
+
+    return {
+        "status": "success", "mode": "preview_only",
+        "zero_gst_products": len(zero_gst),
+        "fixable_from_sales_history": len(fixable),
+        "still_no_sales_history": still_missing,
+        "rows": fixable[:PREVIEW_ROWS],
+        "message": "'Fixable' products have at least one past sale with a real tax rate on this barcode to borrow from. 'Still no sales history' means this barcode has never sold even once in this tenant's imported history -- there's genuinely nothing to borrow, and that rate has to be set manually (Edit Product).",
+    }
+
+
+@router.post("/products/gst-backfill/apply")
+async def apply_gst_backfill(payload: ProductEnrichmentRequest, ctx: TenantCtx = Depends(_raphaaa_enrichment_context)):
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="Preview the GST backfill first, then send confirm=true.")
+
+    tenant_id = ctx["tenant_id"]
+    query = {"tenant_id": tenant_id, "source": "data_hub_import", "gst_rate": {"$lte": 0}}
+    zero_gst = await product_collection.find(query).to_list(length=None)
+    barcodes = [_text(p.get("barcode")) for p in zero_gst if _text(p.get("barcode"))]
+    rates_by_barcode = await _borrow_tax_rates_from_sales(tenant_id, barcodes)
+
+    now = datetime.utcnow()
+    updated = 0
+    for p in zero_gst:
+        rate = rates_by_barcode.get(_text(p.get("barcode")))
+        if not rate:
+            continue
+        result = await product_collection.update_one(
+            {"_id": p["_id"], "tenant_id": tenant_id},
+            {"$set": {
+                "gst_rate": rate, "cgst_rate": round(rate / 2, 2), "sgst_rate": round(rate / 2, 2), "igst_rate": rate,
+                "gst_backfilled_at": now, "gst_backfilled_by": ctx.get("admin_id"),
+            }},
+        )
+        updated += result.modified_count
+
+    return {
+        "status": "success", "mode": "applied",
+        "products_scanned": len(zero_gst), "products_fixed": updated,
+        "products_still_zero": len(zero_gst) - updated,
+        "message": "GST was backfilled only for barcodes with a real tax rate found in this tenant's own past sales history. Anything left at 0% has never actually sold before and needs a manual GST entry.",
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Unstitched stock import (Raphaaa only)
 #
 # Cut / unstitched pieces waiting to be stitched: Design No., Department,
