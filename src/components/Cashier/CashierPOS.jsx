@@ -6,7 +6,7 @@ import {
   FaCreditCard, FaTimes, FaPrint, FaSpinner, FaEnvelope,
   FaFileInvoice, FaCheckCircle, FaExclamationTriangle,
   FaQuestionCircle, FaUndo, FaLock, FaWifi, FaClock, FaExchangeAlt, FaCalculator,
-  FaCamera,
+  FaCamera, FaChevronUp, FaChevronDown,
 } from "react-icons/fa";
 import { BrowserMultiFormatReader } from "@zxing/browser";
 import { NotFoundException } from "@zxing/library";
@@ -1922,17 +1922,27 @@ export default function CashierPOS() {
   const scannerFallbackRef = useRef(null);
   const [touchKeyboardTarget, setTouchKeyboardTarget] = useState(null);
   const [touchKeyboardOpen, setTouchKeyboardOpen] = useState(false);
+  const [shortcutsBarOpen, setShortcutsBarOpen] = useState(false);
   const lastInputRef = useRef(null);
 
   useEffect(() => {
     const isEditable = (target) => (target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && !["checkbox", "radio", "button", "submit", "file", "hidden"].includes(target.type))) && !target.readOnly && !target.disabled;
+    // Android/iOS/iPadOS pop up their own native keyboard on focus, so
+    // auto-opening this custom one there used to stack a redundant second
+    // keyboard on top of it. A Windows/Linux touchscreen POS terminal
+    // generally does NOT auto-show any on-screen keyboard in a browser,
+    // so it still needs this to appear by itself -- only skip the
+    // auto-open for the OSes that already handle it natively.
+    const ua = navigator.userAgent || "";
+    const hasNativeMobileKeyboard = /Android|iPhone|iPad|iPod/.test(ua)
+      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPadOS reports as Mac
     const onFocus = (event) => {
       if (!isEditable(event.target)) return;
       lastInputRef.current = event.target;
       setTouchKeyboardTarget(event.target);
     };
     const onPointer = (event) => {
-      if (event.pointerType === "touch" && isEditable(event.target)) {
+      if (!hasNativeMobileKeyboard && event.pointerType === "touch" && isEditable(event.target)) {
         lastInputRef.current = event.target;
         setTouchKeyboardTarget(event.target);
         setTouchKeyboardOpen(true);
@@ -2932,8 +2942,17 @@ export default function CashierPOS() {
         />
       )}
       {touchKeyboardOpen && <TouchKeyboard target={touchKeyboardTarget} onClose={() => setTouchKeyboardOpen(false)} />}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 bg-slate-900 px-4 py-2 text-[11px] font-bold text-white sm:px-6" aria-label="Cashier keyboard shortcuts">
-        <span>F2 Search</span><span>F3 Customer</span><span>F4 Reprint</span><span>F5 Drawer</span><button type="button" onClick={() => { setTerminalNameDraft(getTerminalName()); setTerminalNamePrompt(true); }} className="rounded underline underline-offset-2 hover:text-emerald-300" title="Open terminal and device configuration">F6 Terminal</button><span>F7 Return</span><span>F8 Payment</span><span>Alt+D Discount</span><span>Alt+I Save &amp; print</span><span>Ctrl+7 Hold</span><span>Ctrl+8 Recall</span><button type="button" onClick={() => { const input = lastInputRef.current?.isConnected ? lastInputRef.current : searchRef.current; if (!input) { showToast('Select a text field first', 'error'); return; } setTouchKeyboardTarget(input); setTouchKeyboardOpen(true); input.focus(); }} className="rounded underline underline-offset-2 hover:text-emerald-300">Touch keyboard</button>
+      <div className="bg-slate-900 px-4 py-1.5 sm:px-6">
+        <button type="button" onClick={() => setShortcutsBarOpen(v => !v)}
+          className="flex items-center gap-1.5 text-[11px] font-bold text-slate-300 hover:text-white">
+          {shortcutsBarOpen ? <FaChevronUp size={9} /> : <FaChevronDown size={9} />}
+          Keyboard shortcuts
+        </button>
+        {shortcutsBarOpen && (
+          <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-bold text-white" aria-label="Cashier keyboard shortcuts">
+            <span>F2 Search</span><span>F3 Customer</span><span>F4 Reprint</span><span>F5 Drawer</span><button type="button" onClick={() => { setTerminalNameDraft(getTerminalName()); setTerminalNamePrompt(true); }} className="rounded underline underline-offset-2 hover:text-emerald-300" title="Open terminal and device configuration">F6 Terminal</button><span>F7 Return</span><span>F8 Payment</span><span>Alt+D Discount</span><span>Alt+I Save &amp; print</span><span>Ctrl+7 Hold</span><span>Ctrl+8 Recall</span><button type="button" onClick={() => { const input = lastInputRef.current?.isConnected ? lastInputRef.current : searchRef.current; if (!input) { showToast('Select a text field first', 'error'); return; } setTouchKeyboardTarget(input); setTouchKeyboardOpen(true); input.focus(); }} className="rounded underline underline-offset-2 hover:text-emerald-300">Touch keyboard</button>
+          </div>
+        )}
       </div>
       {reprintOpen && <div className="fixed inset-0 z-[2500] grid place-items-center bg-black/50 p-4" onClick={() => setReprintOpen(false)}><div className="w-full max-w-xl space-y-4 rounded-2xl bg-white p-6" onClick={e => e.stopPropagation()}><h2 className="text-lg font-black">Find a bill to reprint</h2><div className="flex gap-2"><input autoFocus value={reprintSearch} onChange={e => setReprintSearch(e.target.value)} onKeyDown={e => e.key === 'Enter' && findReprintBills()} placeholder="Invoice, customer name or mobile" className="h-11 flex-1 rounded-xl border px-3"/><button onClick={findReprintBills} className="rounded-xl bg-violet-600 px-4 font-bold text-white">Search</button></div><div className="max-h-80 space-y-2 overflow-auto">{reprintBills.map(b => <button key={b.id} onClick={() => reprintBill(b.invoice_no)} className="block w-full rounded-xl border p-3 text-left"><strong>{b.invoice_no}</strong> · {b.customer_name || 'Walking Customer'} · {b.date} · {money(b.net_payable)}</button>)}</div><button onClick={() => setReprintOpen(false)} className="font-bold">Close</button></div></div>}
       {customerOpen && <div className="fixed inset-0 z-[2500] grid place-items-center bg-black/50 p-4" onClick={() => setCustomerOpen(false)}>

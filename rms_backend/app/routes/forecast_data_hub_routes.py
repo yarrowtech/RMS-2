@@ -975,10 +975,14 @@ def _public(row: dict) -> dict:
 
 def _new_product_doc(tenant_id: str, batch_id: str, row: dict, now: datetime) -> dict:
     cats = row["_cats"]
+    # The Sales file carries its own Tax Rate column per line (row["_tax_rate"])
+    # -- previously discarded here, so every product first created from a
+    # sales row silently got 0% GST and then billed with no tax at all.
+    gst_rate = row.get("_tax_rate") or 0.0
     base = {
         "product_name": row["product"],
         "division": row["_division"], "section": row["_section"], "department": row["_department"],
-        "hsn_code": "", "gst_rate": 0.0, "cgst_rate": 0.0, "sgst_rate": 0.0, "igst_rate": 0.0,
+        "hsn_code": "", "gst_rate": gst_rate, "cgst_rate": round(gst_rate / 2, 2), "sgst_rate": round(gst_rate / 2, 2), "igst_rate": gst_rate,
         "sku": "", "base_sku": "", "item_code": row["item_code"],
         "barcode": row["barcode"],
         "design_no": cats[0],
@@ -998,18 +1002,46 @@ def _new_product_doc(tenant_id: str, batch_id: str, row: dict, now: datetime) ->
     return base
 
 
-def _new_product_doc_from_stock(tenant_id: str, batch_id: str, payload: dict, now: datetime) -> dict:
+async def _borrow_tax_rates_from_sales(tenant_id: str, barcodes: List[str]) -> Dict[str, float]:
+    """One batched lookup (not one query per barcode) against already-
+    imported sales history for a real, non-zero tax rate to use for a
+    barcode that's new to the Product Master but not new to this tenant's
+    sales -- instead of silently defaulting a brand-new product to 0% GST
+    just because the Stock file itself has no tax-rate column."""
+    if not barcodes:
+        return {}
+    rates: Dict[str, float] = {}
+    for i in range(0, len(barcodes), STOCK_WRITE_CHUNK):
+        chunk = barcodes[i:i + STOCK_WRITE_CHUNK]
+        cursor = sales_collection.aggregate([
+            {"$match": {"tenant_id": tenant_id, "items.barcode": {"$in": chunk}}},
+            {"$unwind": "$items"},
+            {"$match": {"items.barcode": {"$in": chunk}, "items.tax_rate": {"$gt": 0}}},
+            {"$group": {"_id": "$items.barcode", "tax_rate": {"$first": "$items.tax_rate"}}},
+        ])
+        async for doc in cursor:
+            rates[doc["_id"]] = doc["tax_rate"]
+    return rates
+
+
+def _new_product_doc_from_stock(tenant_id: str, batch_id: str, payload: dict, now: datetime, tax_rate: float = 0.0) -> dict:
     """Same shape as _new_product_doc, sourced from a stock row instead of a
     sales row — for genuinely new stock that has never been sold yet, so the
     Sales import never had a barcode to create it from. product_name starts
     as the barcode itself; enrichment_patch (always applied — this whole
     module is Raphaaa-only) replaces it with a real hierarchy-derived name,
-    the same way a poor sales-side name would be replaced."""
+    the same way a poor sales-side name would be replaced.
+
+    The Stock file itself carries no tax-rate column, so `tax_rate` is
+    whatever the caller could borrow from this barcode's own sales history
+    elsewhere (see commit_stock_snapshot) -- 0.0 if truly nowhere to be
+    found, same as before, which still surfaces via the existing
+    "missing_gst" data-quality flag for manual review."""
     cats = payload.get("_cats") or ["", "", "", "", ""]
     base = {
         "product_name": payload["barcode"],
         "division": payload["division"], "section": payload["section"], "department": payload["department"],
-        "hsn_code": "", "gst_rate": 0.0, "cgst_rate": 0.0, "sgst_rate": 0.0, "igst_rate": 0.0,
+        "hsn_code": "", "gst_rate": tax_rate, "cgst_rate": round(tax_rate / 2, 2), "sgst_rate": round(tax_rate / 2, 2), "igst_rate": tax_rate,
         "sku": payload["sku"], "base_sku": payload["sku"], "item_code": payload.get("item_code", ""),
         "barcode": payload["barcode"],
         "design_no": cats[0],
@@ -1317,6 +1349,17 @@ async def commit_stock_snapshot(
         async for p in product_collection.find({"tenant_id": tenant_id, "barcode": {"$in": chunk}}):
             products_by_barcode[p["barcode"]] = p
 
+    # The Stock file has no tax-rate column of its own -- a barcode that's
+    # genuinely new to the catalogue but was already sold before (its sale
+    # just predates this product ever being created here) may still have a
+    # real tax rate sitting on its past bills. Borrow it from there instead
+    # of defaulting straight to 0%, which used to be silent and permanent.
+    new_from_stock_barcodes = list({
+        row["_product"]["barcode"] for row in usable_rows
+        if row.get("matched_via") == "new_from_stock" and row["_product"]["barcode"] not in products_by_barcode
+    })
+    tax_rate_by_barcode = await _borrow_tax_rates_from_sales(tenant_id, new_from_stock_barcodes)
+
     for row in usable_rows:
         if row.get("matched_via") != "new_from_stock":
             continue
@@ -1330,7 +1373,7 @@ async def commit_stock_snapshot(
         if existing_product:
             row["_product"]["product_name"] = existing_product.get("product_name") or barcode
             continue
-        new_doc = _new_product_doc_from_stock(tenant_id, batch_id, row["_product"], now)
+        new_doc = _new_product_doc_from_stock(tenant_id, batch_id, row["_product"], now, tax_rate=tax_rate_by_barcode.get(barcode, 0.0))
         sku = await _new_rms_sku(tenant_id, new_doc["division"], new_doc["product_name"])
         new_doc["sku"] = new_doc["base_sku"] = sku
         for field in row.get("_varying_rates", []):
