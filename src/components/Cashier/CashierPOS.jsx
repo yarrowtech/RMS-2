@@ -877,6 +877,42 @@ function UpiQrCode({ upiId, storeName, amount, size = 160 }) {
   return <div ref={holderRef} style={{ width: size, height: size }} />;
 }
 
+// Scan-to-view QR for the bill's share link -- the share_url is already
+// generated for every bill (no email/mobile required, just a bare token
+// link), so this is the paperless-counter answer for a customer with
+// neither a phone number nor an email: they scan with their own camera
+// and land straight on the public invoice page, no typing/dictating a
+// long URL by hand.
+function BillLinkQrCode({ url, size = 160 }) {
+  const holderRef = useRef(null);
+  const qrRef = useRef(null);
+
+  useEffect(() => {
+    if (!url || !holderRef.current) return;
+    if (!qrRef.current) {
+      qrRef.current = new QRCodeStyling({
+        width: size,
+        height: size,
+        type: "svg",
+        data: url,
+        margin: 4,
+        qrOptions: { errorCorrectionLevel: "H" },
+        dotsOptions: { type: "square", color: "#0f172a" },
+        cornersSquareOptions: { type: "square", color: "#059669" },
+        cornersDotOptions: { type: "dot", color: "#0f172a" },
+        backgroundOptions: { color: "#ffffff" },
+      });
+      holderRef.current.innerHTML = "";
+      qrRef.current.append(holderRef.current);
+    } else {
+      qrRef.current.update({ data: url, width: size, height: size });
+    }
+  }, [url, size]);
+
+  if (!url) return null;
+  return <div ref={holderRef} style={{ width: size, height: size }} />;
+}
+
 const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, isReturn, items, bill, setBill, summary, onClose, onFinalize, onSaveOffline, saving, originalInvoice, exchangeCredit }, ref) {
   const discountInputRef = useRef(null);
   const [paid, setPaid] = useState("");
@@ -1893,6 +1929,10 @@ function ReceiptModal({ open, receipt, onClose, onStartExchange, autoPrint, onAu
               <div className="rounded-2xl bg-slate-50 p-3 text-[11px] font-bold text-slate-600">
                 <p className="break-all">{shareInfo.share_url}</p>
                 {shareInfo.whatsapp_url && <a className="mt-2 inline-block font-black text-emerald-700" href={shareInfo.whatsapp_url} target="_blank" rel="noreferrer">Open WhatsApp message</a>}
+                <div className="mt-3 flex flex-col items-center gap-1.5 border-t border-slate-200 pt-3">
+                  <BillLinkQrCode url={shareInfo.share_url} size={140} />
+                  <p className="text-center text-[10px] font-semibold uppercase tracking-wide text-slate-400">No phone number or email? Let the customer scan this to view/download their bill.</p>
+                </div>
               </div>
             )}
 
