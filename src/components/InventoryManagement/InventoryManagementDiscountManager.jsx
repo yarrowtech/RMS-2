@@ -1,0 +1,294 @@
+import { useEffect, useState } from "react";
+import { FaTags, FaSearch, FaTimesCircle } from "react-icons/fa";
+import { ReportHeader, StatTile, SectionCard, EmptyState, LoadingState, ErrorState } from "./reportKit.jsx";
+import { API, getAdminToken, fetchReport, fmtINR, fmtNum, STATUS } from "./reportUtils.js";
+
+// Product/barcode-level discount — distinct from a cashier's manual
+// bill-time discount. Set here, it's applied automatically the moment
+// that barcode is scanned at POS (see discount_utils.py +
+// cashier_routes.py's _product_to_pos/_variant_to_pos). Backend:
+// products.py's /discounts/active, /discounts/search, /discounts/{barcode}.
+async function putJSON(path, body) {
+  const res = await fetch(`${API}${path}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${getAdminToken()}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status}).`);
+  return data;
+}
+
+function DiscountForm({ item, onSaved, onCancel }) {
+  const [enabled, setEnabled] = useState(item.discount_enabled ?? true);
+  const [type, setType] = useState(item.discount_type || "percent");
+  const [value, setValue] = useState(item.discount_value || "");
+  const [startsAt, setStartsAt] = useState((item.discount_starts_at || "").slice(0, 10));
+  const [endsAt, setEndsAt] = useState((item.discount_ends_at || "").slice(0, 10));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const basePrice = Number(item.selling_price || item.mrp || 0);
+  const previewValue = Number(value || 0);
+  const previewPrice = !enabled || previewValue <= 0 ? basePrice
+    : type === "flat" ? Math.max(basePrice - previewValue, 0)
+    : Math.max(basePrice * (1 - previewValue / 100), 0);
+
+  const save = async () => {
+    setSaving(true); setError("");
+    try {
+      await putJSON(`/products/discounts/${encodeURIComponent(item.barcode)}`, {
+        discount_enabled: enabled,
+        discount_type: type,
+        discount_value: Number(value || 0),
+        discount_starts_at: startsAt,
+        discount_ends_at: endsAt,
+      });
+      onSaved();
+    } catch (err) {
+      setError(err.message || "Could not save this discount.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clear = async () => {
+    setSaving(true); setError("");
+    try {
+      await putJSON(`/products/discounts/${encodeURIComponent(item.barcode)}`, {
+        discount_enabled: false, discount_type: type, discount_value: 0, discount_starts_at: "", discount_ends_at: "",
+      });
+      onSaved();
+    } catch (err) {
+      setError(err.message || "Could not clear this discount.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <div className="mb-3 flex items-center justify-between">
+        <div>
+          <p className="text-sm font-bold text-slate-800">{item.product_name}</p>
+          <p className="text-xs text-slate-500">{item.barcode} {item.sku ? `· SKU ${item.sku}` : ""} · MRP {fmtINR(item.mrp)} · Selling price {fmtINR(basePrice)}</p>
+        </div>
+        <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-600"><FaTimesCircle /></button>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-4 w-4" />
+          Discount active
+        </label>
+        <label className="text-xs">
+          <span className="mb-1 block font-bold text-slate-500">Type</span>
+          <select value={type} onChange={(e) => setType(e.target.value)} disabled={!enabled} className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50">
+            <option value="percent">% off</option>
+            <option value="flat">Flat ₹ off</option>
+          </select>
+        </label>
+        <label className="text-xs">
+          <span className="mb-1 block font-bold text-slate-500">{type === "flat" ? "₹ off" : "% off"}</span>
+          <input type="number" min="0" value={value} onChange={(e) => setValue(e.target.value)} disabled={!enabled}
+            className="h-9 w-28 rounded-lg border border-slate-200 bg-white px-2.5 text-xs disabled:opacity-50" />
+        </label>
+        <label className="text-xs">
+          <span className="mb-1 block font-bold text-slate-500">Starts (optional)</span>
+          <input type="date" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} disabled={!enabled}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs disabled:opacity-50" />
+        </label>
+        <label className="text-xs">
+          <span className="mb-1 block font-bold text-slate-500">Ends (optional)</span>
+          <input type="date" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} disabled={!enabled}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs disabled:opacity-50" />
+        </label>
+        <div className="ml-auto flex gap-2">
+          {(item.discount_enabled) && (
+            <button type="button" onClick={clear} disabled={saving} className="h-9 rounded-lg border border-rose-200 bg-white px-3 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-50">
+              Clear discount
+            </button>
+          )}
+          <button type="button" onClick={save} disabled={saving} className="h-9 rounded-lg bg-[#2a78d6] px-4 text-xs font-bold text-white hover:bg-[#2367bd] disabled:opacity-50">
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+
+      {enabled && previewValue > 0 && (
+        <p className="mt-3 text-xs text-slate-600">
+          Will bill at <span className="font-bold" style={{ color: STATUS.good }}>{fmtINR(previewPrice)}</span> instead of {fmtINR(basePrice)}
+          {(startsAt || endsAt) && <> — active {startsAt ? `from ${startsAt}` : "now"}{endsAt ? ` until ${endsAt}` : ", no end date"}</>}.
+        </p>
+      )}
+      {error && <p className="mt-2 text-xs font-semibold text-rose-600">{error}</p>}
+    </div>
+  );
+}
+
+export default function InventoryManagementDiscountManager() {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [editingBarcode, setEditingBarcode] = useState("");
+
+  const [active, setActive] = useState(null);
+  const [activeLoading, setActiveLoading] = useState(true);
+  const [activeError, setActiveError] = useState("");
+
+  const loadActive = async () => {
+    setActiveLoading(true); setActiveError("");
+    try {
+      const body = await fetchReport("/products/discounts/active");
+      setActive(body);
+    } catch (err) {
+      setActiveError(err.message || "Could not load active discounts.");
+    } finally {
+      setActiveLoading(false);
+    }
+  };
+
+  useEffect(() => { loadActive(); }, []);
+
+  const runSearch = async (e) => {
+    e.preventDefault();
+    if (!query.trim()) return;
+    setSearching(true); setSearchError(""); setResults([]);
+    try {
+      const body = await fetchReport(`/products/discounts/search?q=${encodeURIComponent(query.trim())}`);
+      setResults(body.data || []);
+    } catch (err) {
+      setSearchError(err.message || "Search failed.");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const onSaved = () => {
+    setEditingBarcode("");
+    setResults((prev) => prev.map((r) => r.barcode === editingBarcode ? r : r));
+    loadActive();
+    runSearch({ preventDefault: () => {} });
+  };
+
+  const liveRows = active?.data || [];
+  const pendingRows = active?.scheduled_or_expired || [];
+
+  return (
+    <div className="p-6">
+      <ReportHeader
+        icon={FaTags}
+        title="Discount Manager"
+        subtitle="Set a discount directly on a barcode or product — it's applied automatically the moment that barcode is scanned at POS, no manual entry needed at billing."
+      />
+
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <StatTile label="Live discounts right now" value={fmtNum(liveRows.length)} tone={liveRows.length ? "warning" : "default"} />
+        <StatTile label="Scheduled / expired (not live)" value={fmtNum(pendingRows.length)} />
+      </div>
+
+      <SectionCard title="Find a product or barcode to discount" subtitle="Search by product name, SKU, or barcode.">
+        <form onSubmit={runSearch} className="mb-4 flex gap-2">
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Product name, SKU, or barcode…"
+            className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm" />
+          <button type="submit" disabled={searching} className="flex items-center gap-2 rounded-lg bg-[#2a78d6] px-4 text-sm font-bold text-white hover:bg-[#2367bd] disabled:opacity-50">
+            <FaSearch size={12} /> Search
+          </button>
+        </form>
+
+        {searchError && <div className="mb-3"><ErrorState message={searchError} /></div>}
+
+        {results.length > 0 && (
+          <div className="space-y-3">
+            {results.map((r) => (
+              editingBarcode === r.barcode ? (
+                <DiscountForm key={r.barcode} item={r} onSaved={onSaved} onCancel={() => setEditingBarcode("")} />
+              ) : (
+                <div key={r.barcode} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-800">{r.product_name}</p>
+                    <p className="text-xs text-slate-500">{r.barcode} · MRP {fmtINR(r.mrp)} · Selling price {fmtINR(r.selling_price)}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {r.discount_enabled && (
+                      <span className="rounded-full px-2 py-0.5 text-[10px] font-black text-white" style={{ background: STATUS.good }}>
+                        {r.discount_type === "flat" ? `₹${r.discount_value} off` : `${r.discount_value}% off`}
+                      </span>
+                    )}
+                    <button type="button" onClick={() => setEditingBarcode(r.barcode)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                      {r.discount_enabled ? "Edit discount" : "Set discount"}
+                    </button>
+                  </div>
+                </div>
+              )
+            ))}
+          </div>
+        )}
+        {!searching && results.length === 0 && query && !searchError && <EmptyState label="No matching product/barcode found." />}
+      </SectionCard>
+
+      <div className="mt-5">
+        {activeError && <div className="mb-4"><ErrorState message={activeError} /></div>}
+        {activeLoading ? <LoadingState /> : (
+          <SectionCard title="Currently live at POS" subtitle={`${fmtNum(liveRows.length)} barcode(s) — these are what's actually being billed right now`}>
+            {liveRows.length ? (
+              <div className="max-h-[420px] overflow-auto rounded-xl border border-slate-100">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 bg-slate-50 text-left font-bold uppercase tracking-wide text-slate-500">
+                    <tr>
+                      {["Product", "Barcode", "MRP", "Was", "Now", "Discount", "Ends"].map((h) => (
+                        <th key={h} className="whitespace-nowrap px-3 py-2">{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {liveRows.map((r) => (
+                      <tr key={r.barcode} className="hover:bg-slate-50/70">
+                        <td className="max-w-[220px] truncate px-3 py-2 font-semibold text-slate-800">{r.product_name || "—"}</td>
+                        <td className="px-3 py-2 text-slate-500">{r.barcode}</td>
+                        <td className="px-3 py-2 text-slate-500">{fmtINR(r.mrp)}</td>
+                        <td className="px-3 py-2 text-slate-400 line-through">{fmtINR(r.base_price)}</td>
+                        <td className="px-3 py-2 font-bold" style={{ color: STATUS.good }}>{fmtINR(r.discounted_price)}</td>
+                        <td className="px-3 py-2 text-slate-600">{r.discount_type === "flat" ? `₹${r.discount_value} off` : `${r.discount_value}% off`}</td>
+                        <td className="px-3 py-2 text-slate-500">{r.discount_ends_at || "No end date"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <EmptyState label="No discount is currently live at POS." />}
+          </SectionCard>
+        )}
+      </div>
+
+      {pendingRows.length > 0 && (
+        <div className="mt-5">
+          <SectionCard title="Scheduled or expired" subtitle="Enabled, but not currently applying — either not started yet, or past its end date.">
+            <div className="max-h-[300px] overflow-auto rounded-xl border border-slate-100">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-slate-50 text-left font-bold uppercase tracking-wide text-slate-500">
+                  <tr>
+                    {["Product", "Barcode", "Starts", "Ends"].map((h) => (
+                      <th key={h} className="whitespace-nowrap px-3 py-2">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pendingRows.map((r) => (
+                    <tr key={r.barcode} className="hover:bg-slate-50/70">
+                      <td className="max-w-[220px] truncate px-3 py-2 font-semibold text-slate-800">{r.product_name || "—"}</td>
+                      <td className="px-3 py-2 text-slate-500">{r.barcode}</td>
+                      <td className="px-3 py-2 text-slate-500">{r.discount_starts_at || "—"}</td>
+                      <td className="px-3 py-2 text-slate-500">{r.discount_ends_at || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </SectionCard>
+        </div>
+      )}
+    </div>
+  );
+}

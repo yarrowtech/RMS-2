@@ -973,6 +973,7 @@ from ..auth import decode_token
 from .deps import get_hq_tenant
 from .grn_routes import resolve_single_store_destination
 from ..raphaaa_product_enrichment import is_raphaaa_tenant, proposed_product_name
+from ..discount_utils import discount_is_active, discounted_price
 
 router = APIRouter(prefix="/api/products", tags=["Products"])
 
@@ -1282,6 +1283,15 @@ async def add_product(
     has_variants:    bool            = Form(False),
     variant_type:    str             = Form("none"),
     variants:        Optional[str]   = Form("[]"),
+    # Product/barcode-level discount — distinct from a cashier's manual
+    # bill-time discount. When enabled, it's applied automatically the
+    # moment this barcode is scanned at POS (see discount_utils.py),
+    # instead of relying on whoever is billing to remember a markdown.
+    discount_enabled:    bool            = Form(False),
+    discount_type:       str             = Form("percent"),
+    discount_value:      float           = Form(0.0),
+    discount_starts_at:  str             = Form(""),
+    discount_ends_at:    str             = Form(""),
     # NEW: only meaningful for vendor callers with MORE than one Approved
     # retailer relationship (see resolution logic below) — which retailer's
     # catalog this product belongs to. Ignored for admin callers.
@@ -1390,6 +1400,14 @@ async def add_product(
     # never directly inject sellable stock without a receiving step.
     seed_store = None if user["role"] == "VENDOR" else await resolve_single_store_destination(tenant_id)
 
+    discount_doc = {
+        "discount_enabled": discount_enabled,
+        "discount_type": discount_type if discount_type in ("percent", "flat") else "percent",
+        "discount_value": discount_value if discount_enabled else 0.0,
+        "discount_starts_at": discount_starts_at.strip(),
+        "discount_ends_at": discount_ends_at.strip(),
+    }
+
     if not has_variants:
         doc = {
             "product_name": product_name, "division": division, "section": section, "department": department,
@@ -1398,13 +1416,23 @@ async def add_product(
             "batch_no": batch_no, "mfg_date": mfg_date,
             "sku": sku, "barcode": barcode, "cost_price": cost_price, "mrp": mrp, "selling_price": selling_price if selling_price > 0 else mrp,
             "quantity": quantity, "unit": unit, "description": description, "specification": specification,
-            "has_variants": False, "variant_type": "none", "variants": [], "images": uploaded_images, **audit,
+            "has_variants": False, "variant_type": "none", "variants": [], "images": uploaded_images, **discount_doc, **audit,
         }
         await product_collection.insert_one(doc)
         await _remember_custom_units(tenant_id, [unit])
         if seed_store:
             await _seed_single_store_stock(tenant_id, seed_store, barcode, product_name, quantity, cost_price, unit, batch_no, mfg_date, expiry_date if requires_expiry else "")
         return {"message": "Product added successfully", "sku": sku, "barcode": barcode}
+
+    def _variant_discount(src: dict) -> dict:
+        enabled = bool(src.get("discount_enabled"))
+        return {
+            "discount_enabled": enabled,
+            "discount_type": src.get("discount_type") if src.get("discount_type") in ("percent", "flat") else "percent",
+            "discount_value": float(src.get("discount_value") or 0) if enabled else 0.0,
+            "discount_starts_at": (src.get("discount_starts_at") or "").strip(),
+            "discount_ends_at": (src.get("discount_ends_at") or "").strip(),
+        }
 
     variant_docs = []
     if variant_type == "color":
@@ -1413,7 +1441,7 @@ async def add_product(
             if not color: continue
             cp = float(v.get("cost_price", 0) or 0); mrp_v = float(v.get("mrp", 0) or 0); sp = float(v.get("selling_price", 0) or 0)
             if sp <= 0: sp = mrp_v
-            variant_docs.append({"sku": generate_variant_sku(sku, color=color), "barcode": generate_barcode(), "color": color, "cost_price": cp, "mrp": mrp_v, "selling_price": sp, "stock": int(v.get("stock", 0) or 0), "unit": v.get("unit", "pcs") or "pcs"})
+            variant_docs.append({"sku": generate_variant_sku(sku, color=color), "barcode": generate_barcode(), "color": color, "cost_price": cp, "mrp": mrp_v, "selling_price": sp, "stock": int(v.get("stock", 0) or 0), "unit": v.get("unit", "pcs") or "pcs", **_variant_discount(v)})
     elif variant_type == "size_color":
         for sv in variant_list:
             size_label = sv.get("size_label", ""); size_value = sv.get("size_value", ""); colors = sv.get("colors", [])
@@ -1422,7 +1450,7 @@ async def add_product(
                 if not color: continue
                 cp = float(c.get("cost_price", 0) or 0); mrp_v = float(c.get("mrp", 0) or 0); sp = float(c.get("selling_price", 0) or 0)
                 if sp <= 0: sp = mrp_v
-                variant_docs.append({"sku": generate_variant_sku(sku, size=size_label, color=color), "barcode": generate_barcode(), "size_label": size_label, "size_value": size_value, "color": color, "cost_price": cp, "mrp": mrp_v, "selling_price": sp, "stock": int(c.get("stock", 0) or 0), "unit": c.get("unit", "pcs") or "pcs"})
+                variant_docs.append({"sku": generate_variant_sku(sku, size=size_label, color=color), "barcode": generate_barcode(), "size_label": size_label, "size_value": size_value, "color": color, "cost_price": cp, "mrp": mrp_v, "selling_price": sp, "stock": int(c.get("stock", 0) or 0), "unit": c.get("unit", "pcs") or "pcs", **_variant_discount(c)})
 
     doc = {
         "product_name": product_name, "division": division, "section": section, "department": department,
@@ -1532,6 +1560,138 @@ async def get_products(authorization: str = Header(None)):
             p["product_name"] = proposed_product_name(p)
 
     return JSONResponse(content=jsonable_encoder({"status": "success", "count": len(result), "data": result}))
+
+
+@router.get("/discounts/active")
+async def list_active_discounts(ctx: dict = Depends(get_hq_tenant)):
+    """Every barcode with a currently-active, product/variant-level
+    discount -- the visibility check so a markdown set for a clearance or
+    a scheduled promo doesn't get forgotten once it's live. A discount
+    that's enabled but outside its own start/end schedule is deliberately
+    left out of the "live" list; only what's ACTUALLY being applied at
+    POS right now shows there (see discount_utils.discount_is_active, the
+    same check cashier billing uses)."""
+    tenant_id = ctx["tenant_id"]
+    rows = []
+    scheduled_or_expired = []
+    async for p in product_collection.find({"tenant_id": tenant_id, "discount_enabled": True}):
+        if not p.get("has_variants"):
+            base = float(p.get("selling_price") or p.get("mrp") or 0)
+            entry = {
+                "barcode": p.get("barcode", ""), "sku": p.get("sku", ""),
+                "product_name": p.get("product_name", ""),
+                "division": p.get("division", ""), "section": p.get("section", ""),
+                "mrp": float(p.get("mrp") or 0), "base_price": base,
+                "discounted_price": discounted_price(base, p),
+                "discount_type": p.get("discount_type", "percent"),
+                "discount_value": float(p.get("discount_value") or 0),
+                "discount_starts_at": p.get("discount_starts_at", ""),
+                "discount_ends_at": p.get("discount_ends_at", ""),
+            }
+            (rows if discount_is_active(p) else scheduled_or_expired).append(entry)
+        else:
+            for v in p.get("variants", []):
+                if not v.get("discount_enabled"):
+                    continue
+                base = float(v.get("selling_price") or v.get("mrp") or p.get("mrp") or 0)
+                name = " | ".join(filter(None, [p.get("product_name", ""), v.get("size_label", ""), v.get("color", "")]))
+                entry = {
+                    "barcode": v.get("barcode", ""), "sku": v.get("sku", ""),
+                    "product_name": name,
+                    "division": p.get("division", ""), "section": p.get("section", ""),
+                    "mrp": float(v.get("mrp") or p.get("mrp") or 0), "base_price": base,
+                    "discounted_price": discounted_price(base, v),
+                    "discount_type": v.get("discount_type", "percent"),
+                    "discount_value": float(v.get("discount_value") or 0),
+                    "discount_starts_at": v.get("discount_starts_at", ""),
+                    "discount_ends_at": v.get("discount_ends_at", ""),
+                }
+                (rows if discount_is_active(v) else scheduled_or_expired).append(entry)
+    return {"status": "success", "data": rows, "scheduled_or_expired": scheduled_or_expired}
+
+
+@router.get("/discounts/search")
+async def search_products_for_discount(q: str = Query(..., min_length=1), ctx: dict = Depends(get_hq_tenant)):
+    """Find-a-barcode for the discount manager -- deliberately a separate,
+    lightweight lookup (not the full catalog list) since a markdown is
+    almost always being set on one specific item, not browsed from a
+    full-catalog grid."""
+    tenant_id = ctx["tenant_id"]
+    regex = {"$regex": re.escape(q), "$options": "i"}
+    results = []
+    async for p in product_collection.find({
+        "tenant_id": tenant_id,
+        "$or": [{"product_name": regex}, {"barcode": regex}, {"sku": regex}, {"variants.barcode": regex}, {"variants.sku": regex}],
+    }).limit(30):
+        if not p.get("has_variants"):
+            bc = (p.get("barcode") or "").strip()
+            if bc:
+                results.append({
+                    "barcode": bc, "sku": p.get("sku", ""), "product_name": p.get("product_name", ""),
+                    "mrp": float(p.get("mrp") or 0), "selling_price": float(p.get("selling_price") or p.get("mrp") or 0),
+                    "discount_enabled": bool(p.get("discount_enabled")), "discount_type": p.get("discount_type", "percent"),
+                    "discount_value": float(p.get("discount_value") or 0),
+                    "discount_starts_at": p.get("discount_starts_at", ""), "discount_ends_at": p.get("discount_ends_at", ""),
+                })
+        else:
+            for v in p.get("variants", []):
+                bc = (v.get("barcode") or "").strip()
+                name = " | ".join(filter(None, [p.get("product_name", ""), v.get("size_label", ""), v.get("color", "")]))
+                if bc and (q.lower() in name.lower() or q.lower() in bc.lower() or q.lower() in (v.get("sku", "") or "").lower()):
+                    results.append({
+                        "barcode": bc, "sku": v.get("sku", ""), "product_name": name,
+                        "mrp": float(v.get("mrp") or p.get("mrp") or 0), "selling_price": float(v.get("selling_price") or v.get("mrp") or p.get("mrp") or 0),
+                        "discount_enabled": bool(v.get("discount_enabled")), "discount_type": v.get("discount_type", "percent"),
+                        "discount_value": float(v.get("discount_value") or 0),
+                        "discount_starts_at": v.get("discount_starts_at", ""), "discount_ends_at": v.get("discount_ends_at", ""),
+                    })
+        if len(results) >= 20:
+            break
+    return {"data": results}
+
+
+class DiscountSetPayload(BaseModel):
+    discount_enabled: bool = True
+    discount_type: str = "percent"
+    discount_value: float = 0.0
+    discount_starts_at: str = ""
+    discount_ends_at: str = ""
+
+
+@router.put("/discounts/{barcode}")
+async def set_discount(barcode: str, payload: DiscountSetPayload, ctx: dict = Depends(get_hq_tenant)):
+    """Set (or, with discount_enabled=False, clear) a discount directly by
+    barcode -- the one write path for the Discount Manager UI, working the
+    same way whether the barcode belongs to a plain product or a variant,
+    so staff never need to know or care which it is."""
+    tenant_id = ctx["tenant_id"]
+    barcode = barcode.strip()
+    if payload.discount_type not in ("percent", "flat"):
+        raise HTTPException(status_code=400, detail="discount_type must be 'percent' or 'flat'.")
+
+    value = payload.discount_value if payload.discount_enabled else 0.0
+    fields = {
+        "discount_enabled": payload.discount_enabled,
+        "discount_type": payload.discount_type,
+        "discount_value": value,
+        "discount_starts_at": payload.discount_starts_at.strip(),
+        "discount_ends_at": payload.discount_ends_at.strip(),
+    }
+
+    p = await product_collection.find_one({"barcode": barcode, "tenant_id": tenant_id}, {"_id": 1})
+    if p:
+        await product_collection.update_one({"_id": p["_id"]}, {"$set": fields})
+        return {"message": "Discount updated.", "barcode": barcode}
+
+    p = await product_collection.find_one({"variants.barcode": barcode, "tenant_id": tenant_id})
+    if not p:
+        raise HTTPException(status_code=404, detail=f"No product found with barcode '{barcode}' in this catalogue.")
+    idx = next((i for i, v in enumerate(p.get("variants", [])) if (v.get("barcode") or "").strip() == barcode), None)
+    if idx is None:
+        raise HTTPException(status_code=404, detail=f"No product found with barcode '{barcode}' in this catalogue.")
+    patch = {f"variants.{idx}.{k}": v for k, v in fields.items()}
+    await product_collection.update_one({"_id": p["_id"]}, {"$set": patch})
+    return {"message": "Discount updated.", "barcode": barcode}
 
 
 @router.get("/vendor/{vendor_id}")
@@ -1806,6 +1966,11 @@ async def update_product(
     selling_price:   Optional[float] = Form(None),
     quantity:        Optional[int]   = Form(None),
     unit:            Optional[str]   = Form(None),
+    discount_enabled:    Optional[bool]  = Form(None),
+    discount_type:       Optional[str]   = Form(None),
+    discount_value:      Optional[float] = Form(None),
+    discount_starts_at:  Optional[str]   = Form(None),
+    discount_ends_at:    Optional[str]   = Form(None),
     variants_update: Optional[str]   = Form("[]"),
     existing_images: str             = Form("[]"),
     images:          List[UploadFile]= File(None),
@@ -1874,6 +2039,14 @@ async def update_product(
     if section    is not None: update_data["section"]    = section
     if department is not None: update_data["department"] = department
 
+    if discount_enabled     is not None: update_data["discount_enabled"]    = discount_enabled
+    if discount_type        is not None: update_data["discount_type"]      = discount_type if discount_type in ("percent", "flat") else "percent"
+    if discount_value       is not None: update_data["discount_value"]     = discount_value
+    if discount_starts_at   is not None: update_data["discount_starts_at"] = discount_starts_at
+    if discount_ends_at     is not None: update_data["discount_ends_at"]   = discount_ends_at
+    if discount_enabled is False:
+        update_data["discount_value"] = 0.0
+
     if not product.get("has_variants"):
         if cost_price    is not None: update_data["cost_price"]    = cost_price
         if mrp           is not None: update_data["mrp"]           = mrp
@@ -1904,6 +2077,16 @@ async def update_product(
             if "selling_price" in row and row["selling_price"] is not None: patch[f"variants.{idx}.selling_price"] = float(row["selling_price"])
             if "stock"         in row and row["stock"]         is not None: patch[f"variants.{idx}.stock"]         = int(row["stock"])
             if "unit"          in row and row["unit"]          is not None: patch[f"variants.{idx}.unit"]          = row["unit"]
+            if "discount_enabled" in row and row["discount_enabled"] is not None:
+                enabled = bool(row["discount_enabled"])
+                patch[f"variants.{idx}.discount_enabled"] = enabled
+                patch[f"variants.{idx}.discount_value"] = float(row.get("discount_value") or 0) if enabled else 0.0
+            if "discount_type" in row and row["discount_type"] is not None:
+                patch[f"variants.{idx}.discount_type"] = row["discount_type"] if row["discount_type"] in ("percent", "flat") else "percent"
+            if "discount_starts_at" in row and row["discount_starts_at"] is not None:
+                patch[f"variants.{idx}.discount_starts_at"] = row["discount_starts_at"]
+            if "discount_ends_at" in row and row["discount_ends_at"] is not None:
+                patch[f"variants.{idx}.discount_ends_at"] = row["discount_ends_at"]
             if patch:
                 await product_collection.update_one({"_id": product["_id"]}, {"$set": patch})
             if seed_store:

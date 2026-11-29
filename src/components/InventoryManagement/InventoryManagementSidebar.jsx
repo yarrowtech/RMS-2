@@ -20,6 +20,7 @@ import {
   FaStore,       // ← NEW: for Store Stock menu item
   FaBalanceScale,
   FaClipboardCheck,
+  FaTags,
 } from "react-icons/fa";
 import { PanelLeft, PanelRight } from "lucide-react";
 
@@ -303,6 +304,7 @@ export default function RMSInventorySidebar({
               isHQ ? "Stock Transfer" : "Return Stock to Central"
             )}
             {isHQ && childItem("stock.damagedReturned", <FaExclamationTriangle />, "Damaged / Returned Stock")}
+            {childItem("stock.discounts", <FaTags />, "Discount Manager")}
           </div>
         )}
 

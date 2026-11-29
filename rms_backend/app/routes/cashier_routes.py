@@ -19,6 +19,7 @@ from ..email_utils import send_customer_pos_invoice_email
 from ..whatsapp_bill_utils import send_bill_whatsapp, whatsapp_bill_configured
 from ..product_identity import identity_fields
 from ..utils import verify_password
+from ..discount_utils import discounted_price, discount_is_active
 
 # Return reasons that mean "this bill was wrong" rather than a genuine
 # customer return — these need a manager to confirm before the credit
@@ -461,17 +462,21 @@ async def _apply_stock_change(
 
 
 def _product_to_pos(p: dict, inv_qty: float = 0.0) -> dict:
-    price = (
+    base_price = (
         _float(p.get("selling_price")) or
         _float(p.get("mrp"))           or
         _float(p.get("cost_price"))
     )
+    price = discounted_price(base_price, p)
+    is_discounted = discount_is_active(p)
     return {
         "_id":          _str(p.get("_id")),
         "name":         p.get("product_name", ""),
         "barcode":      (p.get("barcode") or "").strip(),
         "hsn":          p.get("hsn_code", ""),
         "price":        price,
+        "original_price": base_price if is_discounted else price,
+        "discount_applied": is_discounted,
         "mrp":          _float(p.get("mrp")),
         "cost_price":   _float(p.get("cost_price")),
         "gst":          _float(p.get("gst_rate")),
@@ -493,11 +498,17 @@ def _variant_to_pos(p: dict, v: dict, inv_qty: float = 0.0) -> dict:
     parts = [p.get("product_name", "")]
     if v.get("size_label"): parts.append(v["size_label"])
     if v.get("color"):      parts.append(v["color"])
-    price = (
+    base_price = (
         _float(v.get("selling_price")) or _float(v.get("mrp")) or
         _float(p.get("selling_price")) or _float(p.get("mrp")) or
         _float(p.get("cost_price"))
     )
+    # A variant can carry its own discount; falling back to the parent
+    # product's discount only when the variant itself has none set, same
+    # fallback order already used above for price/mrp/cost_price.
+    discount_source = v if v.get("discount_enabled") else p
+    price = discounted_price(base_price, discount_source)
+    is_discounted = discount_is_active(discount_source)
     variant_id = _str(v.get("id") or v.get("_id") or v.get("sku"))
     return {
         "_id":          _str(p.get("_id")) + "_" + (v.get("barcode", "").strip()),
@@ -505,6 +516,8 @@ def _variant_to_pos(p: dict, v: dict, inv_qty: float = 0.0) -> dict:
         "barcode":      (v.get("barcode") or "").strip(),
         "hsn":          p.get("hsn_code", ""),
         "price":        price,
+        "original_price": base_price if is_discounted else price,
+        "discount_applied": is_discounted,
         "mrp":          _float(v.get("mrp") or p.get("mrp")),
         "cost_price":   _float(v.get("cost_price") or p.get("cost_price")),
         "gst":          _float(p.get("gst_rate")),
