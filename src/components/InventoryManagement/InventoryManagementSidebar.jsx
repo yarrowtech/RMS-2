@@ -337,6 +337,7 @@ export default function RMSInventorySidebar({
                 {childItem("reports.dailyMovement",<FaExchangeAlt />,  "Daily Stock Movement")}
                 {childItem("reports.warehouseWise",<FaWarehouse />,    "Warehouse Wise Stock")}
                 {childItem("reports.poGrnVariance",<FaBalanceScale />, "PO vs GRN Variance")}
+                {childItem("reports.stockVarianceTrend",<FaExclamationTriangle />, "Stock Variance Trend")}
               </div>
             )}
           </>

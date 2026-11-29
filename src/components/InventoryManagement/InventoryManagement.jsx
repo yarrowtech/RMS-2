@@ -20,6 +20,7 @@ import InventoryManagementItemAgingReport from "./InventoryManagementItemAgingRe
 import InventoryManagementDailyStockMovement from "./InventoryManagementDailyStockMovement";
 import InventoryManagementWareHouseWizeStock from "./InventoryManagementWareHouseWizeStock";
 import InventoryManagementPoGrnVariance from "./InventoryManagementPoGrnVariance";
+import InventoryManagementStockVarianceTrend from "./InventoryManagementStockVarianceTrend";
 import InventoryManagementSettings from "./InventoryManagementSettings";
 import InventoryManagementStockAllocation from "./InventoryManagementStockAllocation";
 import AdminStoreWiseInventory from "../Admin/AdminStoreWiseInventory.jsx";
@@ -75,6 +76,7 @@ function labelFromKey(key, storeName = "") {
     case "reports.dailyMovement": return "Daily Stock Movement";
     case "reports.warehouseWise": return "Warehouse Wise Stock";
     case "reports.poGrnVariance": return "PO vs GRN Variance";
+    case "reports.stockVarianceTrend": return "Stock Variance Trend";
 
     case "settings":              return "Settings";
     case "support":               return "Help & Support";
@@ -228,6 +230,8 @@ export default function InventoryManagement() {
         return <InventoryManagementWareHouseWizeStock />;
       case "reports.poGrnVariance":
         return <InventoryManagementPoGrnVariance />;
+      case "reports.stockVarianceTrend":
+        return <InventoryManagementStockVarianceTrend />;
 
       // ── SETTINGS (both) ───────────────────────────────────────────────────
       case "support":

@@ -11,7 +11,7 @@ inventoryroutes.py, the exact same path a manual stock adjustment already
 goes through, so it's fully visible in the existing Stock Adjustments
 history with no parallel bookkeeping.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
@@ -368,6 +368,60 @@ async def post_session(session_id: str, ctx: TenantCtx = Depends(get_any_tenant)
         }},
     )
     return {"message": "Stock take posted.", "variance_count": len(variance_lines), "adjustment_id": adjustment_id}
+
+
+@router.get("/variance-report")
+async def variance_report(days: int = Query(180, ge=1, le=3650), ctx: TenantCtx = Depends(get_any_tenant)):
+    """Chronic-variance finder across every POSTED stock take in the lookback
+    window -- a single count going negative is normal shrink/damage noise,
+    but the same barcode landing short across MULTIPLE separate counts is
+    the pattern a mis-scanned/damaged-barcode substitution leaves behind
+    (one SKU keeps draining below what it ever sold, because its sales are
+    silently being recorded against a different barcode someone scanned
+    instead). Cancelled/open sessions are excluded -- they never touched
+    real stock, so their lines are not evidence of anything."""
+    since = datetime.utcnow() - timedelta(days=days)
+    own_store = active_store_id(ctx)
+
+    session_query: dict = {"tenant_id": ctx["tenant_id"], "status": "posted", "posted_at": {"$gte": since}}
+    if own_store:
+        session_query["store_id"] = own_store
+    session_ids: List[str] = []
+    async for doc in stock_take_sessions_collection.find(session_query, {"_id": 1}):
+        session_ids.append(str(doc["_id"]))
+
+    if not session_ids:
+        return {"data": [], "sessions_considered": 0}
+
+    agg: Dict[str, dict] = {}
+    async for line in stock_take_lines_collection.find({"session_id": {"$in": session_ids}}):
+        barcode = line.get("barcode", "")
+        if not barcode:
+            continue
+        variance = round(float(line.get("counted_qty", 0)) - float(line.get("system_qty", 0)), 3)
+        row = agg.setdefault(barcode, {
+            "barcode": barcode, "sku": line.get("sku", ""), "product": line.get("product", ""),
+            "division": line.get("division", ""), "section": line.get("section", ""), "department": line.get("department", ""),
+            "times_counted": 0, "negative_sessions": 0, "positive_sessions": 0,
+            "total_variance": 0.0, "last_variance_at": None,
+        })
+        row["times_counted"] += 1
+        row["total_variance"] += variance
+        if variance < -0.0001:
+            row["negative_sessions"] += 1
+            if row["last_variance_at"] is None or line.get("counted_at", since) > row["last_variance_at"]:
+                row["last_variance_at"] = line.get("counted_at")
+        elif variance > 0.0001:
+            row["positive_sessions"] += 1
+        if line.get("product"):
+            row["product"] = line["product"]
+
+    rows = [r for r in agg.values() if r["negative_sessions"] >= 2]
+    for r in rows:
+        r["total_variance"] = round(r["total_variance"], 3)
+    rows.sort(key=lambda r: (-r["negative_sessions"], r["total_variance"]))
+
+    return {"data": rows, "sessions_considered": len(session_ids)}
 
 
 @router.post("/sessions/{session_id}/cancel")
