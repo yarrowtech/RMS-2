@@ -56,7 +56,12 @@ function buildPdf(invoice) {
 
   const summary = invoice.summary || {};
   const rows = [
+    ["Total sale", money(summary.total_sale)],
+    ...(summary.total_savings > 0 ? [["Total savings", `- ${money(summary.total_savings)}`]] : []),
     ["Taxable amount", money(summary.taxable_amount)],
+    ...(summary.igst_amount > 0
+      ? [["IGST", money(summary.igst_amount)]]
+      : [["CGST", money(summary.cgst_amount)], ["SGST", money(summary.sgst_amount)]]),
     ["Total GST", money(summary.total_gst)],
     ["Round off", money(summary.round_off)],
   ];
@@ -69,8 +74,34 @@ function buildPdf(invoice) {
   });
   doc.setFont("helvetica", "bold");
   doc.setFontSize(12);
-  doc.text("Net payable", 380, y + 6);
+  doc.text(invoice.type === "return" ? "Credit note amount" : "Net payable", 380, y + 6);
   doc.text(money(summary.net_payable), 555, y + 6, { align: "right" });
+  y += 30;
+
+  // GST Summary -- rate-wise breakdown, same grouping as the web view/print receipt.
+  const totalSale = invoice.items.reduce((a, i) => a + Math.abs(i.total), 0);
+  const rates = Array.from(new Set(invoice.items.map((i) => Number(i.gst || 0)))).sort((a, b) => a - b);
+  if (rates.length) {
+    const gstBody = rates.map((rate) => {
+      const inBkt = invoice.items.filter((i) => Number(i.gst || 0) === rate);
+      const total = inBkt.reduce((a, i) => a + Math.abs(i.total), 0);
+      const share = totalSale > 0 ? total / totalSale : 0;
+      const taxable = (summary.taxable_amount || 0) * share;
+      const gst = (taxable * rate) / 100;
+      return [`GST ${rate}%`, money(taxable), money(gst / 2), money(gst / 2), money(gst)];
+    });
+    autoTable(doc, {
+      startY: y,
+      head: [["Description", "Taxable", "CGST", "SGST", "Amount"]],
+      body: gstBody,
+      foot: [["Totals", money(summary.taxable_amount), money(summary.cgst_amount), money(summary.sgst_amount), money(summary.total_gst)]],
+      styles: { font: "helvetica", fontSize: 8, cellPadding: 5 },
+      headStyles: { fillColor: [248, 250, 252], textColor: [71, 85, 105] },
+      footStyles: { fillColor: [255, 255, 255], textColor: [15, 23, 42], fontStyle: "bold" },
+      columnStyles: { 1: { halign: "right" }, 2: { halign: "right" }, 3: { halign: "right" }, 4: { halign: "right" } },
+      margin: { left: 40, right: 40 },
+    });
+  }
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
@@ -127,6 +158,21 @@ export default function InvoicePublicView() {
   const summary = invoice.summary || {};
   const isReturn = invoice.type === "return";
 
+  // Rate-wise GST Summary -- same grouping logic as the in-store print
+  // receipt (CashierPOS.jsx's handlePrint), so the emailed/WhatsApp'd copy
+  // shows the identical CGST/SGST breakdown a tax invoice is expected to
+  // carry, not just one lump "Total GST" figure.
+  const totalSale = (invoice.items || []).reduce((a, i) => a + Math.abs(i.total), 0);
+  const rates = Array.from(new Set((invoice.items || []).map((i) => Number(i.gst || 0)))).sort((a, b) => a - b);
+  const gstRows = rates.map((rate) => {
+    const inBkt = invoice.items.filter((i) => Number(i.gst || 0) === rate);
+    const total = inBkt.reduce((a, i) => a + Math.abs(i.total), 0);
+    const share = totalSale > 0 ? total / totalSale : 0;
+    const taxable = (summary.taxable_amount || 0) * share;
+    const gst = (taxable * rate) / 100;
+    return { rate, taxable, cgst: gst / 2, sgst: gst / 2, gst };
+  });
+
   return (
     <div style={{ minHeight: "100vh", background: "#F1F5F9", fontFamily: "system-ui, sans-serif", padding: "32px 16px" }}>
       <div style={{ maxWidth: 720, margin: "0 auto" }}>
@@ -164,12 +210,14 @@ export default function InvoicePublicView() {
 
           {/* Items */}
           <div style={{ padding: "20px 28px", overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 480 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 560 }}>
               <thead>
                 <tr style={{ background: "#EEF2FF" }}>
                   <th style={{ padding: "9px 10px", textAlign: "left", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Item</th>
+                  <th style={{ padding: "9px 10px", textAlign: "left", fontSize: 11, fontWeight: 700, color: "#312E81" }}>HSN</th>
                   <th style={{ padding: "9px 10px", textAlign: "right", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Qty</th>
                   <th style={{ padding: "9px 10px", textAlign: "right", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Rate</th>
+                  <th style={{ padding: "9px 10px", textAlign: "right", fontSize: 11, fontWeight: 700, color: "#312E81" }}>GST %</th>
                   <th style={{ padding: "9px 10px", textAlign: "right", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Amount</th>
                 </tr>
               </thead>
@@ -177,8 +225,10 @@ export default function InvoicePublicView() {
                 {invoice.items.map((it, i) => (
                   <tr key={i} style={{ borderBottom: "1px solid #F1F5F9" }}>
                     <td style={{ padding: "9px 10px", color: "#334155" }}>{it.name}</td>
+                    <td style={{ padding: "9px 10px", color: "#64748B" }}>{it.hsn || "-"}</td>
                     <td style={{ padding: "9px 10px", textAlign: "right", color: "#334155" }}>{it.qty}</td>
                     <td style={{ padding: "9px 10px", textAlign: "right", color: "#334155" }}>{money(it.price)}</td>
+                    <td style={{ padding: "9px 10px", textAlign: "right", color: "#334155" }}>{it.gst || 0}%</td>
                     <td style={{ padding: "9px 10px", textAlign: "right", color: "#0F172A", fontWeight: 600 }}>{money(Math.abs(it.total))}</td>
                   </tr>
                 ))}
@@ -189,15 +239,65 @@ export default function InvoicePublicView() {
           {/* Summary */}
           <div style={{ padding: "0 28px 24px", display: "flex", justifyContent: "flex-end" }}>
             <div style={{ width: "100%", maxWidth: 280 }}>
+              <SummaryRow label="Total sale" value={money(summary.total_sale)} />
+              {summary.total_savings > 0 && <SummaryRow label="Total savings" value={`- ${money(summary.total_savings)}`} />}
               <SummaryRow label="Taxable amount" value={money(summary.taxable_amount)} />
+              {summary.igst_amount > 0 ? (
+                <SummaryRow label="IGST" value={money(summary.igst_amount)} />
+              ) : (
+                <>
+                  <SummaryRow label="CGST" value={money(summary.cgst_amount)} />
+                  <SummaryRow label="SGST" value={money(summary.sgst_amount)} />
+                </>
+              )}
               <SummaryRow label="Total GST" value={money(summary.total_gst)} />
               <SummaryRow label="Round off" value={money(summary.round_off)} />
               <div style={{ marginTop: 8, paddingTop: 10, borderTop: "1.5px solid #E2E8F0", display: "flex", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 15, fontWeight: 800, color: "#0F172A" }}>Net payable</span>
+                <span style={{ fontSize: 15, fontWeight: 800, color: "#0F172A" }}>{isReturn ? "Credit note amount" : "Net payable"}</span>
                 <span style={{ fontSize: 15, fontWeight: 800, color: BRAND }}>{money(summary.net_payable)}</span>
               </div>
             </div>
           </div>
+
+          {/* GST Summary — rate-wise breakdown, same as the printed receipt */}
+          {gstRows.length > 0 && (
+            <div style={{ padding: "0 28px 24px" }}>
+              <p style={{ margin: "0 0 8px", fontSize: 11, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase", letterSpacing: "0.06em" }}>GST Summary</p>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, minWidth: 420 }}>
+                  <thead>
+                    <tr style={{ background: "#F8FAFC" }}>
+                      <th style={{ padding: "7px 8px", textAlign: "left", fontWeight: 700, color: "#475569" }}>Description</th>
+                      <th style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#475569" }}>Taxable</th>
+                      <th style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#475569" }}>CGST</th>
+                      <th style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#475569" }}>SGST</th>
+                      <th style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#475569" }}>Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {gstRows.map((row) => (
+                      <tr key={row.rate} style={{ borderTop: "1px solid #F1F5F9" }}>
+                        <td style={{ padding: "7px 8px", color: "#334155" }}>GST {row.rate}%</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", color: "#334155" }}>{money(row.taxable)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", color: "#334155" }}>{money(row.cgst)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", color: "#334155" }}>{money(row.sgst)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", color: "#0F172A", fontWeight: 600 }}>{money(row.gst)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr style={{ borderTop: "1.5px solid #E2E8F0" }}>
+                      <td style={{ padding: "7px 8px", fontWeight: 700, color: "#0F172A" }}>Totals</td>
+                      <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#0F172A" }}>{money(summary.taxable_amount)}</td>
+                      <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#0F172A" }}>{money(summary.cgst_amount)}</td>
+                      <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#0F172A" }}>{money(summary.sgst_amount)}</td>
+                      <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#0F172A" }}>{money(summary.total_gst)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Download */}
           <div style={{ padding: "0 28px 28px" }}>

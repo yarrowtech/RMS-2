@@ -75,7 +75,7 @@ from ..db import (
 
 router = APIRouter(prefix="/api/forecast-analytics/data-hub", tags=["Forecast Data Hub"])
 TenantCtx = Dict[str, Any]
-MAX_ROWS = 20_000
+MAX_ROWS = 150_000
 PREVIEW_ROWS = 500
 CENTRAL_LABEL = "Central Warehouse / HQ"
 # One bulk_write/insert_many per this many operations during commit, instead

@@ -561,6 +561,23 @@ async def _generate_invoice_no(is_return: bool, tenant_id: str, store_id: str) -
     sale_type = "return" if is_return else "sale"
     key = {"tenant_id": tenant_id, "store_id": store_id, "type": sale_type}
 
+    # Store-specific prefix (e.g. New Market -> RNM, Chowringhee -> RCH) --
+    # each store already carries its own short `code` in stores_collection.
+    # store_id is blank for a central/HQ-scoped bill, and falls back to the
+    # tenant's own id (upper-cased) when a store has no code set yet, so an
+    # invoice number is never silently stamped with the wrong store's code.
+    store_code = ""
+    if store_id:
+        try:
+            store_oid = ObjectId(store_id)
+        except Exception:
+            store_oid = None
+        if store_oid is not None:
+            store_doc = await stores_collection.find_one({"_id": store_oid, "tenant_id": tenant_id}, {"code": 1})
+            store_code = (store_doc or {}).get("code") or ""
+    if not store_code:
+        store_code = "HQ" if not store_id else tenant_id[:3].upper()
+
     existing = await cashier_invoice_counters_collection.find_one(key, {"_id": 1})
     if existing is None:
         base_count = await sales_collection.count_documents({**key})
@@ -573,7 +590,7 @@ async def _generate_invoice_no(is_return: bool, tenant_id: str, store_id: str) -
     )
     seq = int(doc["seq"])
     now = datetime.utcnow()
-    return f"NM/{prefix}/{now.strftime('%y%m')}/{str(seq).zfill(5)}"
+    return f"{store_code}/{prefix}/{now.strftime('%y%m')}/{str(seq).zfill(5)}"
 
 
 def _is_vendor_only(p: dict) -> bool:
