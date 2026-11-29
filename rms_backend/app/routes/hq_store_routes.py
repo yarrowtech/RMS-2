@@ -93,6 +93,28 @@ async def hq_set_pos_terminal_role(store_id: str, terminal_id: str, payload: dic
     return {"status": "success", "role": role}
 
 
+@router.delete("/stores/{store_id}/pos-terminals/{terminal_id}")
+async def hq_delete_pos_terminal(store_id: str, terminal_id: str, ctx: TenantCtx = Depends(get_hq_tenant)):
+    """Removes a terminal's registration only -- bills, shifts and audit
+    logs are in separate collections keyed by their own ids and are never
+    touched. A device that reopens the POS afterward (same browser
+    localStorage terminal_id) just re-registers fresh, same as its very
+    first launch -- this also frees one seat against the tenant's POS
+    terminal plan limit (register_terminal in cashier_routes.py)."""
+    result = await db["pos_terminals"].delete_one({"tenant_id": ctx["tenant_id"], "store_id": store_id, "terminal_id": terminal_id})
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="Terminal not found in this store.")
+    try:
+        await db["cashier_pos_audit_logs"].insert_one({
+            "tenant_id": ctx["tenant_id"], "store_id": store_id, "cashier_name": ctx.get("admin_name", "HQ"),
+            "action": "terminal_removed", "details": {"terminal_id": terminal_id}, "created_at": datetime.utcnow(),
+        })
+    except Exception as exc:
+        await log_error(source="hq_delete_pos_terminal", message="Failed to audit terminal removal", exc=exc,
+                        context={"tenant_id": ctx["tenant_id"], "store_id": store_id, "terminal_id": terminal_id})
+    return {"status": "success", "message": "Terminal removed."}
+
+
 # ── helpers ────────────────────────────────────────────────────────────────────
 def _str(v): return str(v) if v else ""
 

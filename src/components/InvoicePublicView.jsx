@@ -42,8 +42,18 @@ function buildPdf(invoice) {
     doc.setTextColor(51, 65, 85);
   }
 
+  let billedToY = 116;
+  if (invoice.customer_name || invoice.customer_mobile || invoice.customer_email) {
+    doc.setFont("helvetica", "bold");
+    doc.text("Billed To:", 40, 112);
+    doc.setFont("helvetica", "normal");
+    const parts = [invoice.customer_name, invoice.customer_mobile, invoice.customer_email].filter(Boolean).join("  |  ");
+    doc.text(parts, 100, 112);
+    billedToY = 132;
+  }
+
   autoTable(doc, {
-    startY: 116,
+    startY: billedToY,
     head: [["Item", "HSN", "Qty", "Rate", "GST %", "Amount"]],
     body: invoice.items.map((it) => [
       it.name, it.hsn || "-", it.qty, money(it.price), `${it.gst || 0}%`, money(Math.abs(it.total)),
@@ -207,6 +217,18 @@ export default function InvoicePublicView() {
               </div>
             )}
           </div>
+
+          {/* Billed To -- only shown if the customer actually gave at least one of these at billing */}
+          {(invoice.customer_name || invoice.customer_mobile || invoice.customer_email) && (
+            <div style={{ padding: "18px 28px", borderBottom: "1px solid #F1F5F9" }}>
+              <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase", letterSpacing: "0.06em" }}>Billed To</p>
+              {invoice.customer_name && <p style={{ margin: "0 0 2px", fontSize: 14, fontWeight: 700, color: "#0F172A" }}>{invoice.customer_name}</p>}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 14 }}>
+                {invoice.customer_mobile && <p style={{ margin: 0, fontSize: 13, color: "#64748B" }}>{invoice.customer_mobile}</p>}
+                {invoice.customer_email && <p style={{ margin: 0, fontSize: 13, color: "#64748B" }}>{invoice.customer_email}</p>}
+              </div>
+            </div>
+          )}
 
           {/* Items */}
           <div style={{ padding: "20px 28px", overflowX: "auto" }}>

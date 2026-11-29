@@ -78,6 +78,8 @@ async def get_public_invoice(token: str):
             "date": doc.get("date", ""),
             "store_name": doc.get("store_name", ""),
             "customer_name": doc.get("customer_name", ""),
+            "customer_mobile": doc.get("mobile", ""),
+            "customer_email": doc.get("customer_email", ""),
             "payment_method": doc.get("payment_method", "Cash"),
             "items": items,
             "summary": {
@@ -1843,6 +1845,24 @@ async def set_terminal_role(terminal_id: str, payload: dict, authorization: str 
         raise HTTPException(status_code=404, detail="Terminal not found — it must open the POS once before a role can be assigned.")
     await _audit_pos(ctx, "terminal_role_changed", {"terminal_id": terminal_id, "role": role})
     return {"status": "success", "role": role}
+
+
+@router.delete("/terminals/{terminal_id}")
+async def delete_terminal(terminal_id: str, authorization: str = Header(None)):
+    """Removes a terminal's registration only -- never touches bills, shifts
+    or audit logs, which are keyed by their own ids in separate collections
+    and stay exactly as they are. If this same device opens the POS again
+    afterward (same browser localStorage terminal_id), it just re-registers
+    fresh as a new, unnamed, default-role terminal -- same as the very
+    first time it ever opened the app."""
+    ctx = await _require_store_context(authorization)
+    if not await _is_terminal_manager(ctx):
+        raise HTTPException(status_code=403, detail="Only a store admin can remove a terminal.")
+    result = await pos_terminals_collection.delete_one({**_store_scope(ctx), "terminal_id": terminal_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Terminal not found.")
+    await _audit_pos(ctx, "terminal_removed", {"terminal_id": terminal_id})
+    return {"status": "success", "message": "Terminal removed."}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -1508,6 +1508,15 @@ function PosTerminalAccessModal({ stores, onClose }) {
     } catch (e) { setError(e.message); }
     finally { setSaving(""); }
   };
+  const removeTerminal = async (terminal) => {
+    if (!window.confirm(`Remove "${terminal.terminal_name}"? This only removes it from the terminal list and frees up a POS seat -- it doesn't affect any past bills. If this device opens the POS again, it will just re-register as a new terminal.`)) return;
+    setSaving(terminal.terminal_id); setError("");
+    try {
+      await api(`/hq/stores/${encodeURIComponent(storeId)}/pos-terminals/${encodeURIComponent(terminal.terminal_id)}`, { method: "DELETE" });
+      setTerminals(items => items.filter(item => item.terminal_id !== terminal.terminal_id));
+    } catch (e) { setError(e.message); }
+    finally { setSaving(""); }
+  };
   return createPortal(<div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/60 p-4">
     <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl">
       <div className="flex items-center justify-between"><h2 className="text-lg font-black text-slate-900">POS Terminal Access</h2><button onClick={onClose} aria-label="Close"><X className="h-5 w-5" /></button></div>
@@ -1531,9 +1540,16 @@ function PosTerminalAccessModal({ stores, onClose }) {
         {!loading && storeId && !terminals.length && !error && <p className="text-sm text-slate-500">No terminals found. Open the POS on the device first.</p>}
         {terminals.map(t => <div key={t.terminal_id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
           <span className="font-bold text-slate-800">{t.terminal_name}</span>
-          <select aria-label={`Access for ${t.terminal_name}`} value={t.role} disabled={Boolean(saving)} onChange={e => changeRole(t, e.target.value)} className="rounded-lg border border-slate-300 p-2 text-sm">
-            <option value="cashier">Cashier</option><option value="supervisor">Supervisor</option>
-          </select>
+          <div className="flex shrink-0 items-center gap-2">
+            <select aria-label={`Access for ${t.terminal_name}`} value={t.role} disabled={Boolean(saving)} onChange={e => changeRole(t, e.target.value)} className="rounded-lg border border-slate-300 p-2 text-sm">
+              <option value="cashier">Cashier</option><option value="supervisor">Supervisor</option>
+            </select>
+            <button type="button" title="Remove this terminal" aria-label={`Remove ${t.terminal_name}`} disabled={Boolean(saving)}
+              onClick={() => removeTerminal(t)}
+              className="rounded-lg border border-slate-200 p-2 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50">
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
         </div>)}
       </div>
       <p className="mt-4 text-xs text-slate-500">After changing access, reload the POS on that device.</p>

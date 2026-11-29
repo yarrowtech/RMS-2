@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { User, IdCard, ShieldCheck, LockKeyhole, Mail, Phone, Monitor, Users, QrCode } from "lucide-react";
+import { User, IdCard, ShieldCheck, LockKeyhole, Mail, Phone, Monitor, Users, QrCode, Trash2 } from "lucide-react";
 import { getTerminalName, setTerminalName, getTerminalId } from "./terminalIdentity";
 import { CASHIER_API_BASE as API_BASE, cashierFetch } from "./cashierApi";
 import CashierGuideModal, { GuideButton } from "./CashierGuideModal";
@@ -241,6 +241,23 @@ export default function SettingsProfilePage() {
     }
   };
 
+  const deleteTerminal = async (terminalId, terminalName) => {
+    if (!window.confirm(`Remove "${terminalName}"? This only removes it from the terminal list and frees up a POS seat -- it doesn't affect any past bills. If this device opens the POS again, it will just re-register as a new terminal.`)) return;
+    setSavingTerminalId(terminalId);
+    try {
+      const res = await cashierFetch(`${API_BASE}/cashier/terminals/${encodeURIComponent(terminalId)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Failed to remove terminal");
+      }
+      setTerminals((prev) => prev.filter((t) => t.terminal_id !== terminalId));
+    } catch (e) {
+      setTerminalsError(e.message || "Failed to remove terminal");
+    } finally {
+      setSavingTerminalId("");
+    }
+  };
+
   return (
     <div className="w-full bg-slate-50/70">
       <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6">
@@ -408,17 +425,31 @@ export default function SettingsProfilePage() {
                     </p>
                     <p className="text-[11px] text-slate-500">{t.role === "supervisor" ? "Supervisor — full access" : "Cashier — POS + Customer only"}</p>
                   </div>
-                  <select
-                    value={t.role}
-                    disabled={!canManageTerminalRoles || savingTerminalId === t.terminal_id}
-                    aria-label={`Access for ${t.terminal_name}`}
-                    title={canManageTerminalRoles ? "Change terminal access" : "Only a store manager or HQ can change terminal access"}
-                    onChange={(e) => changeRole(t.terminal_id, e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-violet-500/20 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <option value="cashier">Cashier</option>
-                    <option value="supervisor">Supervisor</option>
-                  </select>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <select
+                      value={t.role}
+                      disabled={!canManageTerminalRoles || savingTerminalId === t.terminal_id}
+                      aria-label={`Access for ${t.terminal_name}`}
+                      title={canManageTerminalRoles ? "Change terminal access" : "Only a store manager or HQ can change terminal access"}
+                      onChange={(e) => changeRole(t.terminal_id, e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-violet-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <option value="cashier">Cashier</option>
+                      <option value="supervisor">Supervisor</option>
+                    </select>
+                    {canManageTerminalRoles && (
+                      <button
+                        type="button"
+                        onClick={() => deleteTerminal(t.terminal_id, t.terminal_name)}
+                        disabled={savingTerminalId === t.terminal_id}
+                        title="Remove this terminal"
+                        aria-label={`Remove ${t.terminal_name}`}
+                        className="rounded-xl border border-slate-200 bg-white p-2 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
