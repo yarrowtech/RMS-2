@@ -1936,10 +1936,20 @@ export default function CashierPOS() {
     const ua = navigator.userAgent || "";
     const hasNativeMobileKeyboard = /Android|iPhone|iPad|iPod/.test(ua)
       || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // iPadOS reports as Mac
+    // A plain desktop/laptop (mouse + physical keyboard, no touch at all)
+    // must never auto-open this -- only a device that actually has a
+    // touchscreen but no native on-screen keyboard of its own.
+    const isTouchCapableNonMobileOS = navigator.maxTouchPoints > 0 && !hasNativeMobileKeyboard;
     const onFocus = (event) => {
       if (!isEditable(event.target)) return;
       lastInputRef.current = event.target;
       setTouchKeyboardTarget(event.target);
+      // Covers a field that gets focused programmatically (e.g. a modal's
+      // autoFocus input) rather than by a direct tap -- the pointerdown
+      // handler below never fires for that case, so without this, a
+      // keyboard-less POS touchscreen would be stuck with no way to type
+      // into it until the cashier noticed and tapped "Touch keyboard" by hand.
+      if (isTouchCapableNonMobileOS) setTouchKeyboardOpen(true);
     };
     const onPointer = (event) => {
       if (!hasNativeMobileKeyboard && event.pointerType === "touch" && isEditable(event.target)) {
@@ -2199,11 +2209,15 @@ export default function CashierPOS() {
       const res = await cashierFetch(`${API_BASE}/cashier/product-cache`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.detail || "Product cache failed");
-      const mergedProducts = mergeProductCache(readProductCache().products, json.data || []);
+      // This endpoint already returns the store's FULL current catalogue --
+      // replace the cache wholesale rather than merging, so a product
+      // deleted/cleaned server-side actually disappears from the offline
+      // cache too, instead of a non-destructive merge keeping it forever.
+      const freshProducts = Array.isArray(json.data) ? json.data : [];
       const cachedAt = json.cached_at || new Date().toISOString();
-      writeProductCache(mergedProducts, cachedAt);
-      setProductCache({ products: mergedProducts, cachedAt });
-      if (!silent) showToast(`${mergedProducts.length} products cached for offline billing`, "success");
+      writeProductCache(freshProducts, cachedAt);
+      setProductCache({ products: freshProducts, cachedAt });
+      if (!silent) showToast(`${freshProducts.length} products cached for offline billing`, "success");
     } catch (e) {
       setProductCache(readProductCache());
       if (!silent) showToast(e.message || "Could not refresh offline product cache", "error");
@@ -3158,8 +3172,6 @@ export default function CashierPOS() {
           </div>
         </div>
       )}
-      {!exchangeCredit && !isReturn && <div className="px-4 pt-2 sm:px-6"><button onClick={openCreditNoteLookup} className="rounded-xl border border-amber-400 bg-amber-50 px-4 py-2 text-xs font-black text-amber-800">Apply credit note</button></div>}
-
       {/* Credit note lookup — a dedicated, scan-ready field instead of a
           raw browser prompt(). Auto-focused, and Enter submits it, same as
           a barcode scanner finishing a scan. */}
@@ -3264,18 +3276,18 @@ export default function CashierPOS() {
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button onClick={() => { setMode("sale"); clearAll(); }}
-              className={`cursor-pointer rounded-xl px-5 py-2.5 text-xs font-black uppercase tracking-widest ${mode === "sale" ? "bg-violet-600 text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"}`}>
-              Sale
-            </button>
+            {/* Sale/Return — a real segmented control instead of two loose pills */}
+            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              <button onClick={() => { setMode("sale"); clearAll(); }}
+                className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-black uppercase tracking-widest transition-colors ${mode === "sale" ? "bg-violet-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-700"}`}>
+                Sale
+              </button>
+              <button onClick={() => { if (!isReturn && exchangeCredit && !items.length) { showToast("Add items and hold this credit-note sale before starting a return.", "error"); return; } if (!isReturn && items.length) holdCurrentBill(); setMode("return"); clearAll(); setInvoiceLookup(true); }}
+                className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-black uppercase tracking-widest transition-colors ${mode === "return" ? "bg-rose-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-700"}`}>
+                Return
+              </button>
+            </div>
 
-            {/* Return mode — opens invoice lookup */}
-            <button onClick={() => { if (!isReturn && exchangeCredit && !items.length) { showToast("Add items and hold this credit-note sale before starting a return.", "error"); return; } if (!isReturn && items.length) holdCurrentBill(); setMode("return"); clearAll(); setInvoiceLookup(true); }}
-              className={`cursor-pointer rounded-xl px-5 py-2.5 text-xs font-black uppercase tracking-widest ${mode === "return" ? "bg-rose-600 text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"}`}>
-              Return
-            </button>
-
-            {/* If in return mode and have original invoice, show lookup button again */}
             {isReturn && (
               <button onClick={() => setInvoiceLookup(true)}
                 className="cursor-pointer rounded-xl px-4 py-2.5 text-xs font-black uppercase tracking-widest border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 flex items-center gap-2">
@@ -3284,15 +3296,30 @@ export default function CashierPOS() {
               </button>
             )}
 
+            <div className="mx-1 h-7 w-px bg-slate-200" />
+
+            {/* Utility actions — one consistent neutral style; color is reserved
+                for genuine status (shift open, items waiting on sync/hold) */}
             <button
               type="button"
               onClick={currentShift ? closeShift : openShift}
               disabled={shiftBusy}
-              className={`flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-black uppercase tracking-widest disabled:opacity-60 ${currentShift ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"}`}
+              className={`flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-black uppercase tracking-widest shadow-sm disabled:opacity-60 ${currentShift ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "border-slate-300 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50"}`}
               title={currentShift ? `${getTerminalName() || "This terminal"} — opened ${currentShift.opened_at_label || "today"}` : `Open shift for ${getTerminalName() || "this terminal"}`}
             >
-              {shiftBusy ? <FaSpinner className="animate-spin" /> : <FaCheckCircle size={12} />}
+              {shiftBusy ? <FaSpinner className="animate-spin" /> : <FaCheckCircle size={12} className={currentShift ? "" : "text-slate-300"} />}
               {currentShift ? `Close shift${getTerminalName() ? ` (${getTerminalName()})` : ""}` : "Open shift"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => refreshProductCache(false)}
+              disabled={cacheRefreshing}
+              className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-black uppercase tracking-widest text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-60"
+              title={productCache.cachedAt ? `Last cached ${new Date(productCache.cachedAt).toLocaleString("en-IN")}` : "No product cache yet"}
+            >
+              {cacheRefreshing ? <FaSpinner className="animate-spin" /> : <FaBarcode size={12} />}
+              Offline products {cachedProductCount ? `(${cachedProductCount})` : ""}
             </button>
 
             {(pendingOfflineCount > 0 || failedOfflineCount > 0) && (
@@ -3312,23 +3339,12 @@ export default function CashierPOS() {
               <button
                 type="button"
                 onClick={exportOfflineBillsBackup}
-                className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-black uppercase tracking-widest text-slate-600 hover:bg-slate-100"
+                className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-black uppercase tracking-widest text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50"
                 title="Download the unsynced bills as a backup file, in case this device is reset before they sync"
               >
                 Export backup
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => refreshProductCache(false)}
-              disabled={cacheRefreshing}
-              className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-black uppercase tracking-widest text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
-              title={productCache.cachedAt ? `Last cached ${new Date(productCache.cachedAt).toLocaleString("en-IN")}` : "No product cache yet"}
-            >
-              {cacheRefreshing ? <FaSpinner className="animate-spin" /> : <FaBarcode size={12} />}
-              Offline products {cachedProductCount ? `(${cachedProductCount})` : ""}
-            </button>
 
             {!isReturn && (
               <button type="button" disabled={!items.length} onClick={holdCurrentBill}
@@ -3346,10 +3362,12 @@ export default function CashierPOS() {
               </button>
             )}
 
+            <div className="mx-1 h-7 w-px bg-slate-200" />
+
             <button disabled={!items.length} onClick={() => { if (requireTerminal()) setBillOpen(true); }}
-              className={`flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-black uppercase tracking-widest ${
+              className={`flex items-center gap-2 rounded-xl px-6 py-2.5 text-xs font-black uppercase tracking-widest shadow-sm ${
                 !items.length
-                  ? "cursor-not-allowed bg-slate-100 text-slate-300"
+                  ? "cursor-not-allowed bg-slate-100 text-slate-300 shadow-none"
                   : isReturn
                     ? "cursor-pointer bg-rose-600 text-white hover:bg-rose-700"
                     : "cursor-pointer bg-violet-600 text-white hover:bg-violet-700"
@@ -3409,9 +3427,17 @@ export default function CashierPOS() {
               )}
             </div>
           </div>
-          <p className="mt-2 text-[11px] font-bold text-slate-500">
-            Scanner tip: RMS adds the item on Enter. If your scanner does not send Enter, it auto-adds after a short pause on barcode-like input.
-          </p>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-bold text-slate-500">
+              Scanner tip: RMS adds the item on Enter. If your scanner does not send Enter, it auto-adds after a short pause on barcode-like input.
+            </p>
+            {!exchangeCredit && (
+              <button onClick={openCreditNoteLookup}
+                className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-amber-700 hover:bg-amber-50">
+                <FaFileInvoice size={10} /> Apply credit note
+              </button>
+            )}
+          </div>
         </section>
       )}
 
@@ -3452,26 +3478,37 @@ export default function CashierPOS() {
                   : "Product auto-fills from your product catalogue"}
               </p>
             </div>
-            <div className="rounded-xl bg-white px-4 py-2 text-right shadow-sm">
-              <p className="text-[10px] font-black uppercase text-slate-400">
+            <div className={`rounded-2xl px-5 py-3 text-right shadow-md ${isReturn ? "bg-rose-600" : "bg-violet-600"}`}>
+              <p className={`text-[10px] font-black uppercase tracking-widest ${isReturn ? "text-rose-200" : "text-violet-200"}`}>
                 {isReturn ? "Credit Note Total" : "Current Total"}
               </p>
-              <p className={`text-lg font-black ${isReturn ? "text-rose-600" : "text-violet-600"}`}>{money(summary.netPayable)}</p>
+              <p className="text-2xl font-black text-white">{money(summary.netPayable)}</p>
             </div>
           </div>
 
           {!items.length ? (
-            <div className="flex h-[330px] flex-col items-center justify-center text-center text-slate-300">
-              {isReturn ? <FaFileInvoice size={46} /> : <FaBarcode size={46} />}
-              <p className="mt-3 text-xs font-black uppercase tracking-widest">
-                {isReturn ? "Load an invoice to start return" : "Scan product to show here"}
-              </p>
-              {isReturn && (
-                <button onClick={() => setInvoiceLookup(true)}
-                  className="mt-4 px-5 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-black uppercase tracking-widest hover:bg-rose-700">
-                  Load Invoice
-                </button>
-              )}
+            <div>
+              <table className="w-full min-w-[820px] text-sm">
+                <thead>
+                  <tr className="border-b border-slate-100 bg-white">
+                    {["Product","Qty","Rate","Tax (GST)","Amount (Inc GST)","Action"].map((h, i) => (
+                      <th key={h} className={`px-4 py-3 text-[11px] font-black uppercase tracking-widest text-slate-400 ${i >= 1 ? "text-center" : "text-left"} ${i >= 4 ? "text-right" : ""}`}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+              </table>
+              <div className="flex h-[280px] flex-col items-center justify-center text-center text-slate-300">
+                {isReturn ? <FaFileInvoice size={40} /> : <FaBarcode size={40} />}
+                <p className="mt-3 text-xs font-black uppercase tracking-widest">
+                  {isReturn ? "Load an invoice to start return" : "Scan product to show here"}
+                </p>
+                {isReturn && (
+                  <button onClick={() => setInvoiceLookup(true)}
+                    className="mt-4 px-5 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-black uppercase tracking-widest hover:bg-rose-700">
+                    Load Invoice
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div ref={scrollRef} className="max-h-[500px] overflow-auto">
