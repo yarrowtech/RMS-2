@@ -1746,6 +1746,113 @@ async def apply_gst_backfill(payload: ProductEnrichmentRequest, ctx: TenantCtx =
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# GST rule-based bulk fix (Raphaaa only) -- for the remainder that
+# /gst-backfill/preview reported as "still no sales history": a barcode
+# with zero sales anywhere has no tax rate to borrow from at all, so this
+# applies the tenant's own stated business rule instead of leaving them
+# stuck at 0% forever:
+#   - Section/Department containing "Fabric" -> 5%
+#   - Otherwise: MRP under Rs 2500 -> 5%, Rs 2500 and above -> 18%
+# Scoped to ONLY products still at 0% GST -- never touches a product that
+# already has a real rate, whether from the sales-history backfill above
+# or set any other way.
+# ─────────────────────────────────────────────────────────────────────────────
+
+GST_RULE_FABRIC_RATE = 5.0
+GST_RULE_LOW_MRP_RATE = 5.0
+GST_RULE_HIGH_MRP_RATE = 18.0
+GST_RULE_MRP_THRESHOLD = 2500.0
+
+
+def _gst_rule_bucket(product: dict) -> str:
+    section = _text(product.get("section")).lower()
+    department = _text(product.get("department")).lower()
+    if "fabric" in section or "fabric" in department:
+        return "fabric"
+    mrp = float(product.get("mrp") or 0)
+    return "low_mrp" if mrp < GST_RULE_MRP_THRESHOLD else "high_mrp"
+
+
+_GST_RULE_RATE_BY_BUCKET = {
+    "fabric": GST_RULE_FABRIC_RATE,
+    "low_mrp": GST_RULE_LOW_MRP_RATE,
+    "high_mrp": GST_RULE_HIGH_MRP_RATE,
+}
+
+
+@router.get("/products/gst-rule-backfill/preview")
+async def preview_gst_rule_backfill(ctx: TenantCtx = Depends(_raphaaa_enrichment_context)):
+    tenant_id = ctx["tenant_id"]
+    query = {"tenant_id": tenant_id, "source": "data_hub_import", "gst_rate": {"$lte": 0}}
+    zero_gst = await product_collection.find(query).to_list(length=None)
+
+    counts = {"fabric": 0, "low_mrp": 0, "high_mrp": 0}
+    samples: Dict[str, list] = {"fabric": [], "low_mrp": [], "high_mrp": []}
+    for p in zero_gst:
+        bucket = _gst_rule_bucket(p)
+        counts[bucket] += 1
+        if len(samples[bucket]) < 10:
+            samples[bucket].append({
+                "barcode": _text(p.get("barcode")), "product_name": _text(p.get("product_name")),
+                "section": _text(p.get("section")), "department": _text(p.get("department")),
+                "mrp": float(p.get("mrp") or 0),
+                "will_be_set_to": _GST_RULE_RATE_BY_BUCKET[bucket],
+            })
+
+    return {
+        "status": "success", "mode": "preview_only",
+        "total_zero_gst": len(zero_gst),
+        "buckets": {
+            "fabric": {"count": counts["fabric"], "rate": GST_RULE_FABRIC_RATE, "sample": samples["fabric"]},
+            "low_mrp": {"count": counts["low_mrp"], "rate": GST_RULE_LOW_MRP_RATE, "sample": samples["low_mrp"], "condition": f"MRP < {GST_RULE_MRP_THRESHOLD:g}"},
+            "high_mrp": {"count": counts["high_mrp"], "rate": GST_RULE_HIGH_MRP_RATE, "sample": samples["high_mrp"], "condition": f"MRP >= {GST_RULE_MRP_THRESHOLD:g}"},
+        },
+        "message": "Rule: Section/Department containing 'Fabric' -> 5%. Otherwise MRP under Rs 2,500 -> 5%, Rs 2,500 and above -> 18%. Only products still at 0% GST are affected.",
+    }
+
+
+@router.post("/products/gst-rule-backfill/apply")
+async def apply_gst_rule_backfill(payload: ProductEnrichmentRequest, ctx: TenantCtx = Depends(_raphaaa_enrichment_context)):
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="Preview the GST rule backfill first, then send confirm=true.")
+
+    tenant_id = ctx["tenant_id"]
+    query = {"tenant_id": tenant_id, "source": "data_hub_import", "gst_rate": {"$lte": 0}}
+    zero_gst = await product_collection.find(query).to_list(length=None)
+
+    now = datetime.utcnow()
+    ops = []
+    counts = {"fabric": 0, "low_mrp": 0, "high_mrp": 0}
+    for p in zero_gst:
+        bucket = _gst_rule_bucket(p)
+        counts[bucket] += 1
+        rate = _GST_RULE_RATE_BY_BUCKET[bucket]
+        ops.append(UpdateOne(
+            {"_id": p["_id"], "tenant_id": tenant_id},
+            {"$set": {
+                "gst_rate": rate, "cgst_rate": round(rate / 2, 2), "sgst_rate": round(rate / 2, 2), "igst_rate": rate,
+                "gst_rule_applied": bucket, "gst_backfilled_at": now, "gst_backfilled_by": ctx.get("admin_id"),
+            }},
+        ))
+
+    updated = 0
+    for i in range(0, len(ops), STOCK_WRITE_CHUNK):
+        chunk = ops[i:i + STOCK_WRITE_CHUNK]
+        if chunk:
+            result = await product_collection.bulk_write(chunk, ordered=False)
+            updated += result.modified_count
+
+    return {
+        "status": "success", "mode": "applied",
+        "products_scanned": len(zero_gst), "products_updated": updated,
+        "fabric_set_to_5pct": counts["fabric"],
+        "low_mrp_set_to_5pct": counts["low_mrp"],
+        "high_mrp_set_to_18pct": counts["high_mrp"],
+        "message": "GST set by rule for every product that was still at 0%. Products with a GST rate from sales history or set any other way were not touched.",
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Unstitched stock import (Raphaaa only)
 #
 # Cut / unstitched pieces waiting to be stitched: Design No., Department,

@@ -2801,7 +2801,41 @@ function ProductCleanupView() {
       });
       setGstResult(response);
       loadGst();
+      loadGstRule();
     } catch (e) { setGstError(e.message); } finally { setGstApplying(false); }
+  };
+
+  // GST rule backfill — for whatever's left after the sales-history
+  // backfill above: a barcode with literally no sales anywhere has
+  // nothing to borrow, so this applies the tenant's own stated rule
+  // instead (Section/Department containing "Fabric" -> 5%; else MRP
+  // under Rs 2,500 -> 5%, Rs 2,500+ -> 18%). Only ever touches products
+  // still at 0% GST.
+  const [gstRulePreview, setGstRulePreview] = useState(null);
+  const [gstRuleError, setGstRuleError] = useState(null);
+  const [gstRuleLoading, setGstRuleLoading] = useState(true);
+  const [gstRuleApplying, setGstRuleApplying] = useState(false);
+  const [gstRuleResult, setGstRuleResult] = useState(null);
+
+  const loadGstRule = useCallback(() => {
+    setGstRuleLoading(true); setGstRuleError(null);
+    faFetch("/api/forecast-analytics/data-hub/products/gst-rule-backfill/preview")
+      .then(setGstRulePreview)
+      .catch((e) => setGstRuleError(e.message))
+      .finally(() => setGstRuleLoading(false));
+  }, []);
+
+  const applyGstRuleBackfill = async () => {
+    if (!window.confirm("Apply the GST rule (Fabric sections -> 5%; else MRP under Rs 2,500 -> 5%, Rs 2,500+ -> 18%) to every product still at 0% GST?")) return;
+    setGstRuleApplying(true); setGstRuleError(null); setGstRuleResult(null);
+    try {
+      const response = await faFetch("/api/forecast-analytics/data-hub/products/gst-rule-backfill/apply", {
+        method: "POST", body: JSON.stringify({ confirm: true }),
+      });
+      setGstRuleResult(response);
+      loadGstRule();
+      loadGst();
+    } catch (e) { setGstRuleError(e.message); } finally { setGstRuleApplying(false); }
   };
 
   const load = useCallback(() => {
@@ -2812,7 +2846,7 @@ function ProductCleanupView() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { load(); loadGst(); }, [load, loadGst]);
+  useEffect(() => { load(); loadGst(); loadGstRule(); }, [load, loadGst, loadGstRule]);
 
   const apply = async () => {
     if (!window.confirm("Apply these Raphaaa Product Master improvements? Original imported names will be preserved. Historical bills, stock quantities, barcodes and prices will not change.")) return;
@@ -2929,6 +2963,60 @@ function ProductCleanupView() {
       )}
 
       {gstResult && <div className="fa-panel border-l-4 border-emerald-400 p-5 text-sm text-emerald-800"><b>GST backfill applied.</b> {gstResult.products_fixed} product(s) fixed from their own sales history. {gstResult.products_still_zero > 0 && <>{gstResult.products_still_zero} product(s) have no sales history at all and still need a manual GST entry.</>}</div>}
+
+      <ErrorBanner message={gstRuleError} />
+
+      <div className="fa-panel p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="max-w-3xl">
+            <h4 className="flex items-center gap-2 text-sm font-bold text-slate-900"><CheckCircle2 size={15} className="text-indigo-600" /> GST rule fix (no sales history)</h4>
+            <p className="mt-1 text-xs leading-5 text-slate-500">For products still at 0% GST with no sales history anywhere to borrow a rate from. Applies the agreed rule: Section/Department containing &quot;Fabric&quot; → 5%. Otherwise, MRP under ₹2,500 → 5%, ₹2,500 and above → 18%. Only products still at 0% GST are affected — anything already fixed is left alone.</p>
+          </div>
+          <button onClick={loadGstRule} disabled={gstRuleLoading || gstRuleApplying} className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"><RefreshCw size={13} /> Refresh</button>
+        </div>
+      </div>
+
+      {gstRuleLoading ? <div className="fa-panel p-8 text-center text-sm text-slate-400">Checking 0% GST products…</div> : gstRulePreview && (
+        <>
+          <div className="grid gap-4 sm:grid-cols-4">
+            <StatTile label="Total at 0% GST" value={gstRulePreview.total_zero_gst ?? 0} tone={gstRulePreview.total_zero_gst ? "rose" : "emerald"} />
+            <StatTile label="Fabric → 5%" value={gstRulePreview.buckets?.fabric?.count ?? 0} />
+            <StatTile label={`Under ₹2,500 → 5%`} value={gstRulePreview.buckets?.low_mrp?.count ?? 0} />
+            <StatTile label={`₹2,500+ → 18%`} value={gstRulePreview.buckets?.high_mrp?.count ?? 0} />
+          </div>
+
+          {["fabric", "low_mrp", "high_mrp"].map((bucket) => {
+            const b = gstRulePreview.buckets?.[bucket];
+            if (!b?.sample?.length) return null;
+            const titles = { fabric: `Fabric → ${b.rate}%`, low_mrp: `${b.condition} → ${b.rate}%`, high_mrp: `${b.condition} → ${b.rate}%` };
+            return (
+              <div key={bucket} className="fa-panel overflow-hidden">
+                <div className="border-b border-slate-100 px-5 py-3 text-xs font-bold uppercase tracking-wide text-slate-500">{titles[bucket]} — sample ({b.count} total)</div>
+                <div className="max-h-[16rem] overflow-auto">
+                  <table className="w-full text-sm">
+                    <thead><tr>{["Barcode", "Product", "Section / Department", "MRP", "Will be set to"].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2.5 text-left font-bold uppercase">{h}</th>)}</tr></thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {b.sample.map((row) => (
+                        <tr key={row.barcode}>
+                          <td className="px-4 py-2.5 font-mono text-xs text-slate-700">{row.barcode || "—"}</td>
+                          <td className="px-4 py-2.5 font-semibold text-slate-700">{row.product_name || "—"}</td>
+                          <td className="px-4 py-2.5 text-xs text-slate-500">{[row.section, row.department].filter(Boolean).join(" / ") || "—"}</td>
+                          <td className="px-4 py-2.5 text-xs text-slate-600">₹{row.mrp}</td>
+                          <td className="px-4 py-2.5 font-bold text-emerald-700">{row.will_be_set_to}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
+
+          <button onClick={applyGstRuleBackfill} disabled={gstRuleApplying || !gstRulePreview.total_zero_gst} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-50"><CheckCircle2 size={15} /> {gstRuleApplying ? "Applying…" : `Apply rule to ${gstRulePreview.total_zero_gst ?? 0} products`}</button>
+        </>
+      )}
+
+      {gstRuleResult && <div className="fa-panel border-l-4 border-emerald-400 p-5 text-sm text-emerald-800"><b>GST rule applied.</b> {gstRuleResult.fabric_set_to_5pct} fabric product(s) set to 5%, {gstRuleResult.low_mrp_set_to_5pct} under-₹2,500 product(s) set to 5%, {gstRuleResult.high_mrp_set_to_18pct} product(s) ₹2,500+ set to 18%. {gstRuleResult.products_updated} total updated.</div>}
     </div>
   );
 }
