@@ -1601,18 +1601,26 @@ async def apply_product_enrichment(
 
     query = {"tenant_id": ctx["tenant_id"], "source": "data_hub_import"}
     now = datetime.utcnow()
-    scanned = updated = names_fixed = stock_docs_synced = 0
+    scanned = names_fixed = 0
+
+    # Same fix as commit_stock_snapshot's Pass 1/2 comment: one update_one
+    # (+ two update_many) PER PRODUCT was tens of thousands of sequential
+    # DB round trips for a large catalogue -- this is what actually made
+    # Apply take minutes. Collect every write in memory first, then send
+    # them as bulk_write ops in bounded chunks instead.
+    product_ops: List[UpdateOne] = []
+    description_by_barcode: Dict[str, str] = {}
+
     async for product in product_collection.find(query):
         scanned += 1
         patch = enrichment_patch(product, applied_at=now)
         patch["data_hub_enriched_by"] = ctx.get("admin_id")
         if patch.get("product_name") and patch["product_name"] != _text(product.get("product_name")):
             names_fixed += 1
-        result = await product_collection.update_one(
+        product_ops.append(UpdateOne(
             {"_id": product["_id"], "tenant_id": ctx["tenant_id"], "source": "data_hub_import"},
             {"$set": patch},
-        )
-        updated += result.modified_count
+        ))
 
         # HQ Admin's Store-wise Inventory reads `description` off the physical
         # stock documents (a frozen snapshot from the last stock import), not
@@ -1621,12 +1629,32 @@ async def apply_product_enrichment(
         barcodes = [_text(product.get("barcode"))] + [
             _text(v.get("barcode")) for v in (product.get("variants") or []) if _text(v.get("barcode"))
         ]
-        barcodes = [b for b in barcodes if b]
-        if barcodes:
-            new_description = patch.get("display_product_name") or _text(product.get("product_name"))
-            stock_filter = {"tenant_id": ctx["tenant_id"], "barcode": {"$in": barcodes}}
-            inv_result = await inventory_collection.update_many(stock_filter, {"$set": {"description": new_description}})
-            store_result = await store_stock_collection.update_many(stock_filter, {"$set": {"description": new_description}})
+        new_description = patch.get("display_product_name") or _text(product.get("product_name"))
+        for barcode in barcodes:
+            if barcode:
+                description_by_barcode[barcode] = new_description
+
+    updated = 0
+    for i in range(0, len(product_ops), STOCK_WRITE_CHUNK):
+        chunk = product_ops[i:i + STOCK_WRITE_CHUNK]
+        if chunk:
+            result = await product_collection.bulk_write(chunk, ordered=False)
+            updated += result.modified_count
+
+    # One bulk_write per collection per chunk, instead of one update_many
+    # per product -- a description can differ per barcode, so each barcode
+    # still needs its own op, but they all go out together in bounded
+    # batches rather than one network round trip at a time.
+    stock_docs_synced = 0
+    description_ops = [
+        UpdateOne({"tenant_id": ctx["tenant_id"], "barcode": barcode}, {"$set": {"description": description}})
+        for barcode, description in description_by_barcode.items()
+    ]
+    for i in range(0, len(description_ops), STOCK_WRITE_CHUNK):
+        chunk = description_ops[i:i + STOCK_WRITE_CHUNK]
+        if chunk:
+            inv_result = await inventory_collection.bulk_write(chunk, ordered=False)
+            store_result = await store_stock_collection.bulk_write(chunk, ordered=False)
             stock_docs_synced += inv_result.modified_count + store_result.modified_count
 
     return {
