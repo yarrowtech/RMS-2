@@ -75,7 +75,7 @@ async def get_public_invoice(token: str):
             "invoice_no": doc.get("invoice_no", ""),
             "type": doc.get("type", "sale"),
             "original_invoice": doc.get("original_invoice", ""),
-            "date": doc.get("date", ""),
+            "date": _report_bill_date(doc, {"tenant_id": doc.get("tenant_id")}),
             "store_name": doc.get("store_name", ""),
             "business_heading": {
                 "name": "CitiMart",
