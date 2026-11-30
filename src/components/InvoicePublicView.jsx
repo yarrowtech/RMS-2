@@ -17,6 +17,7 @@ import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import citimartLogo from "../assets/citimart-logo.jpeg?inline";
 
 const API_BASE = APP_API_URL;
 const BRAND = "#4F46E5";
@@ -25,31 +26,40 @@ const money = (v) => `Rs. ${Number(v || 0).toLocaleString("en-IN", { minimumFrac
 
 function buildPdf(invoice) {
   const doc = new jsPDF({ unit: "pt", format: "a4" });
+  const business = invoice.business_heading;
+  let offset = 0;
+  if (business) {
+    doc.addImage(citimartLogo, "JPEG", 40, 20, 125, 50);
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "normal");
+    [business.legal_name, business.address, `Helpline: ${business.helpline}`, `CIN: ${business.cin}`, `GSTIN: ${business.gstin}`].forEach((line, i) => doc.text(line, 40, 84 + i * 13));
+    offset = 112;
+  }
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
   doc.setTextColor(79, 70, 229);
-  doc.text(invoice.store_name || "RMS Store", 40, 48);
+  doc.text(invoice.store_name || "RMS Store", 40, 48 + offset);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(10);
   doc.setTextColor(51, 65, 85);
-  doc.text(`Invoice: ${invoice.invoice_no || "-"}`, 40, 68);
-  doc.text(`Date: ${invoice.date || "-"}`, 40, 82);
-  doc.text(`Paid by: ${invoice.payment_method || "Cash"}`, 40, 96);
+  doc.text(`Invoice: ${invoice.invoice_no || "-"}`, 40, 68 + offset);
+  doc.text(`Date: ${invoice.date || "-"}`, 40, 82 + offset);
+  doc.text(`Paid by: ${invoice.payment_method || "Cash"}`, 40, 96 + offset);
   if (invoice.type === "return") {
     doc.setTextColor(190, 18, 60);
-    doc.text(`Return against: ${invoice.original_invoice || "-"}`, 300, 68);
+    doc.text(`Return against: ${invoice.original_invoice || "-"}`, 300, 68 + offset);
     doc.setTextColor(51, 65, 85);
   }
 
-  let billedToY = 116;
+  let billedToY = 116 + offset;
   if (invoice.customer_name || invoice.customer_mobile || invoice.customer_email) {
     doc.setFont("helvetica", "bold");
-    doc.text("Billed To:", 40, 112);
+    doc.text("Billed To:", 40, 112 + offset);
     doc.setFont("helvetica", "normal");
     const parts = [invoice.customer_name, invoice.customer_mobile, invoice.customer_email].filter(Boolean).join("  |  ");
-    doc.text(parts, 100, 112);
-    billedToY = 132;
+    doc.text(parts, 100, 112 + offset);
+    billedToY = 132 + offset;
   }
 
   autoTable(doc, {
@@ -193,7 +203,14 @@ export default function InvoicePublicView() {
             <p style={{ margin: 0, fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", opacity: 0.85 }}>
               {isReturn ? "Return Invoice" : "Invoice"}
             </p>
-            <h1 style={{ margin: "4px 0 0", fontSize: 24, fontWeight: 800 }}>{invoice.store_name || "RMS Store"}</h1>
+            {invoice.business_heading && <div style={{ marginTop: 10 }}>
+              <img src={citimartLogo} alt={`${invoice.business_heading.name} - ${invoice.business_heading.tagline}`} style={{ display: "block", width: "100%", maxWidth: 280, height: "auto", background: "#fff" }} />
+              <p style={{ margin: "4px 0", fontSize: 13, lineHeight: 1.5 }}>
+                ({invoice.business_heading.legal_name})<br />{invoice.business_heading.address}<br />
+                Helpline: {invoice.business_heading.helpline}<br />CIN: {invoice.business_heading.cin}<br />GSTIN: {invoice.business_heading.gstin}
+              </p>
+            </div>}
+            <h2 style={{ margin: "12px 0 0", fontSize: 21, fontWeight: 800 }}>{invoice.store_name || "RMS Store"}</h2>
           </div>
 
           {/* Meta */}
