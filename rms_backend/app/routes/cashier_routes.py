@@ -3,7 +3,7 @@ from fastapi import APIRouter, Query, HTTPException, Header, BackgroundTasks
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
 from typing import Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from bson import ObjectId
 from pymongo import ReturnDocument
@@ -166,18 +166,35 @@ def _raphaaa_pos_report(query: dict, ctx: dict) -> None:
     dates = query.pop("date", {})
     start = max(dates.get("$gte", ""), "2026-11-30")
     end = dates.get("$lte")
-    # Offline bills retain their actual creation timestamp separately from
-    # the server's sync date. Both formats start with an ISO calendar date.
-    bill_date = {"$substrBytes": [{"$cond": [
+    # POS timestamps are UTC; compare calendar dates in the store's timezone.
+    timestamp = {"$cond": [
         {"$and": [{"$eq": ["$sync_source", "offline_pos"]},
                   {"$ne": [{"$ifNull": ["$created_offline_at", ""]}, ""]}]},
         "$created_offline_at", {"$ifNull": ["$date", ""]},
-    ]}, 0, 10]}
+    ]}
+    bill_date = {"$dateToString": {"format": "%Y-%m-%d", "timezone": "Asia/Kolkata",
+                 "date": {"$dateFromString": {"dateString": timestamp, "onError": None, "onNull": None}},
+                 "onNull": ""}}
     conditions = [{"sync_source": {"$in": ["online_pos", "offline_pos"]}},
                   {"$expr": {"$gte": [bill_date, start[:10]]}}]
     if end:
         conditions.append({"$expr": {"$lte": [bill_date, end[:10]]}})
     query.setdefault("$and", []).extend(conditions)
+
+
+def _report_bill_date(doc: dict, ctx: dict) -> str:
+    value = doc.get("date") or ""
+    if ctx.get("tenant_id") != "raphaaa":
+        return value
+    if doc.get("sync_source") == "offline_pos" and doc.get("created_offline_at"):
+        value = doc["created_offline_at"]
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M")
+    except (ValueError, TypeError, AttributeError):
+        return value
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1640,7 +1657,7 @@ async def get_bills(
             "id":               str(doc["_id"]),
             "invoice_no":       doc.get("invoice_no", ""),
             "type":             doc.get("type", "sale"),
-            "date":             doc.get("date", ""),
+            "date":             _report_bill_date(doc, ctx),
             "cashier_name":     doc.get("cashier_name", ""),
             "customer_name":    doc.get("customer_name", ""),
             "mobile":           doc.get("mobile", ""),
@@ -2458,6 +2475,7 @@ async def reports_sales_detail(from_date: str = Query(...), to_date: str = Query
     count = await sales_collection.count_documents(query)
     rows = []
     async for doc in sales_collection.find(query).sort([("date", 1), ("_id", 1)]).skip(skip).limit(limit):
+        doc["date"] = _report_bill_date(doc, ctx)
         rows.extend(_sales_detail_rows(doc))
     return {"status": "success", "data": rows, "bill_count": count, "next_skip": skip + limit if skip + limit < count else None}
 
