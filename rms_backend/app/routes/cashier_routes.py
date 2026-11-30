@@ -159,6 +159,27 @@ def _report_scope(ctx: dict) -> dict:
     return scope
 
 
+def _raphaaa_pos_report(query: dict, ctx: dict) -> None:
+    """Limit Raphaaa's sales report to POS bills since its reporting start."""
+    if ctx.get("tenant_id") != "raphaaa":
+        return
+    dates = query.pop("date", {})
+    start = max(dates.get("$gte", ""), "2026-11-30")
+    end = dates.get("$lte")
+    # Offline bills retain their actual creation timestamp separately from
+    # the server's sync date. Both formats start with an ISO calendar date.
+    bill_date = {"$substrBytes": [{"$cond": [
+        {"$and": [{"$eq": ["$sync_source", "offline_pos"]},
+                  {"$ne": [{"$ifNull": ["$created_offline_at", ""]}, ""]}]},
+        "$created_offline_at", {"$ifNull": ["$date", ""]},
+    ]}, 0, 10]}
+    conditions = [{"sync_source": {"$in": ["online_pos", "offline_pos"]}},
+                  {"$expr": {"$gte": [bill_date, start[:10]]}}]
+    if end:
+        conditions.append({"$expr": {"$lte": [bill_date, end[:10]]}})
+    query.setdefault("$and", []).extend(conditions)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # HELPERS
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2151,6 +2172,7 @@ async def get_sales_report(
         if max_amount is not None: amt_q["$lte"] = max_amount
         query["summary.net_payable"] = amt_q
 
+    _raphaaa_pos_report(query, ctx)
     total_count = await sales_collection.count_documents(query)
 
     bills = []
@@ -2432,6 +2454,7 @@ async def reports_sales_detail(from_date: str = Query(...), to_date: str = Query
         query["summary.net_payable"] = {}
         if min_amount is not None: query["summary.net_payable"]["$gte"] = min_amount
         if max_amount is not None: query["summary.net_payable"]["$lte"] = max_amount
+    _raphaaa_pos_report(query, ctx)
     count = await sales_collection.count_documents(query)
     rows = []
     async for doc in sales_collection.find(query).sort([("date", 1), ("_id", 1)]).skip(skip).limit(limit):
@@ -2715,6 +2738,7 @@ async def reports_by_store(
 
     fd, td = from_date or _default_dates()[0], to_date or _default_dates()[1]
     q = {**_date_query(fd, td), "tenant_id": ctx["tenant_id"]}
+    _raphaaa_pos_report(q, ctx)
     store_map: dict = {}
 
     async for doc in sales_collection.find(q):
