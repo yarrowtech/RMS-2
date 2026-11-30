@@ -1448,15 +1448,16 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
                 ))}
               </div>
 
-              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8, marginBottom:18 }}>
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr 1fr", gap:8, marginBottom:18 }}>
                 {[
                   { label:"HSN Code", value:row.hsn_code },
+                  { label:"GST Rate", value: row.gst_rate > 0 ? `${row.gst_rate}%` : "", warn: !(row.gst_rate > 0) },
                   { label:"SKU",      value:row.sku, mono:true },
                   { label:"Source",   value:row.source || "admin" },
-                ].map(({ label, value, mono }) => (
-                  <div key={label} style={{ background:"#F8FAFC", borderRadius:10, padding:"10px 14px", border:"1px solid #F1F5F9" }}>
+                ].map(({ label, value, mono, warn }) => (
+                  <div key={label} style={{ background: warn ? "#FFF7ED" : "#F8FAFC", borderRadius:10, padding:"10px 14px", border: warn ? "1px solid #FED7AA" : "1px solid #F1F5F9" }}>
                     <div style={{ fontSize:9, color:"#94a3b8", marginBottom:4, fontWeight:600, textTransform:"uppercase", letterSpacing:"0.4px" }}>{label}</div>
-                    <div style={{ fontSize:13, fontWeight:700, color: value ? "#1e293b" : "#cbd5e1", fontFamily: mono ? "monospace" : "inherit" }}>{value || "—"}</div>
+                    <div style={{ fontSize:13, fontWeight:700, color: value ? "#1e293b" : warn ? "#D97706" : "#cbd5e1", fontFamily: mono ? "monospace" : "inherit" }}>{value || (warn ? "0% — missing" : "—")}</div>
                   </div>
                 ))}
               </div>

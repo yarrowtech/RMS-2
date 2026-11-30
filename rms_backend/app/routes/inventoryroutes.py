@@ -155,8 +155,8 @@ async def build_product_master(tenant_id: str) -> dict:
     projection = {field: 1 for field in (
         "has_variants", "barcode", "product_name", "sku", "design_no", "category1",
         "brand", "category2", "division", "section", "department", "hsn_code",
-        "source", "created_by", "vendor_id", "vendor_name", "quantity", "cost_price",
-        "mrp", "grn_no", "variants",
+        "gst_rate", "source", "created_by", "vendor_id", "vendor_name", "quantity",
+        "cost_price", "mrp", "grn_no", "variants",
     )}
     master = {}
     cursor = product_collection.find({"tenant_id": tenant_id}, projection).batch_size(10000)
@@ -180,6 +180,7 @@ async def build_product_master(tenant_id: str) -> dict:
                     "section":     p.get("section", ""),
                     "department":  p.get("department", ""),
                     "hsn_code":    p.get("hsn_code", ""),
+                    "gst_rate":    float(p.get("gst_rate", 0) or 0),
                     "source":      source,
                     "initial_qty": float(p.get("quantity", 0) or 0),
                     "cost_price":  float(p.get("cost_price", 0) or 0),
@@ -207,6 +208,7 @@ async def build_product_master(tenant_id: str) -> dict:
                     "section":     p.get("section", ""),
                     "department":  p.get("department", ""),
                     "hsn_code":    p.get("hsn_code", ""),
+                    "gst_rate":    float(p.get("gst_rate", 0) or 0),
                     "source":      source,
                     "initial_qty": float(v.get("stock", 0) or 0),
                     "cost_price":  float(v.get("cost_price", 0) or 0),
@@ -341,6 +343,7 @@ async def get_stock_as_on(
             "section":    pm.get("section")  or stk.get("section",  ""),
             "department": pm.get("department") or stk.get("department", ""),
             "hsn_code":   pm.get("hsn_code", ""),
+            "gst_rate":   pm.get("gst_rate", 0),
             "mrp":        pm.get("mrp", 0),
             "qty":        qty,
             "rate":       rate,
@@ -469,6 +472,7 @@ async def get_current_stock(
             "section":     pm.get("section")  or stk.get("section",  ""),
             "department":  pm.get("department") or stk.get("department", ""),
             "hsn_code":    pm.get("hsn_code", "") or stk.get("hsn_code", ""),
+            "gst_rate":    pm.get("gst_rate", 0),
             "mrp":         pm.get("mrp", 0) or stk.get("mrp", 0),
             "source":      raw_source,
             "vendor_id":   vendor_id,
