@@ -1678,8 +1678,89 @@ async def get_bill_by_invoice(invoice_no: str, authorization: str = Header(None)
             "credit_note_only": bool(doc.get("credit_note_only")),
             "returned_quantities": returned,
             "returned_credit": returned_credit,
+            "status": doc.get("status", ""),
+            "void_reason": doc.get("void_reason", ""),
+            "voided_at": doc.get("voided_at"),
+            "voided_by": doc.get("voided_by", ""),
+            "can_void": (
+                doc.get("type") == "sale"
+                and doc.get("status") != "voided"
+                and not returned
+                and bool(doc.get("created_at")) and doc["created_at"].date() == datetime.utcnow().date()
+            ),
         }
     })
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# POST /cashier/bill/{invoice_no}/void
+# A void is NOT a return: a return means the sale genuinely happened and
+# was then reversed (it stays fully visible in sales history and in GST
+# filing as a credit note). A void means "this bill should never have
+# existed" -- cashier billed the wrong customer, hit Generate Bill by
+# mistake, duplicate entry. GST compliance still expects every invoice
+# number to be accounted for, so this never deletes the document -- it
+# flips `type` from "sale" to "voided", which automatically drops it out
+# of every report/dashboard/shift query already filtering on
+# {"type": "sale"} (no need to touch each one), while the record itself,
+# and its invoice number, stay in the database for audit purposes.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@router.post("/bill/{invoice_no:path}/void")
+async def void_bill(invoice_no: str, payload: dict, authorization: str = Header(None)):
+    store = await _require_store_context(authorization)
+    invoice_no = invoice_no.strip()
+    reason = str(payload.get("reason") or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="A reason is required to void a bill.")
+    if not payload.get("managerVerified"):
+        raise HTTPException(status_code=403, detail="Manager verification is required to void a bill.")
+    manager_name = str(payload.get("managerName") or "").strip()
+
+    doc = await sales_collection.find_one({"invoice_no": invoice_no, "type": "sale", **_store_scope(store)})
+    if not doc:
+        raise HTTPException(status_code=404, detail="This bill was not found, or has already been voided.")
+
+    created_at = doc.get("created_at")
+    if not created_at or created_at.date() != datetime.utcnow().date():
+        raise HTTPException(status_code=409, detail="Only a bill from today can be voided. Use Return for an older bill.")
+
+    has_return = await sales_collection.find_one(
+        {"type": "return", "original_invoice": invoice_no, **_store_scope(store)}, {"_id": 1}
+    )
+    if has_return:
+        raise HTTPException(status_code=409, detail="This bill already has a return/credit note against it and can't be voided directly.")
+
+    now = datetime.utcnow()
+    for item in doc.get("items", []):
+        barcode = str(item.get("barcode") or "").strip()
+        qty = abs(_int(item.get("qty", 0)))
+        if not barcode or qty <= 0:
+            continue
+        await _apply_stock_change(
+            bc=barcode, qty_change=qty, invoice_no=invoice_no, cashier_name=store.get("admin_name") or "POS",
+            is_return=True, now=now, store_id=store["store_id"], store_name=store["store_name"], tenant_id=store["tenant_id"],
+        )
+
+    # This bill may itself have spent an earlier return's credit note --
+    # voiding it means that credit was never actually used, so release
+    # the lock on the original return rather than losing that credit.
+    exchange_against = str(doc.get("exchange_against_invoice") or "").strip()
+    if exchange_against:
+        await sales_collection.update_one(
+            {"invoice_no": exchange_against, "exchange_consumed_by_invoice": invoice_no, **_store_scope(store)},
+            {"$unset": {"exchange_consumed": "", "exchange_consumed_by_invoice": "", "exchange_consumed_amount": ""}},
+        )
+
+    await sales_collection.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {
+            "type": "voided", "status": "voided", "voided_at": now,
+            "voided_by": manager_name or store.get("admin_name") or "", "void_reason": reason,
+        }},
+    )
+    await _audit_pos(store, "bill_voided", {"invoice_no": invoice_no, "reason": reason, "manager_name": manager_name})
+    return {"status": "success", "message": "Bill voided and stock reversed.", "invoice_no": invoice_no}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2299,7 +2380,7 @@ def _sales_detail_rows(doc):
             "Bill Date": date, "Store": doc.get("store_name", ""), "Terminal No.": doc.get("terminal_name") or doc.get("terminal_id", ""),
             "DIVISION": item.get("division", ""), "SECTION": item.get("section", ""), "DEPARTMENT": item.get("department", ""),
             "VENDOR": item.get("vendor_name", ""), "Item Code": item.get("item_code") or item.get("sku", ""),
-            "IsVoid": doc.get("is_void", False), "Barcode": item.get("barcode", ""), "HSN_CODE": item.get("hsn", ""),
+            "IsVoid": doc.get("type") == "voided", "Barcode": item.get("barcode", ""), "HSN_CODE": item.get("hsn", ""),
             "Cat-1 (Design No.)": item.get("category1", ""), "Cat-2 (Brand)": item.get("category2", ""),
             "Cat-3 (Style)": item.get("category3", ""), "Cat-4 (Plane, F/S, H/S)": item.get("category4", ""),
             "Cat-5 (Size)": item.get("category5", ""), "Ageing": _ageing_days(date, item.get("ageing_receipt_date", "")),
@@ -2340,7 +2421,7 @@ async def reports_sales_detail(from_date: str = Query(...), to_date: str = Query
     if type_filter and type_filter.lower() != "all":
         query["type"] = type_filter.lower()
     else:
-        query["$and"] = [{"$or": [{"type": {"$in": ["sale", "return"]}}, {"type": {"$exists": False}}]}]
+        query["$and"] = [{"$or": [{"type": {"$in": ["sale", "return", "voided"]}}, {"type": {"$exists": False}}]}]
     if cashier_name:
         query["cashier_name"] = {"$regex": cashier_name.strip(), "$options": "i"}
     if payment_method and payment_method.lower() != "all":

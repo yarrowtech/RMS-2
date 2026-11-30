@@ -313,6 +313,14 @@ function Toast({ message, type = "default" }) {
   );
 }
 
+// A void is NOT a return -- it means "this bill should never have
+// existed" (wrong customer billed, duplicate entry, hit Generate Bill by
+// mistake), vs. a return where the sale genuinely happened and is being
+// reversed. Always needs manager approval, regardless of reason, and is
+// only allowed same-day with no prior return against it (see can_void on
+// the backend's GET /cashier/bill/{invoice_no}).
+const VOID_REASONS = ["Wrong Bill / Billed By Mistake", "Duplicate Entry", "Customer Changed Mind Before Payment", "Other"];
+
 /* ─── Invoice Lookup Modal (for return flow) ─── */
 function InvoiceLookupModal({ open, onClose, onLoadItems }) {
   const [invoiceNo,  setInvoiceNo]  = useState("");
@@ -322,14 +330,72 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
   const [selected,   setSelected]   = useState({});   // barcode → qty to return
   const inputRef = useRef(null);
 
+  const [voidMode, setVoidMode] = useState(false);
+  const [voidReason, setVoidReason] = useState("");
+  const [voidManagerUser, setVoidManagerUser] = useState("");
+  const [voidManagerPass, setVoidManagerPass] = useState("");
+  const [voidManagerVerifying, setVoidManagerVerifying] = useState(false);
+  const [voidManagerError, setVoidManagerError] = useState("");
+  const [voidManagerVerifiedName, setVoidManagerVerifiedName] = useState("");
+  const [voiding, setVoiding] = useState(false);
+  const [voidDone, setVoidDone] = useState(false);
+
   useEffect(() => {
     if (open) {
       setInvoiceNo(""); setError(""); setFoundBill(null); setSelected({});
+      setVoidMode(false); setVoidReason(""); setVoidManagerUser(""); setVoidManagerPass("");
+      setVoidManagerError(""); setVoidManagerVerifiedName(""); setVoidDone(false);
       setTimeout(() => inputRef.current?.focus(), 80);
     }
     document.body.style.overflow = open ? "hidden" : "";
     return () => { document.body.style.overflow = ""; };
   }, [open]);
+
+  const verifyVoidManager = async () => {
+    if (!voidManagerUser.trim() || !voidManagerPass) {
+      setVoidManagerError("Enter the manager's username and password.");
+      return;
+    }
+    setVoidManagerVerifying(true);
+    setVoidManagerError("");
+    try {
+      const res = await cashierFetch(`${API_BASE}/cashier/verify-manager`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: voidManagerUser.trim(), password: voidManagerPass }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Verification failed");
+      setVoidManagerVerifiedName(data.manager_name || voidManagerUser.trim());
+      setVoidManagerPass("");
+    } catch (e) {
+      setVoidManagerError(e.message || "Verification failed");
+    } finally {
+      setVoidManagerVerifying(false);
+    }
+  };
+
+  const confirmVoid = async () => {
+    if (!foundBill) return;
+    if (!voidReason) { setVoidManagerError("Select a reason for voiding this bill."); return; }
+    if (!voidManagerVerifiedName) { setVoidManagerError("Manager approval is required to void a bill."); return; }
+    if (!window.confirm(`Void bill ${foundBill.invoice_no}? Its stock will be put back and it will be removed from today's sales totals. This cannot be undone.`)) return;
+    setVoiding(true);
+    try {
+      const res = await cashierFetch(`${API_BASE}/cashier/bill/${encodeURIComponent(foundBill.invoice_no)}/void`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: voidReason, managerVerified: true, managerName: voidManagerVerifiedName }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not void this bill.");
+      setVoidDone(true);
+    } catch (e) {
+      setVoidManagerError(e.message || "Could not void this bill.");
+    } finally {
+      setVoiding(false);
+    }
+  };
 
   const lookupInvoice = async () => {
     const inv = invoiceNo.trim();
@@ -342,7 +408,7 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
       const bill = json.data;
       if (bill.type === "return") { setError("This is already a return bill — cannot return again."); return; }
       bill.items = bill.items.map(item => ({ ...item, returnableQty: Math.max(0, Number(item.qty) - Number(bill.returned_quantities?.[item.barcode] || 0)) }));
-      if (!bill.items.some(item => item.returnableQty > 0)) { setError("All items on this invoice have already been returned."); return; }
+      if (bill.type !== "voided" && !bill.items.some(item => item.returnableQty > 0)) { setError("All items on this invoice have already been returned."); return; }
       setFoundBill(bill);
       // Default: select all items at their full qty
       const sel = {};
@@ -451,9 +517,73 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
                 </div>
               </div>
 
-              {/* Items to return */}
-              <p className="text-xs font-black uppercase tracking-widest text-slate-500 mb-3">Select items & qty to return</p>
-              <div className="space-y-2">
+              {foundBill.type === "voided" || voidDone ? (
+                <div className="rounded-2xl border border-slate-300 bg-slate-50 p-4 text-sm">
+                  <p className="font-black text-slate-700">This bill has been voided.</p>
+                  {foundBill.void_reason && <p className="mt-1 text-xs text-slate-500">Reason: {foundBill.void_reason}</p>}
+                  {foundBill.voided_by && <p className="text-xs text-slate-500">Voided by: {foundBill.voided_by}</p>}
+                  <p className="mt-2 text-xs text-slate-400">Stock was put back and it no longer counts in today's sales totals.</p>
+                </div>
+              ) : voidMode ? (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50/50 p-4">
+                  <h3 className="mb-3 text-xs font-black uppercase tracking-widest text-rose-700">Void this bill</h3>
+                  <p className="mb-3 text-xs text-rose-600">This bill never should have existed (wrong customer, mistake, duplicate) — not a genuine return. Stock goes back, and it's dropped from today's totals, but the invoice number itself is kept for audit.</p>
+                  <select
+                    value={voidReason}
+                    onChange={e => setVoidReason(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-rose-200 bg-white px-4 text-sm font-bold text-slate-800 outline-none focus:border-rose-500"
+                  >
+                    <option value="">Select a reason…</option>
+                    {VOID_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
+                  </select>
+
+                  {voidManagerVerifiedName ? (
+                    <div className="mt-3 flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-black text-emerald-700">
+                      <FaCheckCircle /> Approved by {voidManagerVerifiedName}
+                    </div>
+                  ) : (
+                    <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3">
+                      <p className="mb-2 flex items-center gap-2 text-xs font-black text-amber-800">
+                        <FaLock size={11} /> Manager approval required to void a bill
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text" placeholder="Manager username"
+                          value={voidManagerUser} onChange={e => setVoidManagerUser(e.target.value)}
+                          className="h-10 rounded-lg border border-amber-200 bg-white px-3 text-xs font-bold outline-none focus:border-amber-500"
+                        />
+                        <input
+                          type="password" placeholder="Manager password"
+                          value={voidManagerPass} onChange={e => setVoidManagerPass(e.target.value)}
+                          onKeyDown={e => e.key === "Enter" && verifyVoidManager()}
+                          className="h-10 rounded-lg border border-amber-200 bg-white px-3 text-xs font-bold outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <button
+                        type="button" onClick={verifyVoidManager} disabled={voidManagerVerifying}
+                        className="mt-2 w-full rounded-lg bg-amber-600 py-2 text-xs font-black uppercase tracking-widest text-white hover:bg-amber-700 disabled:opacity-60"
+                      >
+                        {voidManagerVerifying ? "Verifying…" : "Verify manager"}
+                      </button>
+                    </div>
+                  )}
+                  {voidManagerError && <p className="mt-2 text-xs font-bold text-rose-600">{voidManagerError}</p>}
+                  <button type="button" onClick={() => setVoidMode(false)} className="mt-3 text-xs font-bold text-slate-500 hover:text-slate-700">
+                    ← Back to return instead
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {foundBill.can_void && (
+                    <button type="button" onClick={() => setVoidMode(true)}
+                      className="mb-4 w-full rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-black uppercase tracking-widest text-slate-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600">
+                      Void this bill instead (billed by mistake, not a real return)
+                    </button>
+                  )}
+
+                  {/* Items to return */}
+                  <p className="text-xs font-black uppercase tracking-widest text-slate-500 mb-3">Select items & qty to return</p>
+                  <div className="space-y-2">
                 {foundBill.items.map(item => {
                   const selQty = selected[item.barcode] || 0;
                   return (
@@ -495,32 +625,44 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
                     </div>
                   );
                 })}
-              </div>
+                  </div>
 
-              {/* Return total preview */}
-              {Object.values(selected).some(v => v > 0) && (
-                <div className="mt-4 rounded-xl bg-rose-600 text-white px-4 py-3 flex items-center justify-between">
-                  <span className="text-xs font-black uppercase tracking-widest">Credit note total</span>
-                  <span className="text-xl font-black">
-                    ₹{num(
-                      Math.min(Math.round(foundBill.items.reduce((s, item) => s + (selected[item.barcode] || 0) * item.price, 0) * Number(foundBill.summary?.net_payable || 0) / (foundBill.items.reduce((s, item) => s + item.qty * item.price, 0) || 1)), Math.max(0, Number(foundBill.summary?.net_payable || 0) - Number(foundBill.returned_credit || 0)))
-                    )}
-                  </span>
-                </div>
+                  {/* Return total preview */}
+                  {Object.values(selected).some(v => v > 0) && (
+                    <div className="mt-4 rounded-xl bg-rose-600 text-white px-4 py-3 flex items-center justify-between">
+                      <span className="text-xs font-black uppercase tracking-widest">Credit note total</span>
+                      <span className="text-xl font-black">
+                        ₹{num(
+                          Math.min(Math.round(foundBill.items.reduce((s, item) => s + (selected[item.barcode] || 0) * item.price, 0) * Number(foundBill.summary?.net_payable || 0) / (foundBill.items.reduce((s, item) => s + item.qty * item.price, 0) || 1)), Math.max(0, Number(foundBill.summary?.net_payable || 0) - Number(foundBill.returned_credit || 0)))
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
         </div>
 
         {/* Footer */}
-        {foundBill && (
+        {foundBill && foundBill.type !== "voided" && !voidDone && (
           <div className="border-t border-slate-100 bg-white px-5 py-4">
-            <button
-              onClick={handleConfirm}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 py-3.5 text-xs font-black uppercase tracking-widest text-white hover:bg-rose-700"
-            >
-              <FaCheckCircle /> Load Return Items
-            </button>
+            {voidMode ? (
+              <button
+                onClick={confirmVoid}
+                disabled={voiding || !voidReason || !voidManagerVerifiedName}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 py-3.5 text-xs font-black uppercase tracking-widest text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                <FaCheckCircle /> {voiding ? "Voiding…" : "Void this bill"}
+              </button>
+            ) : (
+              <button
+                onClick={handleConfirm}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 py-3.5 text-xs font-black uppercase tracking-widest text-white hover:bg-rose-700"
+              >
+                <FaCheckCircle /> Load Return Items
+              </button>
+            )}
           </div>
         )}
       </div>
