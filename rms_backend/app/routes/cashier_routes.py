@@ -929,7 +929,7 @@ async def verify_manager(payload: dict, authorization: str = Header(None)):
 # POST /cashier/bill
 # ═══════════════════════════════════════════════════════════════════════════════
 
-async def _send_bill_email_background(sale_id, customer_email, customer_name, store_name, invoice_no, date_label, net_payable, share_url, clean_items, payment_method):
+async def _send_bill_email_background(sale_id, customer_email, customer_name, store_name, invoice_no, date_label, net_payable, share_url, clean_items, payment_method, tenant_id=""):
     """Runs after the bill response has already gone back to the cashier —
     an SMTP send can take several seconds, and offline-sync was stacking
     that wait on every single queued bill, one after another. The send
@@ -937,7 +937,7 @@ async def _send_bill_email_background(sale_id, customer_email, customer_name, st
     inline, since the caller no longer waits for it."""
     email_sent = await send_customer_pos_invoice_email(
         customer_email, customer_name, store_name, invoice_no, date_label,
-        net_payable, share_url, clean_items, payment_method,
+        net_payable, share_url, clean_items, payment_method, tenant_id=tenant_id,
     )
     await sales_collection.update_one({"_id": sale_id}, {"$set": {
         "customer_email_sent": email_sent,
@@ -1346,6 +1346,7 @@ async def save_bill(
             bill_doc.get("share_url", ""),
             clean_items,
             bill_doc.get("payment_method", "Cash"),
+            store["tenant_id"],
         )
         await _audit_pos(store, "bill_email_queued", {
             "invoice_no": invoice_no,
@@ -1618,6 +1619,7 @@ async def email_bill_to_customer(invoice_no: str, payload: dict = None, authoriz
         share_url,
         doc.get("items", []),
         doc.get("payment_method", "Cash"),
+        tenant_id=ctx["tenant_id"],
     )
     await sales_collection.update_one({"_id": doc["_id"]}, {"$set": {
         "customer_email": customer_email,

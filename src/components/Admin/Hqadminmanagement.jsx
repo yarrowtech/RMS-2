@@ -6,7 +6,7 @@ import {
   Plus, Eye, Trash2, Lock, Unlock, Search,
   CheckCircle, XCircle, Clock, X, AlertCircle,
   Users, Shield, UserPlus, Pencil, CreditCard, CalendarClock, ArrowUpRight, UploadCloud,
-  ShieldCheck, ShieldAlert, ShieldQuestion, Upload, ExternalLink, ListChecks,
+  ShieldCheck, ShieldAlert, ShieldQuestion, Upload, ExternalLink, ListChecks, Mail,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import BulkStaffImportModal from "../../utils/BulkStaffImportModal.jsx";
@@ -1229,6 +1229,147 @@ function BusinessVerificationBanner() {
   );
 }
 
+function InvoiceEmailSettingsModal({ onClose }) {
+  const EMPTY = { enabled: false, host: "", port: 587, user: "", mail_from: "", use_ssl: false, password: "" };
+  const [form, setForm] = useState(EMPTY);
+  const [hasPassword, setHasPassword] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testEmail, setTestEmail] = useState("");
+  const [testing, setTesting] = useState(false);
+
+  useEffect(() => {
+    api("/hq/settings/invoice-email")
+      .then((res) => {
+        const data = res.data || {};
+        setForm({
+          enabled: Boolean(data.enabled), host: data.host || "", port: data.port || 587,
+          user: data.user || "", mail_from: data.mail_from || "", use_ssl: Boolean(data.use_ssl), password: "",
+        });
+        setHasPassword(Boolean(data.has_password));
+      })
+      .catch(() => toast.error("Could not load invoice email settings"))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const set = (patch) => setForm((p) => ({ ...p, ...patch }));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api("/hq/settings/invoice-email", { method: "PUT", body: JSON.stringify(form) });
+      toast.success("Invoice email settings saved.");
+      if (form.password) setHasPassword(true);
+      set({ password: "" });
+    } catch (e) { toast.error(e.message || "Could not save settings."); }
+    finally { setSaving(false); }
+  };
+
+  const runTest = async () => {
+    if (!testEmail.trim()) { toast.error("Enter an email address to send the test to."); return; }
+    setTesting(true);
+    try {
+      await api("/hq/settings/invoice-email/test", { method: "POST", body: JSON.stringify({ ...form, to_email: testEmail.trim() }) });
+      toast.success(`Test email sent to ${testEmail.trim()}.`);
+    } catch (e) { toast.error(e.message || "Test email failed."); }
+    finally { setTesting(false); }
+  };
+
+  return createPortal(
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" style={{ zIndex: 99999 }}>
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="bg-gradient-to-r from-indigo-600 to-indigo-700 px-6 py-5 flex items-center justify-between shrink-0">
+          <div>
+            <h2 className="text-lg font-bold text-white">Invoice Email Settings</h2>
+            <p className="text-indigo-100 text-xs mt-0.5">Send customer invoice emails from your own mailbox instead of the shared RMS address</p>
+          </div>
+          <button onClick={onClose} className="text-white/80 hover:text-white"><X className="w-5 h-5" /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {loading ? (
+            <p className="text-sm text-slate-400 text-center py-8">Loading…</p>
+          ) : (
+            <>
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-4 text-xs text-slate-700 space-y-1.5">
+                <p>Enter your business mailbox's SMTP details below. Get these from whoever manages your domain's email (host, port, username, password). Send a test email before turning this on — a customer's invoice only uses these settings once "Use my own SMTP" is enabled.</p>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">SMTP host *</label>
+                  <input className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={form.host} onChange={(e) => set({ host: e.target.value })} placeholder="mail.yourdomain.com" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">Port</label>
+                  <input type="number" className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={form.port} onChange={(e) => set({ port: Number(e.target.value) || "" })} placeholder="587" />
+                </div>
+                <div className="flex items-end pb-2.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600">
+                    <input type="checkbox" checked={form.use_ssl} onChange={(e) => set({ use_ssl: e.target.checked, port: e.target.checked ? 465 : 587 })} />
+                    Use SSL (port 465) instead of STARTTLS (587)
+                  </label>
+                </div>
+                <div className="col-span-2 -mt-1 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-5 text-slate-600">
+                  <p className="font-extrabold uppercase tracking-[0.1em] text-slate-500 mb-1">How to set host, port & SSL</p>
+                  <ol className="list-decimal list-inside space-y-0.5">
+                    <li>Ask whoever manages your domain's email (cPanel/webmail, Zoho, Microsoft 365, Google Workspace) for the SMTP host, port and whether it needs SSL or STARTTLS.</li>
+                    <li>Port <strong>587</strong> → leave "Use SSL" <strong>unchecked</strong> (STARTTLS). Most business webmail, Zoho, Microsoft 365 and Google Workspace use this.</li>
+                    <li>Port <strong>465</strong> → <strong>check</strong> "Use SSL". Common on cPanel-style hosting webmail.</li>
+                    <li>Any other port (e.g. 25, 2525) → type it into the Port field yourself, then check or uncheck "Use SSL" to match what your provider's docs say for that port.</li>
+                    <li>Always click <strong>Send test</strong> below after entering these — a wrong port/SSL pairing fails the test immediately instead of failing silently on a real customer's invoice later.</li>
+                  </ol>
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">Username / mailbox address *</label>
+                  <input className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={form.user} onChange={(e) => set({ user: e.target.value })} placeholder="billing@yourdomain.com" />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">From address (optional — defaults to username)</label>
+                  <input className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={form.mail_from} onChange={(e) => set({ mail_from: e.target.value })} placeholder="billing@yourdomain.com" />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">
+                    Password {hasPassword ? "(leave blank to keep the saved one)" : "*"}
+                  </label>
+                  <input type="password" className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={form.password} onChange={(e) => set({ password: e.target.value })} placeholder={hasPassword ? "••••••••" : "Mailbox password"} />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+                <p className="text-xs font-extrabold uppercase tracking-[0.12em] text-slate-500">Send a test email first</p>
+                <div className="flex gap-2">
+                  <input className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={testEmail} onChange={(e) => setTestEmail(e.target.value)} placeholder="you@example.com" />
+                  <button onClick={runTest} disabled={testing} className="shrink-0 px-3 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold hover:bg-indigo-100 transition disabled:opacity-50">
+                    {testing ? "Sending…" : "Send test"}
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                <input type="checkbox" checked={form.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+                Use my own SMTP for customer invoice emails
+              </label>
+              {form.enabled && (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+                  Once saved, every customer invoice email will be sent from the address above. Make sure the test above succeeded first.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        {!loading && (
+          <div className="px-6 py-4 border-t border-slate-100 flex gap-3 shrink-0">
+            <button onClick={onClose} className="flex-1 py-2.5 border border-slate-200 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-50 transition">Close</button>
+            <button onClick={save} disabled={saving} className="flex-1 py-2.5 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-xl text-sm font-bold hover:opacity-90 transition disabled:opacity-50">
+              {saving ? "Saving…" : "Save settings"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 function BuySeatsModal({ onClose, onPurchased }) {
   const [status, setStatus] = useState(null);
   const [quantity, setQuantity] = useState(1);
@@ -1765,6 +1906,7 @@ export default function HQAdminManagement() {
   const [showBuyPos, setShowBuyPos] = useState(false);
   const [showStaffLogins, setShowStaffLogins] = useState(false);
   const [showPosAccess, setShowPosAccess] = useState(false);
+  const [showInvoiceEmail, setShowInvoiceEmail] = useState(false);
   const [viewAdmin, setViewAdmin] = useState(null);
   const [editAdmin, setEditAdmin] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
@@ -1861,6 +2003,9 @@ export default function HQAdminManagement() {
           <button onClick={() => setShowPosAccess(true)} className="inline-flex items-center gap-2 px-4 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-sm font-bold hover:bg-indigo-100 transition">
             <ShieldCheck className="w-4 h-4"/> POS Terminal Access
           </button>
+          <button onClick={() => setShowInvoiceEmail(true)} className="inline-flex items-center gap-2 px-4 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-sm font-bold hover:bg-indigo-100 transition">
+            <Mail className="w-4 h-4"/> Invoice Email
+          </button>
           <button onClick={() => setShowAdd(true)}
             className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-xl text-sm font-bold hover:opacity-90 transition shadow-md">
             <UserPlus className="w-4 h-4"/> Add Admin
@@ -1880,6 +2025,7 @@ export default function HQAdminManagement() {
         <StaffLoginsPanel stores={stores} onClose={() => setShowStaffLogins(false)} />
       )}
       {showPosAccess && <PosTerminalAccessModal stores={stores} onClose={() => setShowPosAccess(false)} />}
+      {showInvoiceEmail && <InvoiceEmailSettingsModal onClose={() => setShowInvoiceEmail(false)} />}
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-3">

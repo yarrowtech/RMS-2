@@ -1,0 +1,53 @@
+[
+  {
+    "_id": {
+      "$oid": "6b0d376908e7b1851d124a70"
+    },
+    "terminal_id": "b8954329-fdf1-4ab3-b5fb-86875e610e4f",
+    "store_id": "6a9918d214a94628bc66cfed",
+    "tenant_id": "raphaaa",
+    "created_at": {
+      "$date": "2026-11-30T08:44:25.059Z"
+    },
+    "last_seen_at": {
+      "$date": "2026-11-30T11:20:56.946Z"
+    },
+    "role": "cashier",
+    "store_name": "Raphaaa-New Market",
+    "terminal_name": "Raphaaa-1"
+  },
+  {
+    "_id": {
+      "$oid": "6b0d45c308e7b1851d126fd7"
+    },
+    "tenant_id": "raphaaa",
+    "terminal_id": "e5d59bdb-9233-4772-8295-5e29a2ec4d02",
+    "store_id": "6a9918d214a94628bc66cfed",
+    "created_at": {
+      "$date": "2026-11-30T09:45:39.936Z"
+    },
+    "last_seen_at": {
+      "$date": "2026-11-30T09:45:39.936Z"
+    },
+    "role": "cashier",
+    "store_name": "Raphaaa-New Market",
+    "terminal_name": ""
+  },
+  {
+    "_id": {
+      "$oid": "6b0d490e08e7b1851d126ff0"
+    },
+    "store_id": "6a9918d214a94628bc66cfed",
+    "tenant_id": "raphaaa",
+    "terminal_id": "a3bff87c-a441-49de-8c78-13690c09b259",
+    "created_at": {
+      "$date": "2026-11-30T09:59:42.943Z"
+    },
+    "last_seen_at": {
+      "$date": "2026-11-30T09:59:42.943Z"
+    },
+    "role": "cashier",
+    "store_name": "Raphaaa-New Market",
+    "terminal_name": "counter4"
+  }
+]

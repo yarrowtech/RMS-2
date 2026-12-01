@@ -23,7 +23,8 @@ import cloudinary.uploader
 from .deps import get_hq_tenant, get_hq_or_store_hr_tenant
 from ..db import db, stores_collection, admins_collection, tenants_collection, retailer_store_addons_collection
 from ..auth import create_password_setup_token
-from ..email_utils import send_password_setup_email
+from ..email_utils import send_password_setup_email, send_tenant_invoice_smtp_test_email, build_tenant_smtp_conf
+from ..secret_box import encrypt_secret, decrypt_secret
 from ..activity_log import log_activity
 from ..error_log import log_error
 from ..config import settings
@@ -1298,4 +1299,103 @@ async def submit_tenant_kyb(request: Request, ctx: TenantCtx = Depends(get_hq_te
         {"$set": {"kyb": kyb, "gstin": gstin, "kyb_status": "Submitted", "kyb_note": "Awaiting SuperAdmin verification."}},
     )
     return {"message": "Business verification submitted for review.", "status": "Submitted"}
-    return JSONResponse({"status": "success", "message": f"Admin '{admin.get('name')}' deleted."})
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# INVOICE EMAIL SMTP — tenant opts in to sending customer invoice emails
+# through their own mailbox instead of RMS's shared global SMTP account.
+# Only the invoice-email send path (email_utils._tenant_invoice_conf) reads
+# this; every other system email keeps using the global SMTP, untouched.
+# ══════════════════════════════════════════════════════════════════════════
+
+@router.get("/settings/invoice-email")
+async def get_invoice_email_settings(ctx: TenantCtx = Depends(get_hq_tenant)):
+    tenant = await tenants_collection.find_one({"tenant_id": ctx["tenant_id"]}, {"invoice_smtp": 1})
+    cfg = (tenant or {}).get("invoice_smtp") or {}
+    return {"data": {
+        "enabled": bool(cfg.get("enabled")),
+        "host": cfg.get("host", ""),
+        "port": cfg.get("port") or (465 if cfg.get("use_ssl") else 587),
+        "user": cfg.get("user", ""),
+        "mail_from": cfg.get("mail_from", ""),
+        "use_ssl": bool(cfg.get("use_ssl")),
+        "has_password": bool(cfg.get("password_encrypted")),
+        "updated_at": cfg.get("updated_at"),
+    }}
+
+
+@router.put("/settings/invoice-email")
+async def save_invoice_email_settings(payload: dict, ctx: TenantCtx = Depends(get_hq_tenant)):
+    host = str(payload.get("host") or "").strip()
+    user = str(payload.get("user") or "").strip()
+    mail_from = str(payload.get("mail_from") or "").strip() or user
+    password = str(payload.get("password") or "")
+    use_ssl = bool(payload.get("use_ssl"))
+    port = payload.get("port")
+    enabled = bool(payload.get("enabled"))
+
+    if enabled and not (host and user and mail_from):
+        raise HTTPException(status_code=400, detail="Host, username and from-address are required to enable this.")
+
+    existing = await tenants_collection.find_one({"tenant_id": ctx["tenant_id"]}, {"invoice_smtp": 1})
+    existing_cfg = (existing or {}).get("invoice_smtp") or {}
+
+    cfg = {
+        "host": host,
+        "port": int(port) if port else (465 if use_ssl else 587),
+        "user": user,
+        "mail_from": mail_from,
+        "use_ssl": use_ssl,
+        "enabled": enabled,
+        "updated_at": datetime.utcnow(),
+        "updated_by": ctx.get("admin_id"),
+        # A blank password field means "keep what's already saved" — the
+        # GET endpoint never returns the real password, so there's nothing
+        # for the form to resubmit; only overwrite when a new one is typed.
+        "password_encrypted": encrypt_secret(password) if password else existing_cfg.get("password_encrypted", ""),
+    }
+    if enabled and not cfg["password_encrypted"]:
+        raise HTTPException(status_code=400, detail="A password is required to enable this.")
+
+    await tenants_collection.update_one(
+        {"tenant_id": ctx["tenant_id"]},
+        {"$set": {"invoice_smtp": cfg}},
+    )
+    return {"status": "success", "message": "Invoice email settings saved."}
+
+
+@router.post("/settings/invoice-email/test")
+async def test_invoice_email_settings(payload: dict, ctx: TenantCtx = Depends(get_hq_tenant)):
+    to_email = str(payload.get("to_email") or "").strip()
+    if not to_email:
+        raise HTTPException(status_code=400, detail="Enter an email address to send the test to.")
+
+    host = str(payload.get("host") or "").strip()
+    user = str(payload.get("user") or "").strip()
+    mail_from = str(payload.get("mail_from") or "").strip() or user
+    password = str(payload.get("password") or "")
+    use_ssl = bool(payload.get("use_ssl"))
+    port = payload.get("port")
+
+    if not password:
+        # Testing the already-saved password (form left it blank) rather than one just typed in.
+        tenant = await tenants_collection.find_one({"tenant_id": ctx["tenant_id"]}, {"invoice_smtp": 1})
+        saved = (tenant or {}).get("invoice_smtp") or {}
+        password = decrypt_secret(saved.get("password_encrypted") or "")
+        host = host or saved.get("host", "")
+        user = user or saved.get("user", "")
+        mail_from = mail_from or saved.get("mail_from", "")
+        use_ssl = use_ssl or bool(saved.get("use_ssl"))
+        port = port or saved.get("port")
+
+    conf_override = build_tenant_smtp_conf({
+        "host": host, "user": user, "mail_from": mail_from,
+        "password": password, "use_ssl": use_ssl, "port": port,
+    })
+    if not conf_override:
+        raise HTTPException(status_code=400, detail="Host, username, from-address and password are all required to send a test.")
+
+    sent = await send_tenant_invoice_smtp_test_email(conf_override, to_email)
+    if not sent:
+        raise HTTPException(status_code=502, detail="Could not send a test email with these settings. Check host/port/username/password and try again.")
+    return {"status": "success", "message": f"Test email sent to {to_email}."}

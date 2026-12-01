@@ -1,11 +1,12 @@
 
 from fastapi_mail import FastMail, MessageSchema, ConnectionConfig
 from pydantic import EmailStr
-from typing import List
+from typing import List, Optional
 from datetime import datetime
 from html import escape
 from app.config import settings
-from app.db import email_failures_collection
+from app.db import email_failures_collection, tenants_collection
+from app.secret_box import decrypt_secret
 
 conf = None
 
@@ -21,6 +22,55 @@ if settings.smtp_host and settings.smtp_user and settings.mail_from:
         USE_CREDENTIALS=True,
         VALIDATE_CERTS=True,
     )
+
+
+def build_tenant_smtp_conf(cfg: dict) -> Optional[ConnectionConfig]:
+    """Builds a ConnectionConfig from a tenant's raw invoice_smtp dict (or
+    an equivalent payload straight from the settings form, pre-save) — host
+    is required, password is the already-decrypted plaintext."""
+    host = (cfg or {}).get("host")
+    user = (cfg or {}).get("user")
+    mail_from = (cfg or {}).get("mail_from") or user
+    password = (cfg or {}).get("password") or ""
+    if not (host and user and mail_from and password):
+        return None
+    use_ssl = bool(cfg.get("use_ssl"))
+    port = int(cfg.get("port") or (465 if use_ssl else 587))
+    return ConnectionConfig(
+        MAIL_USERNAME=user,
+        MAIL_PASSWORD=password,
+        MAIL_FROM=mail_from,
+        MAIL_PORT=port,
+        MAIL_SERVER=host,
+        MAIL_STARTTLS=not use_ssl,
+        MAIL_SSL_TLS=use_ssl,
+        USE_CREDENTIALS=True,
+        VALIDATE_CERTS=True,
+    )
+
+
+async def _tenant_invoice_conf(tenant_id: str) -> Optional[ConnectionConfig]:
+    """A tenant can opt in to sending customer invoice emails through its
+    own mailbox instead of the shared global SMTP account above — see the
+    /hq/settings/invoice-email routes. Only the invoice-email send path
+    checks this; every other email in the system keeps using the module
+    level `conf` built above, untouched."""
+    if not tenant_id:
+        return None
+    tenant = await tenants_collection.find_one(
+        {"tenant_id": tenant_id}, {"invoice_smtp": 1}
+    )
+    cfg = (tenant or {}).get("invoice_smtp") or {}
+    if not cfg.get("enabled"):
+        return None
+    return build_tenant_smtp_conf({
+        "host": cfg.get("host"),
+        "user": cfg.get("user"),
+        "mail_from": cfg.get("mail_from"),
+        "password": decrypt_secret(cfg.get("password_encrypted") or ""),
+        "use_ssl": cfg.get("use_ssl"),
+        "port": cfg.get("port"),
+    })
 
 PRIMARY   = "#4F46E5"   # indigo  — RMS brand
 SUCCESS   = "#059669"   # green   — approvals
@@ -134,13 +184,14 @@ async def _log_email_failure(subject: str, recipients: List[str], reason: str) -
         pass  # Logging the failure must never itself raise into the caller.
 
 
-async def _send(subject: str, recipients: List[str], html: str) -> bool:
-    if not conf:
+async def _send(subject: str, recipients: List[str], html: str, override_conf: Optional[ConnectionConfig] = None) -> bool:
+    active_conf = override_conf or conf
+    if not active_conf:
         print("Email skipped: SMTP is not configured.")
         await _log_email_failure(subject, recipients, "SMTP is not configured.")
         return False
     try:
-        fm = FastMail(conf)
+        fm = FastMail(active_conf)
         await fm.send_message(MessageSchema(
             subject=subject, recipients=recipients, body=html, subtype="html"
         ))
@@ -165,6 +216,7 @@ async def send_customer_pos_invoice_email(
     share_url: str,
     items: List[dict],
     payment_method: str = "",
+    tenant_id: str = "",
 ) -> bool:
     """Send a customer-facing POS invoice summary after bill generation."""
     safe_customer = escape(customer_name or "Customer")
@@ -210,11 +262,34 @@ async def send_customer_pos_invoice_email(
       {(_btn(safe_url, "View & download invoice", PRIMARY) if safe_url else "")}
       {_note("This is an automated POS invoice email from RMS. Keep this email for your purchase record.")}
     """
+    tenant_conf = await _tenant_invoice_conf(tenant_id)
     return await _send(
         subject=f"Your RMS invoice {invoice_no}",
         recipients=[email],
         html=_wrap(PRIMARY, "Your RMS invoice is ready", body),
+        override_conf=tenant_conf,
     )
+
+async def send_tenant_invoice_smtp_test_email(conf_override: ConnectionConfig, to_email: str) -> bool:
+    """Sends one real email through a tenant's own (not-yet-trusted) SMTP
+    settings before the HQ admin flips "Use my own SMTP" on — see
+    /hq/settings/invoice-email/test. Uses `_send`'s override path directly
+    so a bad host/password shows up right away instead of only being
+    discovered on a real customer's invoice."""
+    body = """
+      <h2 style="color:#222;margin-bottom:8px;">Test email</h2>
+      <p style="font-size:15px;color:#444;">
+        This confirms your SMTP settings for sending customer invoice emails are working.
+      </p>
+      <p style="font-size:13px;color:#888;">You can safely ignore this email.</p>
+    """
+    return await _send(
+        subject="RMS test email — invoice SMTP settings",
+        recipients=[to_email],
+        html=_wrap(PRIMARY, "Test Email", body, "RMS Billing"),
+        override_conf=conf_override,
+    )
+
 
 async def send_password_setup_email(
     email: EmailStr, name: str, department: str, link: str
