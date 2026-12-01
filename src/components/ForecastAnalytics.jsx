@@ -2372,6 +2372,14 @@ function ImportPanel({ kind, title, blurb, onCommitted }) {
             </div>
           )}
 
+          {kind === "stock" && preview?.sales_since_last_upload?.checked && preview.sales_since_last_upload.units_sold_since > 0 && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-semibold text-rose-800">
+              ⚠ {preview.sales_since_last_upload.units_sold_since.toLocaleString("en-IN")} unit(s) across {preview.sales_since_last_upload.products_sold_since} product(s) were sold since the last stock upload
+              {preview.sales_since_last_upload.since ? ` (${new Date(preview.sales_since_last_upload.since).toLocaleString("en-IN")})` : ""}.
+              {" "}Committing this file <b>replaces</b> the stock quantity outright — if this file doesn't already account for those sales, their effect on the stock count will be erased.
+            </div>
+          )}
+
           {kind === "stock" && s?.location_totals && (
             <div className="fa-panel p-4">
               <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">

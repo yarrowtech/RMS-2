@@ -1133,6 +1133,36 @@ async def preview_sales_history(file: UploadFile = File(...), ctx: TenantCtx = D
     }
 
 
+async def _sales_since_last_stock_upload(tenant_id: str, barcodes: List[str]) -> dict:
+    """Stock upload overwrites stockQty outright (see commit_stock_snapshot
+    below) — it has no idea whether this file's numbers already account for
+    sales rung up since the LAST stock upload. If they don't, replacing the
+    number silently erases those sales' effect on the live stock count with
+    no error anywhere. This surfaces that gap in the preview instead, so
+    whoever's uploading can judge it themselves before confirming."""
+    last_batch = await data_hub_imports_collection.find_one(
+        {"tenant_id": tenant_id, "kind": "stock"}, sort=[("created_at", -1)],
+    )
+    if not last_batch or not barcodes:
+        return {"checked": bool(last_batch), "since": last_batch.get("created_at") if last_batch else None, "products_sold_since": 0, "units_sold_since": 0}
+
+    since = last_batch["created_at"]
+    units_sold = 0.0
+    products_sold = set()
+    for i in range(0, len(barcodes), STOCK_WRITE_CHUNK):
+        chunk = barcodes[i:i + STOCK_WRITE_CHUNK]
+        async for sale in sales_collection.find(
+            {"tenant_id": tenant_id, "type": "sale", "created_at": {"$gt": since}, "items.barcode": {"$in": chunk}},
+            {"items": 1},
+        ):
+            for item in sale.get("items", []):
+                bc = item.get("barcode")
+                if bc in chunk:
+                    units_sold += abs(float(item.get("qty") or 0))
+                    products_sold.add(bc)
+    return {"checked": True, "since": since, "products_sold_since": len(products_sold), "units_sold_since": units_sold}
+
+
 @router.post("/stock/preview")
 async def preview_stock_snapshot(file: UploadFile = File(...), ctx: TenantCtx = Depends(_pilot_context)):
     raw_rows = _read_rows(file.filename or "", await file.read())
@@ -1141,6 +1171,8 @@ async def preview_stock_snapshot(file: UploadFile = File(...), ctx: TenantCtx = 
     rows, totals, _, meta = _stock_rows(raw_rows, barcode_index, sku_index, cat_index, stores)
     resolved_via_category = sum(1 for row in rows if row.get("matched_via") == "category")
     new_from_stock = sum(1 for row in rows if row.get("matched_via") == "new_from_stock")
+    touched_barcodes = list({row["_product"]["barcode"] for row in rows if row.get("_product") and not row["errors"]})
+    sold_since = await _sales_since_last_stock_upload(ctx["tenant_id"], touched_barcodes)
     return {
         "status": "success",
         "mode": "preview_only",
@@ -1157,6 +1189,7 @@ async def preview_stock_snapshot(file: UploadFile = File(...), ctx: TenantCtx = 
             "location_map": meta["location_map"],
             "error_breakdown": _error_breakdown(rows),
         },
+        "sales_since_last_upload": sold_since,
         "rows": [_public(row) for row in rows[:PREVIEW_ROWS]],
         "truncated": len(rows) > PREVIEW_ROWS,
     }
