@@ -6,7 +6,7 @@ import {
   Plus, Eye, Trash2, Lock, Unlock, Search,
   CheckCircle, XCircle, Clock, X, AlertCircle,
   Users, Shield, UserPlus, Pencil, CreditCard, CalendarClock, ArrowUpRight, UploadCloud,
-  ShieldCheck, ShieldAlert, ShieldQuestion, Upload, ExternalLink, ListChecks, Mail,
+  ShieldCheck, ShieldAlert, ShieldQuestion, Upload, ExternalLink, ListChecks, Mail, EyeOff,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import BulkStaffImportModal from "../../utils/BulkStaffImportModal.jsx";
@@ -1237,6 +1237,7 @@ function InvoiceEmailSettingsModal({ onClose }) {
   const [saving, setSaving] = useState(false);
   const [testEmail, setTestEmail] = useState("");
   const [testing, setTesting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     api("/hq/settings/invoice-email")
@@ -1330,7 +1331,12 @@ function InvoiceEmailSettingsModal({ onClose }) {
                   <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">
                     Password {hasPassword ? "(leave blank to keep the saved one)" : "*"}
                   </label>
-                  <input type="password" className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={form.password} onChange={(e) => set({ password: e.target.value })} placeholder={hasPassword ? "••••••••" : "Mailbox password"} />
+                  <div className="relative">
+                    <input type={showPassword ? "text" : "password"} className="w-full px-3 py-2.5 pr-10 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-400" value={form.password} onChange={(e) => set({ password: e.target.value })} placeholder={hasPassword ? "••••••••" : "Mailbox password"} />
+                    <button type="button" onClick={() => setShowPassword((p) => !p)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 
