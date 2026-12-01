@@ -16,6 +16,7 @@ client = AsyncIOMotorClient(
 db = client[settings.mongodb_db]
 
 admins_collection = db["admins"]
+platform_settings_collection = db["platform_settings"]
 # One document per login (not per admin) — an admin logged in on 3 devices
 # has 3 docs here. expires_at mirrors the JWT's own expiry so a Mongo TTL
 # index auto-deletes stale sessions without a cron job; revoking one early

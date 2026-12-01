@@ -320,6 +320,7 @@ async def redeem_coupon(coupon_id: str, ctx: Dict[str, Any] = Depends(get_tenant
             store_name=ctx.get("store_name") or "",
             website_link=coupon.get("website_link") or "",
             coupon_image_url=coupon.get("coupon_image_url") or "",
+            tenant_id=ctx.get("tenant_id") or "",
         )
     return {"message": "Coupon marked redeemed."}
 
@@ -381,6 +382,7 @@ async def public_email_coupon(coupon_id: str):
         expiry_date=coupon.get("expiry_date") or "",
         coupon_image_url=coupon.get("coupon_image_url") or "",
         website_link=coupon.get("website_link") or "",
+        tenant_id=coupon.get("tenant_id") or "",
     )
     await coupons_collection.update_one(
         {"_id": coupon["_id"]},

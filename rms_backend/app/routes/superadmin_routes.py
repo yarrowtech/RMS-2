@@ -9,7 +9,7 @@ from fastapi import Request
 
 from ..routes.auth_routes import get_current_superadmin
 from ..models import AdminCreate
-from ..db import admins_collection, active_sessions_collection
+from ..db import admins_collection, active_sessions_collection, platform_settings_collection
 from ..auth import create_password_setup_token, create_reset_token
 #from ..email_utils import send_password_setup_email, send_reset_password_email
 from ..email_utils import (
@@ -18,7 +18,10 @@ from ..email_utils import (
     send_multi_department_setup_email,
     send_department_added_email,
     send_store_created_email,
+    send_tenant_invoice_smtp_test_email,
+    build_tenant_smtp_conf,
 )
+from ..secret_box import encrypt_secret, decrypt_secret
 from ..utils import verify_password, create_access_token
 from ..activity_log import log_activity
 from app.config import settings
@@ -1732,6 +1735,104 @@ async def update_admin_tenant(
     return {"message": f"tenant_id updated to '{payload.tenant_id.strip()}'"}
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# PLATFORM SMTP — SuperAdmin can set the RMS platform's own outgoing email
+# (password resets, onboarding, vendor approvals, subscriptions, etc.) from
+# the dashboard instead of only via .env. This is the fallback used by every
+# tenant that hasn't set its own SMTP (see /hq/settings/invoice-email) — a
+# tenant's own config always wins first; if neither this nor a tenant config
+# is set, the system falls back to the static .env SMTP settings, same as
+# before this existed.
+# ══════════════════════════════════════════════════════════════════════════
+
+@router.get("/settings/smtp")
+async def get_platform_smtp_settings(current_admin: CurrentAdmin = Depends(get_current_superadmin)):
+    doc = await platform_settings_collection.find_one({"_id": "global"}, {"smtp": 1})
+    cfg = (doc or {}).get("smtp") or {}
+    return {"data": {
+        "enabled": bool(cfg.get("enabled")),
+        "host": cfg.get("host", ""),
+        "port": cfg.get("port") or (465 if cfg.get("use_ssl") else 587),
+        "user": cfg.get("user", ""),
+        "mail_from": cfg.get("mail_from", ""),
+        "use_ssl": bool(cfg.get("use_ssl")),
+        "has_password": bool(cfg.get("password_encrypted")),
+        "updated_at": cfg.get("updated_at"),
+    }}
+
+
+@router.put("/settings/smtp")
+async def save_platform_smtp_settings(payload: dict, current_admin: CurrentAdmin = Depends(get_current_superadmin)):
+    host = str(payload.get("host") or "").strip()
+    user = str(payload.get("user") or "").strip()
+    mail_from = str(payload.get("mail_from") or "").strip() or user
+    password = str(payload.get("password") or "")
+    use_ssl = bool(payload.get("use_ssl"))
+    port = payload.get("port")
+    enabled = bool(payload.get("enabled"))
+
+    if enabled and not (host and user and mail_from):
+        raise HTTPException(status_code=400, detail="Host, username and from-address are required to enable this.")
+
+    existing = await platform_settings_collection.find_one({"_id": "global"}, {"smtp": 1})
+    existing_cfg = (existing or {}).get("smtp") or {}
+
+    cfg = {
+        "host": host,
+        "port": int(port) if port else (465 if use_ssl else 587),
+        "user": user,
+        "mail_from": mail_from,
+        "use_ssl": use_ssl,
+        "enabled": enabled,
+        "updated_at": datetime.utcnow(),
+        "updated_by": current_admin.get("id") or current_admin.get("_id"),
+        "password_encrypted": encrypt_secret(password) if password else existing_cfg.get("password_encrypted", ""),
+    }
+    if enabled and not cfg["password_encrypted"]:
+        raise HTTPException(status_code=400, detail="A password is required to enable this.")
+
+    await platform_settings_collection.update_one(
+        {"_id": "global"},
+        {"$set": {"smtp": cfg}},
+        upsert=True,
+    )
+    return {"status": "success", "message": "Platform SMTP settings saved."}
+
+
+@router.post("/settings/smtp/test")
+async def test_platform_smtp_settings(payload: dict, current_admin: CurrentAdmin = Depends(get_current_superadmin)):
+    to_email = str(payload.get("to_email") or "").strip()
+    if not to_email:
+        raise HTTPException(status_code=400, detail="Enter an email address to send the test to.")
+
+    host = str(payload.get("host") or "").strip()
+    user = str(payload.get("user") or "").strip()
+    mail_from = str(payload.get("mail_from") or "").strip() or user
+    password = str(payload.get("password") or "")
+    use_ssl = bool(payload.get("use_ssl"))
+    port = payload.get("port")
+
+    if not password:
+        existing = await platform_settings_collection.find_one({"_id": "global"}, {"smtp": 1})
+        saved = (existing or {}).get("smtp") or {}
+        password = decrypt_secret(saved.get("password_encrypted") or "")
+        host = host or saved.get("host", "")
+        user = user or saved.get("user", "")
+        mail_from = mail_from or saved.get("mail_from", "")
+        use_ssl = use_ssl or bool(saved.get("use_ssl"))
+        port = port or saved.get("port")
+
+    conf_override = build_tenant_smtp_conf({
+        "host": host, "user": user, "mail_from": mail_from,
+        "password": password, "use_ssl": use_ssl, "port": port,
+    })
+    if not conf_override:
+        raise HTTPException(status_code=400, detail="Host, username, from-address and password are all required to send a test.")
+
+    sent = await send_tenant_invoice_smtp_test_email(conf_override, to_email)
+    if not sent:
+        raise HTTPException(status_code=502, detail="Could not send a test email with these settings. Check host/port/username/password and try again.")
+    return {"status": "success", "message": f"Test email sent to {to_email}."}
 
 
 

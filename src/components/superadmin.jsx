@@ -16,7 +16,7 @@ import {
   Bell, Database, BarChart2, Globe, Key, FileText, Layers, Hash,
   ChevronRight, ToggleLeft, ToggleRight, Mail, Clock, Ban,
   ArrowRight, Server, Wifi, HardDrive, Zap, ShieldCheck, ShieldOff,
-  UserCheck, UserX, SendHorizonal, Store, Edit, Plus, IndianRupee, Headphones, Sparkles
+  UserCheck, UserX, SendHorizonal, Store, Edit, Plus, IndianRupee, Headphones, Sparkles, EyeOff
 } from 'lucide-react';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -567,6 +567,138 @@ const PanelAuditLogs = ({ onNavigate, logs }) => (
   </div>
 );
 
+const PlatformSmtpSettings = () => {
+  const EMPTY = { enabled: false, host: '', port: 587, user: '', mail_from: '', use_ssl: false, password: '' };
+  const [form, setForm] = useState(EMPTY);
+  const [hasPassword, setHasPassword] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testEmail, setTestEmail] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    apiFetch('/superadmin/settings/smtp')
+      .then((res) => {
+        const data = res.data || {};
+        setForm({
+          enabled: Boolean(data.enabled), host: data.host || '', port: data.port || 587,
+          user: data.user || '', mail_from: data.mail_from || '', use_ssl: Boolean(data.use_ssl), password: '',
+        });
+        setHasPassword(Boolean(data.has_password));
+      })
+      .catch(() => toast.error('Could not load platform SMTP settings'))
+      .finally(() => setLoading(false));
+  }, [open]);
+
+  const set = (patch) => setForm((p) => ({ ...p, ...patch }));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await apiFetch('/superadmin/settings/smtp', { method: 'PUT', body: JSON.stringify(form) });
+      toast.success('Platform SMTP settings saved.');
+      if (form.password) setHasPassword(true);
+      set({ password: '' });
+    } catch (e) { toast.error(e.message || 'Could not save settings.'); }
+    finally { setSaving(false); }
+  };
+
+  const runTest = async () => {
+    if (!testEmail.trim()) { toast.error('Enter an email address to send the test to.'); return; }
+    setTesting(true);
+    try {
+      await apiFetch('/superadmin/settings/smtp/test', { method: 'POST', body: JSON.stringify({ ...form, to_email: testEmail.trim() }) });
+      toast.success(`Test email sent to ${testEmail.trim()}.`);
+    } catch (e) { toast.error(e.message || 'Test email failed.'); }
+    finally { setTesting(false); }
+  };
+
+  if (!open) {
+    return (
+      <button onClick={() => setOpen(true)} className="w-full text-left p-3 bg-gray-50 rounded-lg border border-gray-100 hover:border-amber-300 hover:bg-amber-50 transition-colors">
+        <p className="text-xs font-bold text-amber-700 flex items-center gap-1.5"><Mail className="w-3.5 h-3.5" /> Set platform SMTP from here instead of .env</p>
+        <p className="text-xs text-gray-500 mt-0.5">Used by every tenant that hasn't set its own SMTP — falls back to .env if nothing is saved here.</p>
+      </button>
+    );
+  }
+
+  return (
+    <div className="p-3.5 bg-gray-50 rounded-lg border border-amber-200 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-bold text-gray-900">Platform SMTP settings</p>
+        <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-600"><X className="w-4 h-4" /></button>
+      </div>
+      {loading ? (
+        <p className="text-xs text-gray-400 text-center py-4">Loading…</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="col-span-2">
+              <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wide mb-1">SMTP host *</label>
+              <input className="w-full px-2.5 py-2 border border-gray-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-400" value={form.host} onChange={(e) => set({ host: e.target.value })} placeholder="mail.yourdomain.com" />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wide mb-1">Port</label>
+              <input type="number" className="w-full px-2.5 py-2 border border-gray-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-400" value={form.port} onChange={(e) => set({ port: Number(e.target.value) || '' })} placeholder="587" />
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-gray-600">
+                <input type="checkbox" checked={form.use_ssl} onChange={(e) => set({ use_ssl: e.target.checked, port: e.target.checked ? 465 : 587 })} />
+                Use SSL (465) instead of STARTTLS (587)
+              </label>
+            </div>
+            <div className="col-span-2">
+              <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wide mb-1">Username / mailbox address *</label>
+              <input className="w-full px-2.5 py-2 border border-gray-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-400" value={form.user} onChange={(e) => set({ user: e.target.value })} placeholder="noreply@yourdomain.com" />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wide mb-1">From address (optional)</label>
+              <input className="w-full px-2.5 py-2 border border-gray-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-400" value={form.mail_from} onChange={(e) => set({ mail_from: e.target.value })} placeholder="noreply@yourdomain.com" />
+            </div>
+            <div className="col-span-2">
+              <label className="block text-[10px] font-bold text-gray-500 uppercase tracking-wide mb-1">
+                Password {hasPassword ? '(leave blank to keep saved one)' : '*'}
+              </label>
+              <div className="relative">
+                <input type={showPassword ? 'text' : 'password'} className="w-full px-2.5 py-2 pr-9 border border-gray-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-400" value={form.password} onChange={(e) => set({ password: e.target.value })} placeholder={hasPassword ? '••••••••' : 'Mailbox password'} />
+                <button type="button" onClick={() => setShowPassword((p) => !p)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                  {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-gray-200 bg-white p-2.5 space-y-1.5">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500">Send a test email first</p>
+            <div className="flex gap-1.5">
+              <input className="flex-1 px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-amber-400" value={testEmail} onChange={(e) => setTestEmail(e.target.value)} placeholder="you@example.com" />
+              <button onClick={runTest} disabled={testing} className="shrink-0 px-2.5 py-1.5 border border-amber-200 bg-amber-50 text-amber-700 rounded-lg text-[11px] font-bold hover:bg-amber-100 transition disabled:opacity-50">
+                {testing ? 'Sending…' : 'Send test'}
+              </button>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-bold text-gray-700">
+            <input type="checkbox" checked={form.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+            Use this as the platform's default SMTP
+          </label>
+          {form.enabled && (
+            <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
+              Once saved, any tenant without its own SMTP (and every platform email: password resets, onboarding, vendor approvals, etc.) will send from the address above instead of .env.
+            </p>
+          )}
+          <button onClick={save} disabled={saving} className="w-full py-2 bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-lg text-xs font-bold hover:opacity-90 transition disabled:opacity-50">
+            {saving ? 'Saving…' : 'Save settings'}
+          </button>
+        </>
+      )}
+    </div>
+  );
+};
+
 const PanelSystemConfig = () => {
   const apiUrl = APP_API_URL;
   const [connStatus, setConnStatus] = useState('checking');
@@ -581,7 +713,6 @@ const PanelSystemConfig = () => {
         { icon: Server, label: 'API Base URL', value: apiUrl, badge: null },
         { icon: Wifi, label: 'Backend Status', value: connStatus === 'online' ? 'Connected' : connStatus === 'offline' ? 'Unreachable' : 'Checking...', badge: connStatus },
         { icon: HardDrive, label: 'Database', value: 'MongoDB (via admins_collection)', badge: 'online' },
-        { icon: Mail, label: 'Email / SMTP', value: 'Configured in backend settings', badge: null },
         { icon: Zap, label: 'Auth Strategy', value: 'JWT Bearer — 1 day expiry', badge: null },
         { icon: ShieldCheck, label: 'Reset Flow', value: 'Admin → approval required · Others → direct link', badge: null },
       ].map(({ icon: Icon, label, value, badge }) => (
@@ -598,8 +729,9 @@ const PanelSystemConfig = () => {
           )}
         </div>
       ))}
+      <PlatformSmtpSettings />
       <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-700">
-        To change system settings like SMTP, JWT secret, or DB URL — update <code className="bg-amber-100 px-1 rounded">.env</code> / <code className="bg-amber-100 px-1 rounded">config.py</code> and restart.
+        To change other system settings like JWT secret or DB URL — update <code className="bg-amber-100 px-1 rounded">.env</code> / <code className="bg-amber-100 px-1 rounded">config.py</code> and restart.
       </div>
     </div>
   );

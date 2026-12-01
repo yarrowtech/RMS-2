@@ -5,7 +5,7 @@ from typing import List, Optional
 from datetime import datetime
 from html import escape
 from app.config import settings
-from app.db import email_failures_collection, tenants_collection
+from app.db import email_failures_collection, tenants_collection, platform_settings_collection
 from app.secret_box import decrypt_secret
 
 conf = None
@@ -61,6 +61,28 @@ async def _tenant_invoice_conf(tenant_id: str) -> Optional[ConnectionConfig]:
         {"tenant_id": tenant_id}, {"invoice_smtp": 1}
     )
     cfg = (tenant or {}).get("invoice_smtp") or {}
+    if not cfg.get("enabled"):
+        return None
+    return build_tenant_smtp_conf({
+        "host": cfg.get("host"),
+        "user": cfg.get("user"),
+        "mail_from": cfg.get("mail_from"),
+        "password": decrypt_secret(cfg.get("password_encrypted") or ""),
+        "use_ssl": cfg.get("use_ssl"),
+        "port": cfg.get("port"),
+    })
+
+
+async def _platform_conf() -> Optional[ConnectionConfig]:
+    """SuperAdmin can set the platform's own SMTP from the dashboard (see
+    /superadmin/settings/smtp) instead of only via .env — this is the
+    second rung of the fallback chain: a tenant's own SMTP (if enabled)
+    wins first, this is checked next, and the static `conf` built from
+    .env above is the last resort if neither is configured. Reading this
+    doc on every send keeps a SuperAdmin change effective immediately,
+    with no restart, same trade-off the tenant lookup above already makes."""
+    doc = await platform_settings_collection.find_one({"_id": "global"}, {"smtp": 1})
+    cfg = (doc or {}).get("smtp") or {}
     if not cfg.get("enabled"):
         return None
     return build_tenant_smtp_conf({
@@ -185,7 +207,7 @@ async def _log_email_failure(subject: str, recipients: List[str], reason: str) -
 
 
 async def _send(subject: str, recipients: List[str], html: str, override_conf: Optional[ConnectionConfig] = None) -> bool:
-    active_conf = override_conf or conf
+    active_conf = override_conf or await _platform_conf() or conf
     if not active_conf:
         print("Email skipped: SMTP is not configured.")
         await _log_email_failure(subject, recipients, "SMTP is not configured.")
@@ -1127,6 +1149,7 @@ async def send_purchase_order_created_email(
     order_date: str = "",
     amount: float = 0,
     link: str = "",
+    tenant_id: str = "",
 ) -> bool:
     """Notify a vendor that a buyer has created a purchase order."""
     import html
@@ -1159,6 +1182,7 @@ async def send_purchase_order_created_email(
         subject=f"New purchase order {safe_po} from {safe_retailer}",
         recipients=[email],
         html=_wrap(PRIMARY, "New Purchase Order", body, "RMS Procurement"),
+        override_conf=await _tenant_invoice_conf(tenant_id),
     )
 
 
@@ -1172,6 +1196,7 @@ async def send_coupon_email(
     coupon_image_url: str = "",
     store_name: str = "",
     website_link: str = "",
+    tenant_id: str = "",
 ) -> bool:
     """Sent when a customer taps "Redeem now" on the Lucky Draw Thank You
     page, or "Email me this coupon" on a coupon's public link page (see
@@ -1212,6 +1237,7 @@ async def send_coupon_email(
         subject=f"Your coupon code: {code}",
         recipients=[email],
         html=_wrap(WARNING, "Your Coupon", body, "RMS Customer CRM"),
+        override_conf=await _tenant_invoice_conf(tenant_id),
     )
 
 
@@ -1224,6 +1250,7 @@ async def send_coupon_redeemed_email(
     store_name: str = "",
     website_link: str = "",
     coupon_image_url: str = "",
+    tenant_id: str = "",
 ) -> bool:
     """Sent automatically the moment staff mark a coupon redeemed at the
     counter (see coupon_routes.py's redeem_coupon) — only when the coupon
@@ -1258,6 +1285,7 @@ async def send_coupon_redeemed_email(
         subject=f"Coupon redeemed: {code}",
         recipients=[email],
         html=_wrap(SUCCESS, "Coupon Redeemed", body, "RMS Customer CRM"),
+        override_conf=await _tenant_invoice_conf(tenant_id),
     )
 
 
@@ -1273,6 +1301,7 @@ async def send_job_work_order_email(
     due_date: str = "",
     link: str = "",
     requires_login: bool = True,
+    tenant_id: str = "",
 ) -> bool:
     """Notify a job worker (registered or walk-in) that a job work order has
     been created for them. `requires_login` distinguishes a registered
@@ -1321,6 +1350,7 @@ async def send_job_work_order_email(
         subject=f"New job work order {safe_order} from {safe_retailer}",
         recipients=[email],
         html=_wrap(PRIMARY, "New Job Work Order", body, "RMS Production"),
+        override_conf=await _tenant_invoice_conf(tenant_id),
     )
 
 
@@ -1333,6 +1363,7 @@ async def send_newsletter_email(
     image_url: str = "",
     link: str = "",
     link_label: str = "",
+    tenant_id: str = "",
 ) -> bool:
     """One announcement to one subscriber (Customer CRM -> Newsletter). Sent
     per recipient so each email carries that person's own unsubscribe link."""
@@ -1355,4 +1386,4 @@ async def send_newsletter_email(
       <p style="font-size:12px;color:#999;margin-top:24px;">You are receiving this because you signed up for offers and updates.
         <a href="{escape(unsubscribe_url)}" style="color:#999;">Unsubscribe</a></p>
     """
-    return await _send(subject, [email], _wrap(WARNING, escape(subject), body))
+    return await _send(subject, [email], _wrap(WARNING, escape(subject), body), override_conf=await _tenant_invoice_conf(tenant_id))

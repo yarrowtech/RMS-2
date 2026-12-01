@@ -95,6 +95,7 @@ async def _run_send(send_id: ObjectId, tenant_id: str, data: dict) -> None:
                 p["email"], p.get("name") or "", data["subject"], data["message"],
                 _unsubscribe_url(str(p["_id"])),
                 image_url=data.get("image_url") or "", link=data.get("link") or "", link_label=data.get("link_label") or "",
+                tenant_id=tenant_id,
             )
         except Exception:
             ok = False
@@ -123,6 +124,7 @@ async def send_newsletter(payload: NewsletterPayload, background: BackgroundTask
         ok = await send_newsletter_email(
             test_email, "there", "[Test] " + subject, message, frontend_url("/"),
             data["image_url"], data["link"], data["link_label"],
+            tenant_id=ctx["tenant_id"],
         )
         if not ok:
             raise HTTPException(status_code=502, detail="Test email could not be sent — check the email settings.")

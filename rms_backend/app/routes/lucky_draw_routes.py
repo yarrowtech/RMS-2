@@ -1029,6 +1029,7 @@ async def _run_reminder_send(send_id: ObjectId, tenant_id: str, campaign: dict, 
                 ok = await send_newsletter_email(
                     p["email"], p.get("customer_name") or "", subject, message,
                     frontend_url("/"), link=campaign.get("website_link") or "",
+                    tenant_id=campaign.get("tenant_id") or "",
                 )
                 if ok:
                     sent_email += 1
@@ -1080,6 +1081,7 @@ async def send_campaign_reminder(campaign_id: str, payload: ReminderPayload, bac
         ok = await send_newsletter_email(
             test_email, "there", f"[Test] Countdown: {campaign.get('campaign_name')} draw is coming up!", message,
             frontend_url("/"), link=campaign.get("website_link") or "",
+            tenant_id=campaign.get("tenant_id") or "",
         )
         if not ok:
             raise HTTPException(status_code=502, detail="Test email could not be sent — check the email settings.")
@@ -1246,6 +1248,7 @@ async def _run_announcement_send(tenant_id: str, campaign_id: str) -> None:
                 ok = await send_newsletter_email(
                     r["contact"], r.get("customer_name") or "", subject, long_msg,
                     frontend_url("/"), link=campaign.get("website_link") or "",
+                    tenant_id=campaign.get("tenant_id") or "",
                 )
             elif sms_configured():
                 ok = await send_sms(r["contact"], sms_body, context=f"lucky_draw_announcement:{campaign_id}")
@@ -1303,7 +1306,7 @@ async def announce_winners(campaign_id: str, payload: ReminderPayload, backgroun
 
     test_email = clean(payload.test_email)
     if test_email:
-        ok = await send_newsletter_email(test_email, "there", subject, preview_message, frontend_url("/"), link=campaign.get("website_link") or "")
+        ok = await send_newsletter_email(test_email, "there", subject, preview_message, frontend_url("/"), link=campaign.get("website_link") or "", tenant_id=campaign.get("tenant_id") or "")
         if not ok:
             raise HTTPException(status_code=502, detail="Test email could not be sent — check the email settings.")
         return {"test": True, "message": f"Test announcement sent to {test_email}."}

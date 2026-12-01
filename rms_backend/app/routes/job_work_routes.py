@@ -2020,7 +2020,7 @@ async def _send_job_work_order_alerts(order: dict, ctx: dict, vendor_doc: dict |
             recipient_email, job_worker_name, retailer_name, order.get("order_no", ""),
             order.get("job_work_type", ""), order.get("finished_product", ""),
             order.get("expected_quantity", 0), order.get("unit", "pcs"), due, link,
-            requires_login=is_registered,
+            requires_login=is_registered, tenant_id=ctx.get("tenant_id") or "",
         )
 
     return {

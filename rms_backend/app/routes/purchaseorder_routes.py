@@ -635,6 +635,7 @@ async def _send_po_created_alerts(po: dict, ctx: dict, vendor_doc: Optional[dict
             po.get("orderDate", ""),
             po.get("netAmount", 0),
             alert["portal_link"],
+            tenant_id=ctx.get("tenant_id") or "",
         )
 
     alert.update({
