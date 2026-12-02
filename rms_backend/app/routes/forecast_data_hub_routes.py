@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Optional
 import cloudinary
 import cloudinary.uploader
 import pandas as pd
-from pymongo import UpdateOne
+from pymongo import UpdateOne, DeleteOne
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -2299,21 +2299,43 @@ async def rollback_import(batch_id: str, ctx: TenantCtx = Depends(_pilot_context
     reverted = 0
     products_removed = 0
 
+    async def _barcodes_with_stock(barcodes: list) -> set:
+        """One batched existence check across both stock collections instead
+        of a find_one-per-barcode loop -- the actual cause of rollback timing
+        out on large imports (thousands of sequential round trips)."""
+        has_stock: set = set()
+        for i in range(0, len(barcodes), STOCK_WRITE_CHUNK):
+            chunk = barcodes[i:i + STOCK_WRITE_CHUNK]
+            async for d in inventory_collection.find(
+                {"tenant_id": tenant_id, "barcode": {"$in": chunk}, "stockQty": {"$gt": 0}}, {"barcode": 1}
+            ):
+                has_stock.add(d["barcode"])
+            async for d in store_stock_collection.find(
+                {"tenant_id": tenant_id, "barcode": {"$in": chunk}, "stockQty": {"$gt": 0}}, {"barcode": 1}
+            ):
+                has_stock.add(d["barcode"])
+        return has_stock
+
     if doc["kind"] == "sales":
         result = await sales_collection.delete_many({"tenant_id": tenant_id, "data_hub_batch_id": batch_id})
         reverted = result.deleted_count
         # remove products this batch created — but only if no stock has since
         # been written against them.
-        async for product in product_collection.find(
-            {"tenant_id": tenant_id, "source": "data_hub_import", "data_hub_batch_id": batch_id},
-            {"barcode": 1},
-        ):
-            barcode = product.get("barcode")
-            has_stock = await inventory_collection.find_one({"tenant_id": tenant_id, "barcode": barcode, "stockQty": {"$gt": 0}}) \
-                or await store_stock_collection.find_one({"tenant_id": tenant_id, "barcode": barcode, "stockQty": {"$gt": 0}})
-            if not has_stock:
-                await product_collection.delete_one({"_id": product["_id"]})
-                products_removed += 1
+        created_barcodes = [
+            p["barcode"] async for p in product_collection.find(
+                {"tenant_id": tenant_id, "source": "data_hub_import", "data_hub_batch_id": batch_id},
+                {"barcode": 1},
+            )
+        ]
+        stocked = await _barcodes_with_stock(created_barcodes)
+        removable = [bc for bc in created_barcodes if bc not in stocked]
+        for i in range(0, len(removable), STOCK_WRITE_CHUNK):
+            chunk = removable[i:i + STOCK_WRITE_CHUNK]
+            result = await product_collection.delete_many({
+                "tenant_id": tenant_id, "barcode": {"$in": chunk},
+                "source": "data_hub_import", "data_hub_batch_id": batch_id,
+            })
+            products_removed += result.deleted_count
     elif doc["kind"] == "unstitched":
         for change in doc.get("changes", []):
             flt = {"tenant_id": tenant_id, "design_key": change["design_key"], "data_hub_batch_id": batch_id}
@@ -2333,12 +2355,19 @@ async def rollback_import(batch_id: str, ctx: TenantCtx = Depends(_pilot_context
                 deleted = await unstitched_stock_collection.delete_one(flt)
                 reverted += deleted.deleted_count
     else:
+        # Batched instead of one update_one/delete_one per change -- a
+        # 4,000+ product stock import meant thousands of sequential DB
+        # round trips here, which is what was actually timing out as
+        # "Failed to fetch" in the browser, not a real connectivity problem.
+        inv_updates: List[UpdateOne] = []
+        inv_deletes: List[DeleteOne] = []
+        store_updates: List[UpdateOne] = []
+        store_deletes: List[DeleteOne] = []
+
         for change in doc.get("changes", []):
             if change["location"] == CENTRAL_LABEL:
-                collection = inventory_collection
                 flt = {"tenant_id": tenant_id, "barcode": change["barcode"], "data_hub_batch_id": batch_id}
             else:
-                collection = store_stock_collection
                 flt = {"tenant_id": tenant_id, "barcode": change["barcode"], "store_id": change["store_id"], "data_hub_batch_id": batch_id}
             if change["existed"]:
                 revert_fields: Dict[str, Any] = {"stockQty": change["previous_qty"], "source": "data_hub_rollback", "updatedAt": now}
@@ -2354,12 +2383,23 @@ async def rollback_import(batch_id: str, ctx: TenantCtx = Depends(_pilot_context
                         update["$unset"] = {"stockImportRows": ""}
                     else:
                         revert_fields["stockImportRows"] = change["previous_snapshot_rows"]
-                updated = await collection.update_one(flt, update)
-                reverted += updated.modified_count
+                op = UpdateOne(flt, update)
+                (inv_updates if change["location"] == CENTRAL_LABEL else store_updates).append(op)
             else:
-                deleted = await collection.delete_one(flt)
-                reverted += deleted.deleted_count
+                op = DeleteOne(flt)
+                (inv_deletes if change["location"] == CENTRAL_LABEL else store_deletes).append(op)
 
+        for ops, collection in (
+            (inv_updates, inventory_collection), (inv_deletes, inventory_collection),
+            (store_updates, store_stock_collection), (store_deletes, store_stock_collection),
+        ):
+            for i in range(0, len(ops), STOCK_WRITE_CHUNK):
+                chunk = ops[i:i + STOCK_WRITE_CHUNK]
+                if chunk:
+                    result = await collection.bulk_write(chunk, ordered=False)
+                    reverted += result.modified_count + result.deleted_count
+
+        product_ops: List[UpdateOne] = []
         for change in doc.get("product_changes", []):
             previous = dict(change.get("previous") or {})
             unset = {key: "" for key in change.get("missing", [])}
@@ -2371,22 +2411,31 @@ async def rollback_import(batch_id: str, ctx: TenantCtx = Depends(_pilot_context
             if previous: update["$set"] = previous
             if unset: update["$unset"] = unset
             if update:
-                await product_collection.update_one({"_id": change["id"], "tenant_id": tenant_id,
-                                                     "stock_import_batch_id": batch_id, **change.get("written", {})}, update)
+                product_ops.append(UpdateOne(
+                    {"_id": change["id"], "tenant_id": tenant_id,
+                     "stock_import_batch_id": batch_id, **change.get("written", {})},
+                    update,
+                ))
+        for i in range(0, len(product_ops), STOCK_WRITE_CHUNK):
+            chunk = product_ops[i:i + STOCK_WRITE_CHUNK]
+            if chunk:
+                await product_collection.bulk_write(chunk, ordered=False)
 
         # This batch may have created genuinely-new products for stock that
         # had never been sold (see _new_product_doc_from_stock) — remove
         # them too, same safety rule as the sales-side rollback: only if no
         # stock is left against them (the reverts just above already zeroed
         # or removed this batch's own stock for that barcode).
-        for barcode in doc.get("products_created", []):
-            has_stock = await inventory_collection.find_one({"tenant_id": tenant_id, "barcode": barcode, "stockQty": {"$gt": 0}}) \
-                or await store_stock_collection.find_one({"tenant_id": tenant_id, "barcode": barcode, "stockQty": {"$gt": 0}})
-            if not has_stock:
-                removed = await product_collection.delete_one(
-                    {"tenant_id": tenant_id, "barcode": barcode, "source": "data_hub_import", "data_hub_batch_id": batch_id}
-                )
-                products_removed += removed.deleted_count
+        created_barcodes = doc.get("products_created", [])
+        stocked = await _barcodes_with_stock(created_barcodes)
+        removable = [bc for bc in created_barcodes if bc not in stocked]
+        for i in range(0, len(removable), STOCK_WRITE_CHUNK):
+            chunk = removable[i:i + STOCK_WRITE_CHUNK]
+            result = await product_collection.delete_many({
+                "tenant_id": tenant_id, "barcode": {"$in": chunk},
+                "source": "data_hub_import", "data_hub_batch_id": batch_id,
+            })
+            products_removed += result.deleted_count
 
     await data_hub_imports_collection.update_one(
         {"_id": doc["_id"]},
