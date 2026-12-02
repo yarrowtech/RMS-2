@@ -204,7 +204,7 @@ export default function InvoicePublicView() {
               {isReturn ? "Return Invoice" : "Invoice"}
             </p>
             {invoice.business_heading && <div style={{ marginTop: 10 }}>
-              <img src={citimartLogo} alt={`${invoice.business_heading.name} - ${invoice.business_heading.tagline}`} style={{ display: "block", width: "100%", maxWidth: 280, height: "auto", background: "#fff" }} />
+              <img src={citimartLogo} alt={`${invoice.business_heading.name} - ${invoice.business_heading.tagline}`} style={{ display: "block", width: "auto", maxWidth: 160, height: "auto", margin: "0 auto", background: "#fff", borderRadius: 6 }} />
               <p style={{ margin: "4px 0", fontSize: 13, lineHeight: 1.5 }}>
                 ({invoice.business_heading.legal_name})<br />{invoice.business_heading.address}<br />
                 Helpline: {invoice.business_heading.helpline}<br />CIN: {invoice.business_heading.cin}<br />GSTIN: {invoice.business_heading.gstin}

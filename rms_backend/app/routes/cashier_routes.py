@@ -43,7 +43,7 @@ DEFAULT_TERMINAL_ROLE = "cashier"
 
 
 def _public_invoice_url(token: str) -> str:
-    frontend = os.getenv("FRONTEND_URL") or os.getenv("PUBLIC_FRONTEND_URL") or "https://rms.raphaaa.com"
+    frontend = os.getenv("FRONTEND_URL") or os.getenv("PUBLIC_FRONTEND_URL") or "https://eretailms.com"
     return f"{frontend.rstrip('/')}/invoice/{token}"
 
 
