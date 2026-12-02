@@ -29,6 +29,7 @@ from .routes.Stock_transfer_routes import router as stock_transfer_router
 from .routes.tasklist_routes import router as tasklist_router
 from .routes.inventoryroutes import router as inventory_router
 from .routes.products import router as products_router
+from .routes.promotions_routes import router as promotions_router
 from .routes.mbuyer_routes import router as mbuyer_router
 from .routes.uploads import router as uploads_router
 from .routes.stock_allocation_routes import router as stock_allocation_router
@@ -171,6 +172,7 @@ app.include_router(product_mapping_router)
 app.include_router(uploads_router)
 app.include_router(inventory_router)
 app.include_router(products_router)
+app.include_router(promotions_router)
 app.include_router(Purchaseinvoice_routes.router)
 app.include_router(cashier_router)
 app.include_router(stock_transfer_router)

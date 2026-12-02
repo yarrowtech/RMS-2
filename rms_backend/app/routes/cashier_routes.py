@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Query, HTTPException, Header, BackgroundTasks
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from bson import ObjectId
@@ -11,7 +11,8 @@ import os
 import secrets
 import re
 
-from ..db import db, product_collection, inventory_collection, sales_collection, store_stock_collection, admins_collection, tenants_collection, grn_collection, stores_collection
+from ..db import db, product_collection, inventory_collection, sales_collection, store_stock_collection, admins_collection, tenants_collection, grn_collection, stores_collection, promotions_collection
+from .promotions_routes import evaluate_promotions, _within_window as _promo_within_window
 from ..retailer_plans import retailer_plan_config
 from .store_helper import get_store_context
 from ..error_log import log_error
@@ -1139,6 +1140,29 @@ async def save_bill(
     if not clean_items:
         raise HTTPException(status_code=400, detail="No valid line items.")
 
+    # Automatic promotions (BOGO / Buy X Get Y / bundle / min-purchase /
+    # tiered) -- recomputed server-side from the tenant's own active rules
+    # rather than trusted from the client, so the discount actually
+    # charged can't be tampered with (everything else in this summary IS
+    # trusted from the client payload -- this is the one exception).
+    auto_promotions_applied: List[dict] = []
+    auto_promotion_discount = 0.0
+    if not is_return:
+        now_for_promos = datetime.utcnow()
+        active_promos = [
+            p async for p in promotions_collection.find({"tenant_id": tenant_id, "enabled": True})
+        ]
+        active_promos = [p for p in active_promos if _promo_within_window(p, now_for_promos)]
+        if active_promos:
+            promo_result = evaluate_promotions(
+                active_promos,
+                [{"barcode": i["barcode"], "qty": i["qty"], "price": i["price"],
+                  "department": i.get("department", ""), "section": i.get("section", "")} for i in clean_items],
+                _float(summary.get("totalSale")),
+            )
+            auto_promotions_applied = promo_result["applied"]
+            auto_promotion_discount = promo_result["total_discount"]
+
     if exchange_original:
         gross = sum(item["qty"] * item["price"] for item in clean_items)
         discount = _float(bill_meta.get("discount"))
@@ -1231,15 +1255,17 @@ async def save_bill(
         "share_ready": True,
         "summary": {
             "total_sale": _float(summary.get("totalSale")),
-            "total_savings": _float(summary.get("totalSavings")),
+            "total_savings": _float(summary.get("totalSavings")) + auto_promotion_discount,
             "taxable_amount": _float(summary.get("taxableAmount")),
             "cgst_amount": _float(summary.get("cgstAmount")),
             "sgst_amount": _float(summary.get("sgstAmount")),
             "igst_amount": _float(summary.get("igstAmount")),
             "total_gst": _float(summary.get("totalGstAmount")),
             "round_off": _float(summary.get("roundOff")),
-            "net_payable": _float(summary.get("netPayable")),
+            "net_payable": max(0.0, _float(summary.get("netPayable")) - auto_promotion_discount),
         },
+        "auto_promotions_applied": auto_promotions_applied,
+        "auto_promotion_discount": auto_promotion_discount,
         "created_at": now,
     }
 

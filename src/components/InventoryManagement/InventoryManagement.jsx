@@ -22,6 +22,7 @@ import InventoryManagementWareHouseWizeStock from "./InventoryManagementWareHous
 import InventoryManagementPoGrnVariance from "./InventoryManagementPoGrnVariance";
 import InventoryManagementStockVarianceTrend from "./InventoryManagementStockVarianceTrend";
 import InventoryManagementDiscountManager from "./InventoryManagementDiscountManager";
+import InventoryManagementPromotions from "./InventoryManagementPromotions";
 import InventoryManagementSettings from "./InventoryManagementSettings";
 import InventoryManagementStockAllocation from "./InventoryManagementStockAllocation";
 import AdminStoreWiseInventory from "../Admin/AdminStoreWiseInventory.jsx";
@@ -79,6 +80,7 @@ function labelFromKey(key, storeName = "") {
     case "reports.poGrnVariance": return "PO vs GRN Variance";
     case "reports.stockVarianceTrend": return "Stock Variance Trend";
     case "stock.discounts": return "Discount Manager";
+    case "stock.promotions": return "Promotions";
 
     case "settings":              return "Settings";
     case "support":               return "Help & Support";
@@ -212,6 +214,8 @@ export default function InventoryManagement() {
         return <InventoryManagementDamageAndReturn />;
       case "stock.discounts":
         return <InventoryManagementDiscountManager />;
+      case "stock.promotions":
+        return <InventoryManagementPromotions />;
 
       // ── GRN / GRC ─────────────────────────────────────────────────────────
       // HQ receives centrally; a single-store tenant receives directly to its

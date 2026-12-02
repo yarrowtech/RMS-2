@@ -305,6 +305,7 @@ export default function RMSInventorySidebar({
             )}
             {isHQ && childItem("stock.damagedReturned", <FaExclamationTriangle />, "Damaged / Returned Stock")}
             {childItem("stock.discounts", <FaTags />, "Discount Manager")}
+            {childItem("stock.promotions", <FaTags />, "Promotions")}
           </div>
         )}
 

@@ -1055,7 +1055,7 @@ function BillLinkQrCode({ url, size = 160 }) {
   return <div ref={holderRef} style={{ width: size, height: size }} />;
 }
 
-const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, isReturn, items, bill, setBill, summary, onClose, onFinalize, onSaveOffline, saving, originalInvoice, exchangeCredit }, ref) {
+const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, isReturn, items, bill, setBill, summary, onClose, onFinalize, onSaveOffline, saving, originalInvoice, exchangeCredit, promoPreview }, ref) {
   const discountInputRef = useRef(null);
   const [paid, setPaid] = useState("");
   const [splitEnabled, setSplitEnabled] = useState(false);
@@ -1126,7 +1126,8 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
     }
   };
 
-  const payable = Math.abs(summary.netPayable);
+  const promoDiscount = isReturn ? 0 : Math.max(0, Number(promoPreview?.total_discount || 0));
+  const payable = Math.max(0, Math.abs(summary.netPayable) - promoDiscount);
   // Exchange: a prior return's credit can cover part or all of what's
   // actually owed on THIS cart — the cashier only needs to collect
   // whatever's left after it, and if the credit is worth more than this
@@ -1203,7 +1204,10 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
           <div className={`relative mb-6 overflow-hidden rounded-3xl p-6 text-white shadow-lg ${isReturn ? "bg-gradient-to-br from-rose-600 to-rose-700" : "bg-gradient-to-br from-violet-600 to-violet-700"}`}>
             <div className="relative z-10">
               <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-70">{isReturn ? "Credit Note Total" : "Net Payable Amount"}</p>
-              <h1 className="mt-2 text-5xl font-black tracking-tight">{money(summary.netPayable)}</h1>
+              <h1 className="mt-2 text-5xl font-black tracking-tight">{money(payable)}</h1>
+              {promoDiscount > 0 && (
+                <p className="mt-1 text-xs font-bold text-emerald-200">Promotions applied: -{money(promoDiscount)}</p>
+              )}
             </div>
             <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/10 blur-2xl" />
           </div>
@@ -1280,7 +1284,25 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
                     <label className="ml-1 text-[10px] font-black uppercase tracking-widest text-black">Promotion type</label>
                     <select value={bill.promotionType} onChange={e => setBill({ ...bill, promotionType: e.target.value })}
                       className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold outline-none focus:border-violet-500">
-                      <option value="">Not specified</option><option value="discount">Discount</option><option value="coupon">Coupon</option><option value="bundle">Bundle</option><option value="seasonal">Seasonal</option><option value="clearance">Clearance</option><option value="other">Other</option>
+                      <option value="">Not specified</option>
+                      <option value="percentage_discount">Percentage discount</option>
+                      <option value="flat_discount">Flat amount off</option>
+                      <option value="bogo">Buy 1 Get 1 Free (BOGO)</option>
+                      <option value="buy_x_get_y">Buy X Get Y free / % off</option>
+                      <option value="bundle">Bundle / combo pricing</option>
+                      <option value="min_purchase">Minimum purchase discount</option>
+                      <option value="tiered">Tiered / slab discount</option>
+                      <option value="clearance">Clearance / markdown</option>
+                      <option value="seasonal">Seasonal / festive sale</option>
+                      <option value="coupon">Coupon code</option>
+                      <option value="loyalty">Loyalty / membership discount</option>
+                      <option value="cashback">Cashback offer</option>
+                      <option value="free_gift">Free gift with purchase</option>
+                      <option value="flash_sale">Happy hour / flash sale</option>
+                      <option value="first_purchase">First purchase / referral discount</option>
+                      <option value="exchange">Exchange offer</option>
+                      <option value="discount">Discount (general)</option>
+                      <option value="other">Other</option>
                     </select>
                   </div>
                 </div>
@@ -1438,6 +1460,7 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
                   ["Total Sale",                 money(summary.totalSale),                                   "slate"],
                   ["Offer",                      `- ${money(bill.appliedOffer || 0)}`,                       "emerald"],
                   [`Discount (${bill.discountType === "amount" ? money(bill.discount||0) : `${bill.discount||0}%`})`, `- ${money(summary.totalSavings - (bill.appliedOffer||0))}`, "emerald"],
+                  ...(promoDiscount > 0 ? [["Promotions applied", `- ${money(promoDiscount)}`, "emerald"]] : []),
                   ["CGST",                       money(summary.cgstAmount),                                  "slate"],
                   ["SGST",                       money(summary.sgstAmount),                                  "slate"],
                   ["Total Tax",                  money(summary.totalGstAmount),                              "slate"],
@@ -1447,9 +1470,12 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
                     <span className="font-medium">{label}</span><span>{val}</span>
                   </div>
                 ))}
+                {promoDiscount > 0 && promoPreview?.applied?.length > 0 && (
+                  <p className="text-[11px] font-medium text-emerald-600">{promoPreview.applied.map((p) => p.name).join(", ")}</p>
+                )}
                 <div className="flex justify-between border-t border-slate-200 pt-3 text-lg font-black text-slate-950">
                   <span className="uppercase">{isReturn ? "Credit Note Total" : "Net Payable"}</span>
-                  <span>{money(summary.netPayable)}</span>
+                  <span>{money(payable)}</span>
                 </div>
                 {creditApplied > 0 && (
                   <div className="flex justify-between text-amber-700">
@@ -2604,6 +2630,35 @@ export default function CashierPOS() {
     const roundOff      = netPayable - grandTotal;
     return { totalSale, offerDiscount, additionalDisc, totalSavings, taxableAmount, cgstAmount, sgstAmount, igstAmount, totalGstAmount, grandTotal, roundOff, netPayable };
   }, [items, bill]);
+
+  // Live preview of automatic promotions (BOGO / Buy X Get Y / bundle /
+  // min-purchase / tiered) -- purely a display aid so the cashier isn't
+  // surprised by the final total. The backend re-evaluates and applies
+  // this authoritatively at save time regardless of what's shown here.
+  const [promoPreview, setPromoPreview] = useState({ applied: [], total_discount: 0 });
+  useEffect(() => {
+    if (!items.length) { setPromoPreview({ applied: [], total_discount: 0 }); return; }
+    const handle = setTimeout(async () => {
+      try {
+        const res = await cashierFetch(`${API_BASE}/api/promotions/evaluate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: items.map((i) => ({
+              barcode: i.barcode, qty: Math.abs(i.qty || 0), price: Number(i.price || 0),
+              department: i.department || "", section: i.section || "",
+            })),
+            subtotal: summary.totalSale,
+          }),
+        });
+        if (res.ok) {
+          const body = await res.json();
+          setPromoPreview({ applied: body.applied || [], total_discount: body.total_discount || 0 });
+        }
+      } catch { /* preview only -- a failed preview never blocks billing */ }
+    }, 250);
+    return () => clearTimeout(handle);
+  }, [items, summary.totalSale]);
 
   const clearAll = () => {
     setItems([]); setBarcode(""); setSearch(""); setSearchRes([]);
@@ -3769,7 +3824,7 @@ export default function CashierPOS() {
         onClose={() => setBillOpen(false)} onFinalize={finalizeBill}
         onSaveOffline={saveOfflineBill}
         saving={saving} originalInvoice={originalInvoice}
-        exchangeCredit={exchangeCredit}
+        exchangeCredit={exchangeCredit} promoPreview={promoPreview}
       />
       <ReceiptModal
         open={receiptOpen} receipt={receipt} onClose={() => setReceiptOpen(false)} onStartExchange={startExchange}
