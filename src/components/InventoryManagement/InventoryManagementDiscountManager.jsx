@@ -37,7 +37,7 @@ function DiscountForm({ item, onSaved, onCancel }) {
   const save = async () => {
     setSaving(true); setError("");
     try {
-      await putJSON(`/products/discounts/${encodeURIComponent(item.barcode)}`, {
+      await putJSON(`/api/products/discounts/${encodeURIComponent(item.barcode)}`, {
         discount_enabled: enabled,
         discount_type: type,
         discount_value: Number(value || 0),
@@ -55,7 +55,7 @@ function DiscountForm({ item, onSaved, onCancel }) {
   const clear = async () => {
     setSaving(true); setError("");
     try {
-      await putJSON(`/products/discounts/${encodeURIComponent(item.barcode)}`, {
+      await putJSON(`/api/products/discounts/${encodeURIComponent(item.barcode)}`, {
         discount_enabled: false, discount_type: type, discount_value: 0, discount_starts_at: "", discount_ends_at: "",
       });
       onSaved();
@@ -140,7 +140,7 @@ export default function InventoryManagementDiscountManager() {
   const loadActive = async () => {
     setActiveLoading(true); setActiveError("");
     try {
-      const body = await fetchReport("/products/discounts/active");
+      const body = await fetchReport("/api/products/discounts/active");
       setActive(body);
     } catch (err) {
       setActiveError(err.message || "Could not load active discounts.");
@@ -156,7 +156,7 @@ export default function InventoryManagementDiscountManager() {
     if (!query.trim()) return;
     setSearching(true); setSearchError(""); setResults([]);
     try {
-      const body = await fetchReport(`/products/discounts/search?q=${encodeURIComponent(query.trim())}`);
+      const body = await fetchReport(`/api/products/discounts/search?q=${encodeURIComponent(query.trim())}`);
       setResults(body.data || []);
     } catch (err) {
       setSearchError(err.message || "Search failed.");
