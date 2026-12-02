@@ -1163,16 +1163,81 @@ async def _sales_since_last_stock_upload(tenant_id: str, barcodes: List[str]) ->
     return {"checked": True, "since": since, "products_sold_since": len(products_sold), "units_sold_since": units_sold}
 
 
+async def _stale_snapshot_check(tenant_id: str, rows: list, store_by_label: dict) -> dict:
+    """Read-only preview of the same stale-date gate commit_stock_snapshot
+    enforces -- lets whoever's uploading see "N products will be skipped as
+    stale" before they even click Apply, instead of only discovering it in
+    the commit response afterward. Raphaaa only, same as the gate itself."""
+    if not is_raphaaa_tenant(tenant_id):
+        return {"checked": False, "stale_count": 0, "sample": []}
+
+    usable = [row for row in rows if row.get("_product") and not row["errors"]]
+    inv_barcodes, store_barcodes = set(), set()
+    for row in usable:
+        for label in set(row.get("touched") or []):
+            if label == CENTRAL_LABEL:
+                inv_barcodes.add(row["_product"]["barcode"])
+            else:
+                store_barcodes.add(row["_product"]["barcode"])
+
+    inv_dates: Dict[str, Any] = {}
+    if inv_barcodes:
+        async for doc in inventory_collection.find(
+            {"tenant_id": tenant_id, "barcode": {"$in": list(inv_barcodes)}, "stockAsOnDate": {"$exists": True}},
+            {"barcode": 1, "stockAsOnDate": 1},
+        ):
+            inv_dates[doc["barcode"]] = doc["stockAsOnDate"]
+
+    store_dates: Dict[tuple, Any] = {}
+    if store_barcodes:
+        async for doc in store_stock_collection.find(
+            {"tenant_id": tenant_id, "barcode": {"$in": list(store_barcodes)}, "stockAsOnDate": {"$exists": True}},
+            {"barcode": 1, "store_id": 1, "stockAsOnDate": 1},
+        ):
+            store_dates[(doc["barcode"], doc.get("store_id"))] = doc["stockAsOnDate"]
+
+    stale_count = 0
+    sample = []
+    for row in usable:
+        barcode = row["_product"]["barcode"]
+        touched = set(row.get("touched") or [])
+        for label in touched:
+            snap_rows = (row.get("_snapshot_rows", {}) or {}).get(label) or []
+            incoming_as_on = None
+            for snap_row in snap_rows:
+                parsed = _parse_dt(snap_row.get("date_as_on") or "")
+                if parsed:
+                    incoming_as_on = parsed
+                    break
+            if not incoming_as_on:
+                continue
+            if label == CENTRAL_LABEL:
+                existing_as_on = inv_dates.get(barcode)
+            else:
+                store = store_by_label.get(label)
+                existing_as_on = store_dates.get((barcode, store["id"])) if store else None
+            if existing_as_on and incoming_as_on < existing_as_on:
+                stale_count += 1
+                if len(sample) < 10:
+                    sample.append({
+                        "barcode": barcode, "product_name": row["_product"]["product_name"], "location": label,
+                        "file_date": incoming_as_on.strftime("%Y-%m-%d"), "current_date": existing_as_on.strftime("%Y-%m-%d"),
+                    })
+
+    return {"checked": True, "stale_count": stale_count, "sample": sample}
+
+
 @router.post("/stock/preview")
 async def preview_stock_snapshot(file: UploadFile = File(...), ctx: TenantCtx = Depends(_pilot_context)):
     raw_rows = _read_rows(file.filename or "", await file.read())
     barcode_index, sku_index, cat_index = await _catalogue(ctx["tenant_id"])
     stores = await _stores(ctx["tenant_id"])
-    rows, totals, _, meta = _stock_rows(raw_rows, barcode_index, sku_index, cat_index, stores)
+    rows, totals, store_by_label, meta = _stock_rows(raw_rows, barcode_index, sku_index, cat_index, stores)
     resolved_via_category = sum(1 for row in rows if row.get("matched_via") == "category")
     new_from_stock = sum(1 for row in rows if row.get("matched_via") == "new_from_stock")
     touched_barcodes = list({row["_product"]["barcode"] for row in rows if row.get("_product") and not row["errors"]})
     sold_since = await _sales_since_last_stock_upload(ctx["tenant_id"], touched_barcodes)
+    stale_snapshots = await _stale_snapshot_check(ctx["tenant_id"], rows, store_by_label)
     return {
         "status": "success",
         "mode": "preview_only",
@@ -1190,6 +1255,7 @@ async def preview_stock_snapshot(file: UploadFile = File(...), ctx: TenantCtx = 
             "error_breakdown": _error_breakdown(rows),
         },
         "sales_since_last_upload": sold_since,
+        "stale_snapshots": stale_snapshots,
         "rows": [_public(row) for row in rows[:PREVIEW_ROWS]],
         "truncated": len(rows) > PREVIEW_ROWS,
     }
@@ -1462,7 +1528,7 @@ async def commit_stock_snapshot(
         chunk = inv_list[i:i + STOCK_WRITE_CHUNK]
         async for doc in inventory_collection.find(
             {"tenant_id": tenant_id, "barcode": {"$in": chunk}},
-            {"barcode": 1, "stockQty": 1, "freshQty": 1, "agedQty": 1, "agedAvgMonths": 1, "stockValue": 1, "stockImportRows": 1},
+            {"barcode": 1, "stockQty": 1, "freshQty": 1, "agedQty": 1, "agedAvgMonths": 1, "stockValue": 1, "stockImportRows": 1, "stockAsOnDate": 1},
         ):
             inv_existing[doc["barcode"]] = doc
 
@@ -1472,7 +1538,7 @@ async def commit_stock_snapshot(
         chunk = store_list[i:i + STOCK_WRITE_CHUNK]
         async for doc in store_stock_collection.find(
             {"tenant_id": tenant_id, "barcode": {"$in": chunk}},
-            {"barcode": 1, "store_id": 1, "stockQty": 1, "freshQty": 1, "agedQty": 1, "agedAvgMonths": 1, "stockValue": 1, "stockImportRows": 1},
+            {"barcode": 1, "store_id": 1, "stockQty": 1, "freshQty": 1, "agedQty": 1, "agedAvgMonths": 1, "stockValue": 1, "stockImportRows": 1, "stockAsOnDate": 1},
         ):
             store_existing[(doc["barcode"], doc.get("store_id"))] = doc
 
@@ -1501,6 +1567,31 @@ async def commit_stock_snapshot(
                 existing = store_existing.get((barcode, store["id"]))
 
             previous_qty = float((existing or {}).get("stockQty") or 0)
+
+            # If this file's own "Date as on" for this product+location is
+            # OLDER than the date already recorded on the live stock record,
+            # skip this location instead of blindly overwriting a newer
+            # number with a stale one -- the exact mismatch this guards
+            # against is a cashier re-uploading an old/wrong file after the
+            # live number has already moved on.
+            incoming_as_on = None
+            if raphaaa:
+                for snap_row in (row.get("_snapshot_rows", {}).get(label) or []):
+                    parsed = _parse_dt(snap_row.get("date_as_on") or "")
+                    if parsed:
+                        incoming_as_on = parsed
+                        break
+                existing_as_on = (existing or {}).get("stockAsOnDate")
+                if incoming_as_on and existing_as_on and incoming_as_on < existing_as_on:
+                    skipped.append({
+                        "row_no": row["row_no"], "product": row["_product"]["product_name"], "barcode": barcode,
+                        "errors": [
+                            f"Stale snapshot for {label}: file says {incoming_as_on.strftime('%Y-%m-%d')}, "
+                            f"current stock is already from {existing_as_on.strftime('%Y-%m-%d')} — not overwritten."
+                        ],
+                    })
+                    continue
+
             set_fields: Dict[str, Any] = {
                 **flt, **extra, "stockQty": float(qty), "description": description,
                 "source": "data_hub_import", "data_hub_batch_id": batch_id, "updatedAt": now,
@@ -1510,6 +1601,8 @@ async def commit_stock_snapshot(
             if raphaaa:
                 if row.get("_snapshot_rows", {}).get(label):
                     set_fields["stockImportRows"] = row["_snapshot_rows"][label]
+                if incoming_as_on:
+                    set_fields["stockAsOnDate"] = incoming_as_on
                 previous_fresh_qty = float((existing or {}).get("freshQty") or 0)
                 previous_aged_qty = float((existing or {}).get("agedQty") or 0)
                 previous_aged_avg_months = (existing or {}).get("agedAvgMonths")
