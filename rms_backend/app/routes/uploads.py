@@ -20,6 +20,13 @@ from dotenv import load_dotenv
 
 from .forecast_analytics_routes import _require_forecast_context
 from .auth_routes import get_current_superadmin
+from ..db import (
+    product_collection as live_product_collection,
+    sales_collection as live_sales_collection,
+    inventory_collection as live_inventory_collection,
+    store_stock_collection as live_store_stock_collection,
+    stores_collection as live_stores_collection,
+)
 
 load_dotenv()
 
@@ -48,8 +55,6 @@ UPLOAD_READ_SIZE = 1024 * 1024
 DATAFRAME_CHUNK_SIZE = max(100, int(os.getenv("UPLOAD_ROW_CHUNK_SIZE", "5000")))
 MAX_UPLOAD_BYTES = max(1, int(os.getenv("MAX_UPLOAD_MB", "200"))) * 1024 * 1024
 UPLOAD_JOB_LOCK = asyncio.Semaphore(1)
-FORECAST_INDEX_LOCK = asyncio.Lock()
-FORECAST_INDEXES_READY = False
 
 
 # ══════════════════════════════════════════════════════════
@@ -505,6 +510,11 @@ async def get_upload_job(job_id: str, ctx: Dict[str, Any] = Depends(_require_for
 
 @router.get("/filters/options")
 async def get_filter_options(ctx: Dict[str, Any] = Depends(_require_forecast_context)):
+    """Stock Gap now reads the live system (sales_collection, product_collection,
+    inventory_collection, store_stock_collection) instead of the separate
+    manually-uploaded forecast_db -- these dropdown options come from the same
+    live data the report itself now uses, not from a parallel dataset that may
+    never have been uploaded or may be stale."""
     tenant_id = ctx["tenant_id"]
     try:
         def uniq(arr):
@@ -513,17 +523,15 @@ async def get_filter_options(ctx: Dict[str, Any] = Depends(_require_forecast_con
                 if x not in [None, "", "nan", "NAN", "None", "UNKNOWN"]
             ))
 
-        stores      = await forecast_db["stock_data"].distinct("SITE_NAME", {"tenant_id": tenant_id})
-        divisions   = await forecast_db["stock_data"].distinct("DIVISION", {"tenant_id": tenant_id})
-        sections    = await forecast_db["stock_data"].distinct("SECTION", {"tenant_id": tenant_id})
-        departments = await forecast_db["stock_data"].distinct("DEPARTMENT", {"tenant_id": tenant_id})
-        vendors     = await forecast_db["stock_data"].distinct("VENDOR", {"tenant_id": tenant_id})
+        stores      = [s.get("name") async for s in live_stores_collection.find({"tenant_id": tenant_id}, {"name": 1})]
+        divisions   = await live_product_collection.distinct("division", {"tenant_id": tenant_id})
+        sections    = await live_product_collection.distinct("section", {"tenant_id": tenant_id})
+        departments = await live_product_collection.distinct("department", {"tenant_id": tenant_id})
+        vendors     = await live_product_collection.distinct("vendor_name", {"tenant_id": tenant_id})
 
         cats = []
-        for f in ["CAT1","CAT2","CAT3","CAT4","CAT5","CATEGORY6"]:
-            cats += await forecast_db["sales_data"].distinct(f, {"tenant_id": tenant_id})
-        for f in ["CATEGORY1","CATEGORY2","CATEGORY3","CATEGORY4","CATEGORY5","CATEGORY6","CAT6"]:
-            cats += await forecast_db["stock_data"].distinct(f, {"tenant_id": tenant_id})
+        for f in ["category1", "category2", "category3", "category4", "category5"]:
+            cats += await live_product_collection.distinct(f, {"tenant_id": tenant_id})
 
         return {
             "stores":      uniq(stores),
@@ -538,46 +546,32 @@ async def get_filter_options(ctx: Dict[str, Any] = Depends(_require_forecast_con
 
 
 # ══════════════════════════════════════════════════════════
-#  STOCK GAP — flat rows
+#  STOCK GAP — flat rows (reads the LIVE system, not the separate
+#  manually-uploaded forecast_db)
 #
-#  Logic:
-#  - STORE rows: one row per (SITE_NAME, DIV, SEC, DEPT, VENDOR)
-#      storeStock  = sum of CLOSINGQTY where SOURCE_SITE = "STORE"
-#      godownStock = 0  (godowns shown as their own separate rows)
-#      salesQty    = sum of BILLQTY from sales for that store+product
+#  Logic (unchanged from before, only the data source changed):
+#  - STORE rows: one row per (store, division, section, department, vendor)
+#      storeStock  = live stockQty from store_stock_collection
+#      godownStock = live stockQty from inventory_collection (the
+#                    tenant's central/no-store-scoped stock pool), shared
+#                    across every store row for the same product combo
+#      salesQty    = sum of sold qty from sales_collection in the date range
 #      stockHolding = (salesQty / days_range) * holdingDays
 #      variance     = storeStock - stockHolding
 #
-#  - GODOWN rows: one row per (GODOWN_NAME, DIV, SEC, DEPT, VENDOR)
-#      storeStock  = 0
-#      godownStock = sum of CLOSINGQTY where SOURCE_SITE = "GODOWN"
-#      salesQty    = 0  (godowns don't sell directly)
-#      stockHolding = 0
-#      variance     = godownStock  (all godown stock is available surplus)
+#  division/section/department come straight off each sale's line item;
+#  vendor and the 5 category fields come from product_collection (joined
+#  by barcode), since neither sales_collection items nor inventory/
+#  store_stock docs carry those fields directly. Only 5 category levels
+#  exist in product_collection (vs. 6 in the old forecast_db schema) --
+#  category6 is always returned empty, an honest reflection of what data
+#  actually exists rather than a fabricated 6th level.
 #
-#  This matches your expected Excel report where godown stock is a
-#  separate column — here it's a separate row per godown location.
+#  Unlike the old forecast_db-based version, there's no STOCKASON
+#  snapshot-date logic needed: stockQty here is always the single current
+#  live number (Data Hub stock uploads overwrite it in place), not a
+#  stack of historical snapshots to dedupe.
 # ══════════════════════════════════════════════════════════
-
-async def ensure_stock_gap_indexes():
-    global FORECAST_INDEXES_READY
-    if FORECAST_INDEXES_READY:
-        return
-    async with FORECAST_INDEX_LOCK:
-        if FORECAST_INDEXES_READY:
-            return
-        await asyncio.gather(
-            forecast_db["sales_data"].create_index([
-                ("tenant_id", 1), ("DATE", 1), ("STORE", 1), ("DIVISION", 1),
-                ("SECTION", 1), ("DEPARTMENT", 1), ("VENDOR", 1),
-            ], name="stock_gap_sales_filters_v2"),
-            forecast_db["stock_data"].create_index([
-                ("tenant_id", 1), ("STOCKASON", -1), ("SOURCE_SITE", 1), ("SITE_NAME", 1),
-                ("DIVISION", 1), ("SECTION", 1), ("DEPARTMENT", 1), ("VENDOR", 1),
-            ], name="stock_gap_stock_filters_v2"),
-        )
-        FORECAST_INDEXES_READY = True
-
 
 @router.get("/stock-gap")
 async def stock_gap(
@@ -599,124 +593,125 @@ async def stock_gap(
         days_range = (dt_to - dt_from).days + 1
         if days_range <= 0:
             raise HTTPException(status_code=400, detail="Invalid date range")
-        await ensure_stock_gap_indexes()
 
         def mlist(val: str) -> list:
             return [v.strip().upper() for v in val.split(",") if v.strip()]
 
+        division_filter   = set(mlist(division))   if division   != "All" else None
+        section_filter    = set(mlist(section))     if section    != "All" else None
+        department_filter = set(mlist(department))  if department != "All" else None
+        vendor_filter      = set(mlist(vendor))      if vendor     != "All" else None
+        category_filter    = set(mlist(category))    if category   != "All" else None
+
+        # ── Resolve store name filter -> store_id set (names are free text
+        # on screen but the live system scopes stock/sales by store_id) ──
+        stores_by_id:   Dict[str, str] = {}
+        store_ids_filter: Optional[set] = None
+        async for st in live_stores_collection.find({"tenant_id": tenant_id}, {"name": 1}):
+            stores_by_id[str(st["_id"])] = st.get("name") or ""
+        if store != "All":
+            wanted = set(mlist(store))
+            store_ids_filter = {sid for sid, name in stores_by_id.items() if norm_text(name) in wanted}
+
+        # ── Product lookup (barcode -> division/section/department/vendor/
+        # categories) -- sales items already carry division/section/
+        # department at time of sale, but vendor and categories only live
+        # on the product itself, so every row still needs this join. ──
+        products_by_barcode: Dict[str, dict] = {}
+        async for p in live_product_collection.find(
+            {"tenant_id": tenant_id},
+            {"barcode": 1, "division": 1, "section": 1, "department": 1, "vendor_name": 1,
+             "category1": 1, "category2": 1, "category3": 1, "category4": 1, "category5": 1},
+        ):
+            products_by_barcode[p.get("barcode")] = p
+
+        def _row_cats(prod: dict) -> list:
+            return [norm_text(prod.get(f"category{i}")) for i in range(1, 6)] + [""]
+
+        def _passes_filters(div: str, sec: str, dept: str, ven: str, cats: list) -> bool:
+            if division_filter is not None and div not in division_filter:
+                return False
+            if section_filter is not None and sec not in section_filter:
+                return False
+            if department_filter is not None and dept not in department_filter:
+                return False
+            if vendor_filter is not None and ven not in vendor_filter:
+                return False
+            if category_filter is not None and not (category_filter & set(cats)):
+                return False
+            return True
+
         # ────────────────────────────────────────────
-        # 1. SALES
-        #    key = (STORE, DIV, SEC, DEPT, VENDOR)
+        # 1. SALES -- key = (store_name, DIV, SEC, DEPT, VENDOR)
         # ────────────────────────────────────────────
-        sales_filter: dict = {"tenant_id": tenant_id, "DATE": {"$gte": dt_from, "$lt": dt_to + timedelta(days=1)}}
-        if store      != "All": sales_filter["STORE"]      = {"$in": mlist(store)}
-        if division   != "All": sales_filter["DIVISION"]   = {"$in": mlist(division)}
-        if section    != "All": sales_filter["SECTION"]    = {"$in": mlist(section)}
-        if department != "All": sales_filter["DEPARTMENT"] = {"$in": mlist(department)}
-        if vendor     != "All": sales_filter["VENDOR"]     = {"$in": mlist(vendor)}
-        if category   != "All":
-            cv = mlist(category)
-            sales_filter["$or"] = [
-                {"CAT1": {"$in": cv}}, {"CAT2": {"$in": cv}},
-                {"CAT3": {"$in": cv}}, {"CAT4": {"$in": cv}},
-                {"CAT5": {"$in": cv}}, {"CATEGORY6": {"$in": cv}},
-            ]
+        sales_match: dict = {
+            "tenant_id": tenant_id, "type": "sale",
+            "created_at": {"$gte": dt_from, "$lt": dt_to + timedelta(days=1)},
+        }
+        if store_ids_filter is not None:
+            sales_match["store_id"] = {"$in": list(store_ids_filter)}
 
-        sales_qty_map:  dict = {}   # (STORE, DIV, SEC, DEPT, VENDOR) → qty
-        sales_cats_map: dict = {}   # (STORE, DIV, SEC, DEPT, VENDOR) → [c1..c6]
+        sales_qty_map:  dict = {}   # (store, DIV, SEC, DEPT, VENDOR) -> qty
+        sales_cats_map: dict = {}   # (store, DIV, SEC, DEPT, VENDOR) -> [c1..c6]
 
-        sales_pipeline = [
-            {"$match": sales_filter},
-            {"$group": {
-                "_id": {"store": "$STORE", "division": "$DIVISION", "section": "$SECTION", "department": "$DEPARTMENT", "vendor": "$VENDOR"},
-                "qty": {"$sum": {"$ifNull": ["$BILLQTY", 0]}},
-                "CAT1": {"$max": {"$ifNull": ["$CAT1", ""]}}, "CAT2": {"$max": {"$ifNull": ["$CAT2", ""]}},
-                "CAT3": {"$max": {"$ifNull": ["$CAT3", ""]}}, "CAT4": {"$max": {"$ifNull": ["$CAT4", ""]}},
-                "CAT5": {"$max": {"$ifNull": ["$CAT5", ""]}}, "CATEGORY6": {"$max": {"$ifNull": ["$CATEGORY6", ""]}},
-            }},
-        ]
-        async for r in forecast_db["sales_data"].aggregate(sales_pipeline, allowDiskUse=True, batchSize=1000):
-            group = r.get("_id") or {}
-            key = (
-                norm_text(group.get("store")), norm_text(group.get("division")),
-                norm_text(group.get("section")), norm_text(group.get("department")), norm_text(group.get("vendor")),
-            )
-            sales_qty_map[key] = float(r.get("qty") or 0)
-            sales_cats_map[key] = [norm_text(r.get(name)) for name in ["CAT1", "CAT2", "CAT3", "CAT4", "CAT5", "CATEGORY6"]]
+        async for sale in live_sales_collection.find(sales_match, {"store_id": 1, "store_name": 1, "items": 1}):
+            site_name = norm_text(sale.get("store_name"))
+            for item in sale.get("items", []):
+                qty = abs(float(item.get("qty") or 0))
+                if qty <= 0:
+                    continue
+                prod = products_by_barcode.get(item.get("barcode"), {})
+                div  = norm_text(item.get("division") or prod.get("division"))
+                sec  = norm_text(item.get("section") or prod.get("section"))
+                dept = norm_text(item.get("department") or prod.get("department"))
+                ven  = norm_text(prod.get("vendor_name"))
+                cats = _row_cats(prod)
+                if not _passes_filters(div, sec, dept, ven, cats):
+                    continue
+                key = (site_name, div, sec, dept, ven)
+                sales_qty_map[key] = sales_qty_map.get(key, 0.0) + qty
+                sales_cats_map[key] = cats
 
-        print(f"✅ Sales keys: {len(sales_qty_map)} | days={days_range} | holdingDays={holdingDays}")
+        print(f"Sales keys: {len(sales_qty_map)} | days={days_range} | holdingDays={holdingDays}")
 
         # ────────────────────────────────────────────
         # 2. STOCK
-        #    store_map  : (SITE_NAME, DIV, SEC, DEPT, VENDOR) → storeStock
-        #    godown_map : (DIV, SEC, DEPT, VENDOR) → godownStock (combined all godowns)
+        #    store_map  : (store_name, DIV, SEC, DEPT, VENDOR) -> storeStock
+        #    godown_map : (DIV, SEC, DEPT, VENDOR) -> central/godown-equivalent stock
         # ────────────────────────────────────────────
-        stock_filter: dict = {"tenant_id": tenant_id}
-        if store      != "All": stock_filter["$or"] = [
-            {"SITE_NAME":   {"$in": mlist(store)}},
-            {"SOURCE_SITE": "GODOWN"},   # always include godowns
-        ]
-        if division   != "All": stock_filter["DIVISION"]   = {"$in": mlist(division)}
-        if section    != "All": stock_filter["SECTION"]    = {"$in": mlist(section)}
-        if department != "All": stock_filter["DEPARTMENT"] = {"$in": mlist(department)}
-        if vendor     != "All": stock_filter["VENDOR"]     = {"$in": mlist(vendor)}
+        store_map:  dict = {}
+        godown_map: dict = {}
 
-        # ── Find the latest STOCKASON date across all uploaded stock files ──
-        # Stock files are point-in-time snapshots — only use the most recent one
-        # to avoid double-counting when multiple snapshots are uploaded
-        latest_date_doc = await forecast_db["stock_data"].find_one(
-            {"tenant_id": tenant_id}, sort=[("STOCKASON", -1)]
-        )
-        latest_stock_date = latest_date_doc.get("STOCKASON") if latest_date_doc else None
+        store_stock_match: dict = {"tenant_id": tenant_id}
+        if store_ids_filter is not None:
+            store_stock_match["store_id"] = {"$in": list(store_ids_filter)}
+        async for doc in live_store_stock_collection.find(store_stock_match, {"store_id": 1, "store_name": 1, "barcode": 1, "stockQty": 1}):
+            prod = products_by_barcode.get(doc.get("barcode"), {})
+            div, sec, dept = norm_text(prod.get("division")), norm_text(prod.get("section")), norm_text(prod.get("department"))
+            ven  = norm_text(prod.get("vendor_name"))
+            cats = _row_cats(prod)
+            if not _passes_filters(div, sec, dept, ven, cats):
+                continue
+            site_name = norm_text(doc.get("store_name"))
+            skey = (site_name, div, sec, dept, ven)
+            store_map[skey] = store_map.get(skey, 0.0) + float(doc.get("stockQty") or 0)
 
-        if latest_stock_date:
-            # Filter to only docs from the latest snapshot date
-            stock_filter["STOCKASON"] = latest_stock_date
-            print(f"✅ Using stock snapshot date: {latest_stock_date}")
-        else:
-            print("⚠️ No STOCKASON date found — using all stock docs")
+        async for doc in live_inventory_collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}):
+            prod = products_by_barcode.get(doc.get("barcode"), {})
+            div, sec, dept = norm_text(prod.get("division")), norm_text(prod.get("section")), norm_text(prod.get("department"))
+            ven  = norm_text(prod.get("vendor_name"))
+            cats = _row_cats(prod)
+            if not _passes_filters(div, sec, dept, ven, cats):
+                continue
+            gkey = (div, sec, dept, ven)
+            godown_map[gkey] = godown_map.get(gkey, 0.0) + float(doc.get("stockQty") or 0)
 
-        store_map:  dict = {}   # (SITE_NAME, DIV, SEC, DEPT, VENDOR) → storeStock
-        godown_map: dict = {}   # (DIV, SEC, DEPT, VENDOR) → combined godownStock
-
-        stock_pipeline = [
-            {"$match": stock_filter},
-            {"$group": {
-                "_id": {
-                    "site": "$SITE_NAME", "source": "$SOURCE_SITE", "division": "$DIVISION",
-                    "section": "$SECTION", "department": "$DEPARTMENT", "vendor": "$VENDOR",
-                },
-                "qty": {"$sum": {"$ifNull": ["$CLOSINGQTY", 0]}},
-            }},
-        ]
-        async for s in forecast_db["stock_data"].aggregate(stock_pipeline, allowDiskUse=True, batchSize=1000):
-            group  = s.get("_id") or {}
-            site   = norm_text(group.get("site"))
-            source = norm_text(group.get("source"))
-            div    = norm_text(group.get("division"))
-            sec    = norm_text(group.get("section"))
-            dept   = norm_text(group.get("department"))
-            ven    = norm_text(group.get("vendor"))
-            qty    = float(s.get("qty") or 0)
-
-            if source == "STORE":
-                skey = (site, div, sec, dept, ven)
-                store_map[skey] = store_map.get(skey, 0.0) + qty
-            elif source == "GODOWN":
-                gkey = (div, sec, dept, ven)
-                godown_map[gkey] = godown_map.get(gkey, 0.0) + qty
-
-        print(f"✅ Store keys: {len(store_map)} | Godown keys: {len(godown_map)}")
+        print(f"Store keys: {len(store_map)} | Godown keys: {len(godown_map)}")
 
         # ────────────────────────────────────────────
-        # 3. BUILD RESULT
-        #    One row per (STORE, DIV, SEC, DEPT, VENDOR)
-        #    godownStock = combined godown qty for (DIV, SEC, DEPT, VENDOR)
-        #    Same godownStock appears on every store row for same product
-        #    — exactly like your Excel where godown is one shared column
+        # 3. BUILD RESULT -- one row per (store, DIV, SEC, DEPT, VENDOR),
+        #    godownStock shared across every store row for the same combo
         # ────────────────────────────────────────────
-
-        # Collect all unique (STORE, DIV, SEC, DEPT, VENDOR) from both sales + stock
         all_keys = set(sales_qty_map.keys()) | set(store_map.keys())
 
         result = []
@@ -730,7 +725,7 @@ async def stock_gap(
             godown_stock = round(gd_qty)        # integer — actual physical units
             total_stock  = store_stock + godown_stock
             sales_qty    = round(sq)            # integer — actual sold units
-            cats         = sales_cats_map.get(key, ["","","","","",""])
+            cats         = sales_cats_map.get(key, ["", "", "", "", "", ""])
 
             # stockHolding = daily avg sales × holding days
             stock_holding = round((sq / days_range) * holdingDays) if days_range > 0 else 0
@@ -759,7 +754,7 @@ async def stock_gap(
 
         # Sort by variance ascending — most understocked first
         result.sort(key=lambda x: x["variance"])
-        print(f"✅ Result rows: {len(result)}")
+        print(f"Result rows: {len(result)}")
         return JSONResponse(content=jsonable_encoder(result))
 
     except HTTPException:

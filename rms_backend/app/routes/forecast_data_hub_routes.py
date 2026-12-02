@@ -1792,6 +1792,8 @@ async def apply_gst_backfill(payload: ProductEnrichmentRequest, ctx: TenantCtx =
 # ─────────────────────────────────────────────────────────────────────────────
 
 GST_RULE_FABRIC_RATE = 5.0
+GST_RULE_SAREE_RATE = 5.0
+GST_RULE_EMBROIDERY_SAREE_RATE = 18.0
 GST_RULE_LOW_MRP_RATE = 5.0
 GST_RULE_HIGH_MRP_RATE = 18.0
 GST_RULE_MRP_THRESHOLD = 2500.0
@@ -1800,14 +1802,29 @@ GST_RULE_MRP_THRESHOLD = 2500.0
 def _gst_rule_bucket(product: dict) -> str:
     section = _text(product.get("section")).lower()
     department = _text(product.get("department")).lower()
+    product_name = _text(product.get("product_name")).lower()
+    combined = f"{section} {department} {product_name}"
     if "fabric" in section or "fabric" in department:
         return "fabric"
+    # Embroidery sarees are taxed differently from a plain saree -- checked
+    # before the generic saree rule below, since "Embroidery Saree (NP)"
+    # would otherwise just match "saree" and get the wrong rate.
+    if "embroidery" in combined and "saree" in combined:
+        return "embroidery_saree"
+    # Plain sarees get a flat 5% regardless of MRP -- checked everywhere
+    # "fabric" is checked above, plus product_name, since a saree's own
+    # department usually names it directly (e.g. "Saree (NP)") while
+    # section rarely does.
+    if "saree" in combined:
+        return "saree"
     mrp = float(product.get("mrp") or 0)
-    return "low_mrp" if mrp < GST_RULE_MRP_THRESHOLD else "high_mrp"
+    return "low_mrp" if mrp <= GST_RULE_MRP_THRESHOLD else "high_mrp"
 
 
 _GST_RULE_RATE_BY_BUCKET = {
     "fabric": GST_RULE_FABRIC_RATE,
+    "embroidery_saree": GST_RULE_EMBROIDERY_SAREE_RATE,
+    "saree": GST_RULE_SAREE_RATE,
     "low_mrp": GST_RULE_LOW_MRP_RATE,
     "high_mrp": GST_RULE_HIGH_MRP_RATE,
 }
@@ -1819,8 +1836,8 @@ async def preview_gst_rule_backfill(ctx: TenantCtx = Depends(_raphaaa_enrichment
     query = {"tenant_id": tenant_id, "source": "data_hub_import", "gst_rate": {"$lte": 0}}
     zero_gst = await product_collection.find(query).to_list(length=None)
 
-    counts = {"fabric": 0, "low_mrp": 0, "high_mrp": 0}
-    samples: Dict[str, list] = {"fabric": [], "low_mrp": [], "high_mrp": []}
+    counts = {"fabric": 0, "embroidery_saree": 0, "saree": 0, "low_mrp": 0, "high_mrp": 0}
+    samples: Dict[str, list] = {"fabric": [], "embroidery_saree": [], "saree": [], "low_mrp": [], "high_mrp": []}
     for p in zero_gst:
         bucket = _gst_rule_bucket(p)
         counts[bucket] += 1
@@ -1837,10 +1854,12 @@ async def preview_gst_rule_backfill(ctx: TenantCtx = Depends(_raphaaa_enrichment
         "total_zero_gst": len(zero_gst),
         "buckets": {
             "fabric": {"count": counts["fabric"], "rate": GST_RULE_FABRIC_RATE, "sample": samples["fabric"]},
-            "low_mrp": {"count": counts["low_mrp"], "rate": GST_RULE_LOW_MRP_RATE, "sample": samples["low_mrp"], "condition": f"MRP < {GST_RULE_MRP_THRESHOLD:g}"},
-            "high_mrp": {"count": counts["high_mrp"], "rate": GST_RULE_HIGH_MRP_RATE, "sample": samples["high_mrp"], "condition": f"MRP >= {GST_RULE_MRP_THRESHOLD:g}"},
+            "embroidery_saree": {"count": counts["embroidery_saree"], "rate": GST_RULE_EMBROIDERY_SAREE_RATE, "sample": samples["embroidery_saree"]},
+            "saree": {"count": counts["saree"], "rate": GST_RULE_SAREE_RATE, "sample": samples["saree"]},
+            "low_mrp": {"count": counts["low_mrp"], "rate": GST_RULE_LOW_MRP_RATE, "sample": samples["low_mrp"], "condition": f"MRP <= {GST_RULE_MRP_THRESHOLD:g}"},
+            "high_mrp": {"count": counts["high_mrp"], "rate": GST_RULE_HIGH_MRP_RATE, "sample": samples["high_mrp"], "condition": f"MRP > {GST_RULE_MRP_THRESHOLD:g}"},
         },
-        "message": "Rule: Section/Department containing 'Fabric' -> 5%. Otherwise MRP under Rs 2,500 -> 5%, Rs 2,500 and above -> 18%. Only products still at 0% GST are affected.",
+        "message": "Rule: Section/Department containing 'Fabric' -> 5%. 'Embroidery' + 'Saree' together -> 18%. Plain 'Saree' (no Embroidery) -> 5% regardless of MRP. Otherwise MRP Rs 2,500 or under -> 5%, over Rs 2,500 -> 18%. Only products still at 0% GST are affected.",
     }
 
 
@@ -1855,7 +1874,7 @@ async def apply_gst_rule_backfill(payload: ProductEnrichmentRequest, ctx: Tenant
 
     now = datetime.utcnow()
     ops = []
-    counts = {"fabric": 0, "low_mrp": 0, "high_mrp": 0}
+    counts = {"fabric": 0, "embroidery_saree": 0, "saree": 0, "low_mrp": 0, "high_mrp": 0}
     for p in zero_gst:
         bucket = _gst_rule_bucket(p)
         counts[bucket] += 1
@@ -1879,6 +1898,8 @@ async def apply_gst_rule_backfill(payload: ProductEnrichmentRequest, ctx: Tenant
         "status": "success", "mode": "applied",
         "products_scanned": len(zero_gst), "products_updated": updated,
         "fabric_set_to_5pct": counts["fabric"],
+        "embroidery_saree_set_to_18pct": counts["embroidery_saree"],
+        "saree_set_to_5pct": counts["saree"],
         "low_mrp_set_to_5pct": counts["low_mrp"],
         "high_mrp_set_to_18pct": counts["high_mrp"],
         "message": "GST set by rule for every product that was still at 0%. Products with a GST rate from sales history or set any other way were not touched.",

@@ -2,12 +2,14 @@
 // ForecastAndStockGap.jsx — that department is being retired since its
 // other tabs (Purchase Plan Creation, Budget Allocation, Approval Workflow,
 // Plan vs Actual, Forecast Accuracy) duplicated what Forecast & Analytics
-// already does with live data. This one tab was genuinely useful and reads
-// real uploaded sales/stock snapshots, so it moves here instead of being
-// deleted with the rest. Logic and backend endpoints (/api/upload/stock-gap,
-// /api/upload/filters/options) are unchanged from the original.
+// already does with live data. This one tab was genuinely useful, so it
+// moves here instead of being deleted with the rest. The backend endpoints
+// (/api/upload/stock-gap, /api/upload/filters/options) now read the live
+// system (sales_collection, product_collection, inventory_collection,
+// store_stock_collection) instead of the old separate manually-uploaded
+// forecast_db — same URL, same response shape, real data underneath.
 import React, { useEffect, useMemo, useState } from "react";
-import { FaFilePdf, FaFileExcel, FaLayerGroup, FaUsers, FaClock, FaWarehouse } from "react-icons/fa";
+import { FaFilePdf, FaFileExcel, FaLayerGroup, FaUsers, FaClock, FaWarehouse, FaInfoCircle, FaChevronDown, FaChevronUp } from "react-icons/fa";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { API_BASE_URL } from "../config/api.js";
@@ -76,6 +78,7 @@ export default function ForecastStockGapView() {
   const [selectedDepartments, setSelectedDepartments] = useState([]);
   const [selectedVendors, setSelectedVendors] = useState([]);
   const [selectedCategories, setSelectedCategories] = useState([]);
+  const [showGuide, setShowGuide] = useState(false);
 
   const isValidDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number(d.slice(0, 4)) >= 2000;
 
@@ -150,7 +153,40 @@ export default function ForecastStockGapView() {
       <section className="overflow-hidden rounded-[22px] border border-slate-200 bg-gradient-to-br from-indigo-950 via-violet-900 to-fuchsia-900 px-6 py-7 text-white shadow-[0_16px_35px_rgba(15,23,42,.14)] sm:px-8">
         <p className="text-[11px] font-bold uppercase tracking-[.18em] text-indigo-200">Forecast & Analytics</p>
         <h3 className="mt-1 text-xl font-bold">Stock Gap Report</h3>
-        <p className="mt-1 text-sm text-indigo-100/75">Projected demand (sales over a date range) vs. actual store + godown stock, from your uploaded stock/sales snapshots.</p>
+        <p className="mt-1 text-sm text-indigo-100/75">Projected demand (sales over a date range) vs. actual store + godown stock — reads your live RMS sales and stock data directly.</p>
+        <button
+          type="button"
+          onClick={() => setShowGuide((p) => !p)}
+          className="mt-4 inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/20 transition"
+        >
+          <FaInfoCircle /> How to use this report {showGuide ? <FaChevronUp /> : <FaChevronDown />}
+        </button>
+
+        {showGuide && (
+          <div className="mt-4 grid gap-4 rounded-2xl bg-white/10 p-4 text-xs leading-5 text-indigo-50 sm:grid-cols-2">
+            <div>
+              <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-indigo-200">How to use it</p>
+              <ol className="list-decimal list-inside space-y-1">
+                <li>Pick a <b>From Date</b> and <b>To Date</b> — this is the sales window the report measures demand against.</li>
+                <li>Set <b>Holding Days</b> — how many days of stock you want on hand, based on the average daily sales in that date range.</li>
+                <li>Optionally narrow by Store, Division, Section, Department, Vendor or Category — leave any of them blank for "All".</li>
+                <li>Click <b>Generate Report</b>. Each row is one Store + Division + Section + Department + Vendor combination that had either sales or store stock in that window.</li>
+                <li><b>Variance</b> = Store Stock − Stock Holding. Negative (red) means understocked for that holding-days target; positive (green) means overstocked. Rows are sorted most-understocked first.</li>
+                <li>Use <b>Excel</b> / <b>PDF</b> to export exactly what's on screen.</li>
+              </ol>
+            </div>
+            <div>
+              <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-indigo-200">What's not in this report</p>
+              <ul className="list-disc list-inside space-y-1">
+                <li><b>Godown Stock</b> is one combined number per product (not a separate godown name/location) — it's your tenant's central stock pool, shown as a shared column on every matching store row, not its own row.</li>
+                <li><b>Cat1–Cat5</b> come from the product's own category fields — there's no 6th category level in this system, so a "Cat6" column some older exports had doesn't exist here.</li>
+                <li><b>Voided or returned bills are excluded</b> — only completed sales count toward Sales Qty and the stock-holding calculation.</li>
+                <li><b>No automatic reorder/purchase action happens from this report</b> — it's read-only analysis; creating a PO or job work order based on what you see here is still a separate manual step elsewhere in the system.</li>
+                <li><b>Only current stock is shown</b>, not stock history — if you need "stock as of a past date," this report can't do that; it reflects live quantities right now.</li>
+              </ul>
+            </div>
+          </div>
+        )}
       </section>
 
       <div className="fa-panel p-5">
