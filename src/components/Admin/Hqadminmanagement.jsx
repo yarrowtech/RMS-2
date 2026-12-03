@@ -93,16 +93,19 @@ const DEPT_HINT_BY_ID = {
   "Production & Job Work": "Manufacturing via job workers — includes its own fabric buying. Doesn't need Merchandiser Buyer.",
 };
 
+// `desc` is shown as a hover tooltip (title attr) on each permission
+// checkbox in both the Add Admin and Edit Permissions pickers below, so HQ
+// doesn't have to guess what a tab actually unlocks before granting it.
 const PERMISSIONS = [
-  { id:"inventory",       label:"Inventory",         group:"Operations" },
-  { id:"purchase_orders", label:"Purchase Orders",   group:"Operations" },
-  { id:"grn",             label:"GRN / Receiving",   group:"Operations" },
-  { id:"grc",             label:"GRC",               group:"Operations" },
-  { id:"vendors",         label:"Vendors",           group:"Operations" },
-  { id:"stock_allocation",label:"Stock Allocation",  group:"Operations" },
-  { id:"stock_transfer",  label:"Stock Transfer",    group:"Operations" },
-  { id:"job_work",        label:"Production & Job Work", group:"Operations" },
-  { id:"mbuyer",          label:"Merchandiser Buyer",group:"Operations" },
+  { id:"inventory",       label:"Inventory",         group:"Operations", desc:"View and manage the central product catalogue — add/edit products, barcodes, categories." },
+  { id:"purchase_orders", label:"Purchase Orders",   group:"Operations", desc:"Raise and track purchase orders sent to vendors." },
+  { id:"grn",             label:"GRN / Receiving",   group:"Operations", desc:"Record Goods Receipt Notes when stock physically arrives from a vendor." },
+  { id:"grc",             label:"GRC",               group:"Operations", desc:"Create/approve Goods Return Challans for stock sent back to a vendor." },
+  { id:"vendors",         label:"Vendors",           group:"Operations", desc:"Add/edit vendor records and their contact & payment details." },
+  { id:"stock_allocation",label:"Stock Allocation",  group:"Operations", desc:"Allocate central stock out to specific stores." },
+  { id:"stock_transfer",  label:"Stock Transfer",    group:"Operations", desc:"Dispatch and receive stock transfers between stores/central warehouse." },
+  { id:"job_work",        label:"Production & Job Work", group:"Operations", desc:"Manage manufacturing batches run through job workers, including fabric buying for them." },
+  { id:"mbuyer",          label:"Merchandiser Buyer",group:"Operations", desc:"Buy already-finished/trade goods for resale — separate from in-house Production." },
   // Tenant-wide, not store-scoped like everything else here — a store admin
   // granted either of these can set something that goes live at EVERY
   // store in the tenant, not just their own. Deliberately spelled out in
@@ -110,20 +113,20 @@ const PERMISSIONS = [
   // ordinary store-scoped permission, with no other visual distinction.
   // Two separate permissions, independently grantable — HQ may give an
   // admin one, both, or neither.
-  { id:"discount_manager",   label:"Discount Manager (ALL stores)", group:"Operations" },
-  { id:"promotions_manager", label:"Promotions (ALL stores)",       group:"Operations" },
-  { id:"cashier",         label:"Cashier / POS",     group:"Store"      },
-  { id:"store_stock",     label:"Store Stock",       group:"Store"      },
-  { id:"sales",           label:"Sales Reports",     group:"Store"      },
-  { id:"hr",              label:"HR",                group:"Admin"      },
-  { id:"finance",         label:"Finance",           group:"Admin"      },
-  { id:"logistics",       label:"Logistics",         group:"Admin"      },
-  { id:"reports",         label:"Reports",           group:"Admin"      },
-  { id:"user_management", label:"User Management",   group:"Admin"      },
-  { id:"assign_tasks",    label:"Assign Tasks to Team", group:"Admin"  },
-  { id:"marketing",       label:"Marketing",         group:"Growth"     },
-  { id:"customer_crm",    label:"Customer CRM",      group:"Growth"     },
-  { id:"visual_merchandising", label:"Visual Merchandising", group:"Growth" },
+  { id:"discount_manager",   label:"Discount Manager (ALL stores)", group:"Operations", desc:"⚠️ Tenant-wide. Set/remove a per-product discount — applies at every store in the tenant, not just this admin's own store." },
+  { id:"promotions_manager", label:"Promotions (ALL stores)",       group:"Operations", desc:"⚠️ Tenant-wide. Create/edit bundle & barcode promotions — applies at every store in the tenant, not just this admin's own store." },
+  { id:"cashier",         label:"Cashier / POS",     group:"Store",   desc:"Use the Cashier billing screen to ring up sales at this admin's store. Works offline for up to 12 hours after the last successful login check." },
+  { id:"store_stock",     label:"Store Stock",       group:"Store",   desc:"View and adjust the stock quantities physically held at this admin's own store." },
+  { id:"sales",           label:"Sales Reports",     group:"Store",   desc:"View this store's sales history and totals." },
+  { id:"hr",              label:"HR",                group:"Admin",   desc:"Manage staff records, attendance, and HR data." },
+  { id:"finance",         label:"Finance",           group:"Admin",   desc:"View/manage finance records — ledgers, dues, settlements." },
+  { id:"logistics",       label:"Logistics",         group:"Admin",   desc:"Manage shipment/courier and delivery logistics." },
+  { id:"reports",         label:"Reports",           group:"Admin",   desc:"View cross-department analytics/reporting dashboards (HQ-scoped only)." },
+  { id:"user_management", label:"User Management",   group:"Admin",   desc:"Create/edit/remove other admin or staff accounts." },
+  { id:"assign_tasks",    label:"Assign Tasks to Team", group:"Admin", desc:"Create and assign internal tasks to other team members." },
+  { id:"marketing",       label:"Marketing",         group:"Growth",  desc:"Manage marketing campaigns and content." },
+  { id:"customer_crm",    label:"Customer CRM",      group:"Growth",  desc:"Manage customer records, follow-ups, feedback, segments, lucky draw & coupons. At store scope, can be narrowed further with the CRM tab checklist below." },
+  { id:"visual_merchandising", label:"Visual Merchandising", group:"Growth", desc:"Manage in-store visual merchandising plans and floor layouts." },
 ];
 
 // Customer CRM's own internal tabs — shown as a separate checklist (not part
@@ -530,6 +533,7 @@ function AddAdminModal({ onClose, onCreated, stores = [], deptConfig, admins = [
                 ))}
               </div>
             </div>
+            <p className="mb-2 text-[11px] text-slate-400">💡 Hover any tab below for what it unlocks. Unless marked "ALL stores", a permission only applies at this admin's own store/branch.</p>
             {permGroups.map(group => (
               <div key={group} className="mb-3">
                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">{group}</p>
@@ -537,7 +541,7 @@ function AddAdminModal({ onClose, onCreated, stores = [], deptConfig, admins = [
                   {PERMISSIONS.filter(p=>p.group===group).map(perm => {
                     const active = form.permissions.includes(perm.id);
                     return (
-                      <button key={perm.id} type="button" onClick={() => togglePerm(perm.id)}
+                      <button key={perm.id} type="button" onClick={() => togglePerm(perm.id)} title={perm.desc}
                         className={`px-3 py-1.5 rounded-lg border text-xs font-semibold text-left transition-all flex items-center gap-2 ${
                           active ? "border-indigo-300 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300 bg-white"
                         }`}>
@@ -551,6 +555,13 @@ function AddAdminModal({ onClose, onCreated, stores = [], deptConfig, admins = [
                 </div>
               </div>
             ))}
+            {(form.permissions.includes("discount_manager") || form.permissions.includes("promotions_manager")) && (
+              <p className="mt-1 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                ⚠️ {form.permissions.includes("discount_manager") && form.permissions.includes("promotions_manager")
+                  ? "Discount Manager and Promotions are"
+                  : form.permissions.includes("discount_manager") ? "Discount Manager is" : "Promotions is"} tenant-wide — this admin's changes will go live at every store in the tenant, not just their own.
+              </p>
+            )}
           </div>
         </div>
 
@@ -801,14 +812,15 @@ function EditPermissionsModal({ admin, onClose, onSaved, deptConfig, admins = []
               {isHead && !admin.is_department_head && <p className="text-[11px] text-amber-600">This replaces the current head of {deptLabel(departments[0] || admin.department)}, if there is one.</p>}
             </section>
           )}
-          {["Operations", "Store", "Admin"].map(group => (
+          <p className="mb-3 -mt-1 text-[11px] text-slate-400">💡 Hover any tab below for what it unlocks. Unless marked "ALL stores", a permission only applies at this admin's own store/branch.</p>
+          {["Operations", "Store", "Admin", "Growth"].map(group => (
             <div key={group} className="mb-6 last:mb-0">
               <p className="text-xs font-black text-slate-500 uppercase tracking-widest mb-3">{group}</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {PERMISSIONS.filter(p => p.group === group).map(permission => {
                   const active = permissions.includes(permission.id);
                   return (
-                    <button key={permission.id} type="button" onClick={() => toggle(permission.id)}
+                    <button key={permission.id} type="button" onClick={() => toggle(permission.id)} title={permission.desc}
                       className={`flex items-center gap-3 p-3 rounded-xl border text-left transition ${active ? "bg-indigo-50 border-indigo-300 text-indigo-800" : "border-slate-200 text-slate-600 hover:border-indigo-200"}`}>
                       <span className={`w-4 h-4 rounded border flex items-center justify-center ${active ? "bg-indigo-600 border-indigo-600 text-white" : "border-slate-300"}`}>
                         {active && <CheckCircle className="w-3 h-3"/>}
@@ -820,6 +832,13 @@ function EditPermissionsModal({ admin, onClose, onSaved, deptConfig, admins = []
               </div>
             </div>
           ))}
+          {(permissions.includes("discount_manager") || permissions.includes("promotions_manager")) && (
+            <p className="-mt-2 mb-4 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              ⚠️ {permissions.includes("discount_manager") && permissions.includes("promotions_manager")
+                ? "Discount Manager and Promotions are"
+                : permissions.includes("discount_manager") ? "Discount Manager is" : "Promotions is"} tenant-wide — this admin's changes will go live at every store in the tenant, not just their own.
+            </p>
+          )}
         </div>
         <div className="flex justify-end gap-3 px-6 py-4 border-t border-slate-100">
           <button onClick={onClose} disabled={saving} className="px-4 py-2.5 border border-slate-200 rounded-xl text-sm font-bold text-slate-600">Cancel</button>

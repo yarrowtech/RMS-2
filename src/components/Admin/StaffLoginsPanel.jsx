@@ -98,14 +98,14 @@ const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((g) => g.items);
 // Inventory tab" (today's behaviour, unchanged) -- same convention as the
 // Customer CRM tab checklist on the full Admin form.
 const INVENTORY_TAB_PERMISSIONS = [
-  { id: "stock.storeStock", label: "Store Stock" },
-  { id: "stock.ledger", label: "Stock Ledger / Movement" },
-  { id: "stock.adjustment", label: "Stock Adjustment" },
-  { id: "stock.stockTake", label: "Stock Take" },
-  { id: "stock.transfer", label: "Return Stock to Central" },
-  { id: "grn.grc", label: "Goods Return Challan (GRC)" },
-  { id: "grn.grn", label: "Goods Receipt Note (GRN)" },
-  { id: "grn.supplierReturn", label: "Supplier Return Register" },
+  { id: "stock.storeStock", label: "Store Stock", desc: "View/adjust the stock quantities physically held at this staff's store." },
+  { id: "stock.ledger", label: "Stock Ledger / Movement", desc: "View stock movement history. Read-only — there's no write action to gate here." },
+  { id: "stock.adjustment", label: "Stock Adjustment", desc: "Create manual stock adjustments (damage, correction, write-off, etc.)." },
+  { id: "stock.stockTake", label: "Stock Take", desc: "Run physical stock-count sessions — start, scan items, import counts, post or cancel." },
+  { id: "stock.transfer", label: "Return Stock to Central", desc: "Dispatch, receive, and edit stock transfers back to the central warehouse." },
+  { id: "grn.grc", label: "Goods Return Challan (GRC)", desc: "Create, approve, or reject Goods Return Challans for stock sent back to a vendor." },
+  { id: "grn.grn", label: "Goods Receipt Note (GRN)", desc: "Create, post, or cancel Goods Receipt Notes when stock arrives from a vendor." },
+  { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
 ];
 
 // Flat checklist, deliberately simpler than PermissionPicker's grouped/toned
@@ -122,6 +122,7 @@ function InventoryTabPicker({ permissions, onToggle }) {
               key={t.id}
               type="button"
               onClick={() => onToggle(t.id)}
+              title={t.desc}
               className={`relative flex items-center gap-2 text-left px-3 py-2.5 rounded-xl text-xs font-semibold border transition ${
                 active
                   ? "bg-teal-600 text-white border-transparent shadow-sm"
@@ -134,7 +135,7 @@ function InventoryTabPicker({ permissions, onToggle }) {
           );
         })}
       </div>
-      <p className="mt-1.5 text-[11px] text-slate-400">Leave all unticked to allow every Inventory tab for this store.</p>
+      <p className="mt-1.5 text-[11px] text-slate-400">💡 Hover any tab for what it unlocks. Leave all unticked to allow every Inventory tab for this store — same convention as the Customer CRM tab checklist above. Ticking even one narrows this login to only the ticked tabs.</p>
     </div>
   );
 }
