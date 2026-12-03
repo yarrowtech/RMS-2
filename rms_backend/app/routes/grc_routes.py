@@ -11,7 +11,7 @@ from bson import ObjectId
 
 from app.db import grc_collection, purchaseorders_collection, product_collection
 from app.product_identity import barcode_policy, identity_fields, is_valid_gtin
-from .deps import get_receiving_tenant
+from .deps import get_receiving_tenant, require_staff_tab
 from .internal_notification_routes import notify as notify_internal
 
 router = APIRouter(prefix="/grc", tags=["Goods Receipt Certificate"])
@@ -343,7 +343,11 @@ async def enrich_item_identity(item: dict, tenant_id: str) -> None:
 # ─────────────────────────────────────────────
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
-async def create_grc(grc: GRCModel, ctx: dict = Depends(get_receiving_tenant)):
+async def create_grc(
+    grc: GRCModel,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grc")),
+):
     grc_dict = grc.dict()
     grc_dict["tenant_id"] = ctx["tenant_id"]
 
@@ -616,7 +620,12 @@ async def download_grc(grc_id: str, format: str = Query("pdf"), ctx: dict = Depe
 # ─────────────────────────────────────────────
 
 @router.put("/{grc_id}")
-async def update_grc(grc_id: str, grc: GRCModel, ctx: dict = Depends(get_receiving_tenant)):
+async def update_grc(
+    grc_id: str,
+    grc: GRCModel,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grc")),
+):
     try:
         existing = await grc_collection.find_one({"_id": ObjectId(grc_id), "tenant_id": ctx["tenant_id"]})
     except Exception:
@@ -715,7 +724,11 @@ async def update_grc(grc_id: str, grc: GRCModel, ctx: dict = Depends(get_receivi
 # ─────────────────────────────────────────────
 
 @router.post("/{grc_id}/approve")
-async def approve_grc(grc_id: str, ctx: dict = Depends(get_receiving_tenant)):
+async def approve_grc(
+    grc_id: str,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grc")),
+):
     """
     Approve the GRC:
     1. Marks GRC status as Approved
@@ -816,7 +829,12 @@ async def approve_grc(grc_id: str, ctx: dict = Depends(get_receiving_tenant)):
 # ─────────────────────────────────────────────
 
 @router.post("/{grc_id}/reject")
-async def reject_grc(grc_id: str, payload: dict = {}, ctx: dict = Depends(get_receiving_tenant)):
+async def reject_grc(
+    grc_id: str,
+    payload: dict = {},
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grc")),
+):
     reason = (payload.get("reason") or "").strip()
     if not reason:
         raise HTTPException(status_code=400, detail="A rejection reason is required.")
@@ -846,7 +864,11 @@ async def reject_grc(grc_id: str, payload: dict = {}, ctx: dict = Depends(get_re
 # ─────────────────────────────────────────────
 
 @router.delete("/{grc_id}")
-async def delete_grc(grc_id: str, ctx: dict = Depends(get_receiving_tenant)):
+async def delete_grc(
+    grc_id: str,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grc")),
+):
     try:
         existing = await grc_collection.find_one({"_id": ObjectId(grc_id), "tenant_id": ctx["tenant_id"]})
     except Exception:

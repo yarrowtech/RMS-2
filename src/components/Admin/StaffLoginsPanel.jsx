@@ -89,6 +89,56 @@ const PERMISSION_GROUPS = [
 ];
 const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((g) => g.items);
 
+// Finer-grained than the single "Inventory" flag above, which only grants
+// (or withholds) the whole department. These ids are the exact sidebar
+// keys InventoryManagementSidebar.jsx already uses for each tab (e.g.
+// "stock.storeStock"), so no translation layer is needed between picking a
+// tab here and InventoryManagement.jsx reading it back. Shown only when
+// the login's department is Inventory; leaving all unticked means "every
+// Inventory tab" (today's behaviour, unchanged) -- same convention as the
+// Customer CRM tab checklist on the full Admin form.
+const INVENTORY_TAB_PERMISSIONS = [
+  { id: "stock.storeStock", label: "Store Stock" },
+  { id: "stock.ledger", label: "Stock Ledger / Movement" },
+  { id: "stock.adjustment", label: "Stock Adjustment" },
+  { id: "stock.stockTake", label: "Stock Take" },
+  { id: "stock.transfer", label: "Return Stock to Central" },
+  { id: "grn.grc", label: "Goods Return Challan (GRC)" },
+  { id: "grn.grn", label: "Goods Receipt Note (GRN)" },
+  { id: "grn.supplierReturn", label: "Supplier Return Register" },
+];
+
+// Flat checklist, deliberately simpler than PermissionPicker's grouped/toned
+// layout above -- these are sub-tabs of one already-chosen department, not a
+// department picker, so they don't need the same visual weight.
+function InventoryTabPicker({ permissions, onToggle }) {
+  return (
+    <div className="mt-1.5">
+      <div className="grid grid-cols-2 gap-2">
+        {INVENTORY_TAB_PERMISSIONS.map((t) => {
+          const active = permissions.includes(t.id);
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onToggle(t.id)}
+              className={`relative flex items-center gap-2 text-left px-3 py-2.5 rounded-xl text-xs font-semibold border transition ${
+                active
+                  ? "bg-teal-600 text-white border-transparent shadow-sm"
+                  : "bg-white text-teal-700 border-teal-200 hover:bg-teal-50"
+              }`}
+            >
+              <span className="truncate">{t.label}</span>
+              {active && <Check className="w-3.5 h-3.5 ml-auto shrink-0" />}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[11px] text-slate-400">Leave all unticked to allow every Inventory tab for this store.</p>
+    </div>
+  );
+}
+
 const TONE = {
   emerald: { ring: "ring-emerald-500", bg: "bg-emerald-600", text: "text-emerald-700", soft: "bg-emerald-50", border: "border-emerald-200" },
   indigo: { ring: "ring-indigo-500", bg: "bg-indigo-600", text: "text-indigo-700", soft: "bg-indigo-50", border: "border-indigo-200" },
@@ -196,6 +246,12 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
         <div className="p-6 space-y-3">
           <label className={LBL}>Tabs this login can use</label>
           <PermissionPicker permissions={permissions} onToggle={togglePerm} allowedPermissions={allowedPermissions} />
+          {staff.department === "Inventory" && (
+            <>
+              <label className={`${LBL} mt-4`}>Inventory tabs (optional — narrows which Inventory pages this login sees)</label>
+              <InventoryTabPicker permissions={permissions} onToggle={togglePerm} />
+            </>
+          )}
           {error && <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{error}</p>}
         </div>
 
@@ -332,6 +388,13 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
             <label className={LBL}>Tabs this login can use</label>
             <PermissionPicker permissions={form.permissions} onToggle={togglePerm} allowedPermissions={allowedPermissions} />
           </div>
+
+          {form.department === "Inventory" && (
+            <div>
+              <label className={LBL}>Inventory tabs (optional — narrows which Inventory pages this login sees)</label>
+              <InventoryTabPicker permissions={form.permissions} onToggle={togglePerm} />
+            </div>
+          )}
 
           {error && (
             <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{error}</p>

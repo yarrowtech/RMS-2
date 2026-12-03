@@ -9,6 +9,17 @@ import BarcodeScanModal from "../common/BarcodeScanModal";
 // that barcode is scanned at POS (see discount_utils.py +
 // cashier_routes.py's _product_to_pos/_variant_to_pos). Backend:
 // products.py's /discounts/active, /discounts/search, /discounts/{barcode}.
+
+// This tool is tenant-wide, not store-scoped like everything else a store
+// admin normally touches — a store admin only reaches this page at all
+// when HQ has explicitly granted "discount_promotions_manager" (see
+// Hqadminmanagement.jsx). The banner below exists so that doesn't go
+// unnoticed, since every other screen in this module quietly means "just
+// my store."
+function isStoreScopedAdmin() {
+  return Boolean(localStorage.getItem("admin_store_id") || localStorage.getItem("store_id"));
+}
+
 async function putJSON(path, body) {
   const res = await fetch(`${API}${path}`, {
     method: "PUT",
@@ -191,6 +202,12 @@ export default function InventoryManagementDiscountManager() {
         title="Discount Manager"
         subtitle="Set a discount directly on a barcode or product — it's applied automatically the moment that barcode is scanned at POS, no manual entry needed at billing."
       />
+
+      {isStoreScopedAdmin() && (
+        <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
+          You're setting this for every store in your tenant, not just your own store — HQ has granted you tenant-wide Discount Manager access.
+        </div>
+      )}
 
       <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
         <StatTile label="Live discounts right now" value={fmtNum(liveRows.length)} tone={liveRows.length ? "warning" : "default"} />

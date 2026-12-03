@@ -134,6 +134,38 @@ export default function InventoryManagement() {
   // Branches of a multi-store retailer continue to receive through HQ.
   const isSingleStore = localStorage.getItem("admin_account_type") === "single_store";
   const canReceiveAtStore = isHQ || (isStore && isSingleStore);
+  const cachedPermissions = (() => {
+    try {
+      const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+      return Array.isArray(cached.permissions) ? cached.permissions : [];
+    } catch {
+      return [];
+    }
+  })();
+  // Discount Manager and Promotions are tenant-wide tools (a change here
+  // applies at every store, not just this one) — HQ always has access to
+  // both; a store admin only gets whichever HQ has explicitly granted.
+  // These are two SEPARATE permissions ("discount_manager",
+  // "promotions_manager" — see Hqadminmanagement.jsx's PERMISSIONS list and
+  // deps.get_hq_or_discount_manager_tenant / get_hq_or_promotions_manager_tenant
+  // on the backend) — HQ can grant one, both, or neither. Cached in
+  // admin_login_data by DepartmentRouteGuard on every route verify, so this
+  // reads instantly with no extra network call.
+  const canManageDiscounts = isHQ || cachedPermissions.includes("discount_manager");
+  const canManagePromotions = isHQ || cachedPermissions.includes("promotions_manager");
+  // A staff login (username+password, no email — StaffLoginsPanel.jsx) can
+  // optionally be narrowed to specific Inventory tabs by whoever created it
+  // (the ids match the sidebar's own keys, e.g. "stock.storeStock"). An
+  // admin account (HQ or store) is never narrowed this way — only a STAFF
+  // JWT role gets this treatment, and only when they actually ticked
+  // specific tabs; leaving all unticked means "every tab," same as today.
+  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
+  const INVENTORY_TAB_IDS = [
+    "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
+    "grn.grc", "grn.grn", "grn.supplierReturn",
+  ];
+  const staffInventoryTabs = isStaffLogin ? cachedPermissions.filter((p) => INVENTORY_TAB_IDS.includes(p)) : [];
+  const hasInventoryTab = (tabId) => !isStaffLogin || staffInventoryTabs.length === 0 || staffInventoryTabs.includes(tabId);
   // Store admin lands on Store Stock. HQ admin lands on Dashboard Summary.
   const [active, setActive] = useState(
     isStore ? "stock.storeStock" : "dashboard.summary"
@@ -183,7 +215,7 @@ export default function InventoryManagement() {
 
       // Store stock — Store/Branch only
       case "stock.storeStock":
-        return isStore ? <InventoryManagementStoreStock /> : <HQOnly />;
+        return isStore && hasInventoryTab("stock.storeStock") ? <InventoryManagementStoreStock /> : <HQOnly />;
 
       // Stock Allocation — HQ only (allocates FROM central TO store)
       case "stock.allocation":
@@ -199,33 +231,34 @@ export default function InventoryManagement() {
 
       // These show for BOTH — API is store-aware via JWT
       case "stock.ledger":
-        return <InventoryManagementStockLedgerMovement />;
+        return hasInventoryTab("stock.ledger") ? <InventoryManagementStockLedgerMovement /> : <HQOnly />;
       case "stock.reorderLevel":
         return <InventoryManagementReorderLevelSetup />;
       case "stock.adjustment":
-        return <InventoryManagementStockAdjustment />;
+        return hasInventoryTab("stock.adjustment") ? <InventoryManagementStockAdjustment /> : <HQOnly />;
       case "stock.stockTake":
-        return <InventoryManagementStockTake />;
+        return hasInventoryTab("stock.stockTake") ? <InventoryManagementStockTake /> : <HQOnly />;
       case "stock.transfer":
+        if (!hasInventoryTab("stock.transfer")) return <HQOnly />;
         return isSingleStore
           ? <MinimalPlaceholder title="Stock Transfer is not needed" subtitle="This business has one store and no separate central inventory. Use Stock Ledger for receipts, sales and adjustments." />
           : <InventoryManagementStockTransfer />;
       case "stock.damagedReturned":
         return <InventoryManagementDamageAndReturn />;
       case "stock.discounts":
-        return <InventoryManagementDiscountManager />;
+        return canManageDiscounts ? <InventoryManagementDiscountManager /> : <HQOnly />;
       case "stock.promotions":
-        return <InventoryManagementPromotions />;
+        return canManagePromotions ? <InventoryManagementPromotions /> : <HQOnly />;
 
       // ── GRN / GRC ─────────────────────────────────────────────────────────
       // HQ receives centrally; a single-store tenant receives directly to its
       // own store. Other retailer branches remain HQ-managed.
       case "grn.grn":
-        return canReceiveAtStore ? <GRN /> : <HQOnly />;
+        return canReceiveAtStore && hasInventoryTab("grn.grn") ? <GRN /> : <HQOnly />;
       case "grn.grc":
-        return canReceiveAtStore ? <GRRC /> : <HQOnly />;
+        return canReceiveAtStore && hasInventoryTab("grn.grc") ? <GRRC /> : <HQOnly />;
       case "grn.supplierReturn":
-        return canReceiveAtStore ? <SupplierReturnRegister /> : <HQOnly />;
+        return canReceiveAtStore && hasInventoryTab("grn.supplierReturn") ? <SupplierReturnRegister /> : <HQOnly />;
 
       // ── REPORTS (both — API scoped by store_id in JWT) ────────────────────
       case "reports.valuation":
@@ -304,6 +337,9 @@ export default function InventoryManagement() {
             isStore={isStore}
             isSingleStore={isSingleStore}
             canReceive={canReceiveAtStore}
+            canManageDiscounts={canManageDiscounts}
+            canManagePromotions={canManagePromotions}
+            hasInventoryTab={hasInventoryTab}
           />
         </aside>
 
@@ -328,6 +364,9 @@ export default function InventoryManagement() {
                 isStore={isStore}
                 isSingleStore={isSingleStore}
                 canReceive={canReceiveAtStore}
+                canManageDiscounts={canManageDiscounts}
+                canManagePromotions={canManagePromotions}
+                hasInventoryTab={hasInventoryTab}
               />
             </div>
           </>

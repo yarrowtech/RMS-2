@@ -54,7 +54,7 @@ from app.db import (
     grc_collection, stores_collection,
 )
 from app.raphaaa_product_enrichment import is_raphaaa_tenant, proposed_product_name
-from .store_helper import get_store_context
+from .store_helper import get_store_context, assert_staff_tab
 
 router = APIRouter(prefix="/stock-allocation", tags=["Stock Allocation"])
 
@@ -431,6 +431,7 @@ async def update_store_stock_details(
     if not tenant_id:
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
     _assert_store_access(store, store_id)
+    assert_staff_tab(store, "stock.storeStock")
     if not await _is_single_store_tenant(tenant_id):
         raise HTTPException(status_code=403, detail="Store item editing is available only for single-store owners.")
 
@@ -519,6 +520,7 @@ async def create_single_store_variants(
     if not tenant_id:
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
     _assert_store_access(store, store_id)
+    assert_staff_tab(store, "stock.storeStock")
     if not await _is_single_store_tenant(tenant_id):
         raise HTTPException(status_code=403, detail="Variant management is available only for single-store owners.")
 

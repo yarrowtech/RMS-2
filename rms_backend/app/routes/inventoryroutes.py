@@ -5,7 +5,7 @@ from typing import Optional
 from datetime import datetime, timezone
 from bson import ObjectId
 from ..db import product_collection, inventory_collection, grn_collection, vendors_collection, reorder_rules_collection, stock_adjustments_collection, damage_return_collection, store_stock_collection, barcode_label_settings_collection, citimart_stock_snapshot_collection
-from .deps import get_hq_tenant, get_any_tenant
+from .deps import get_hq_tenant, get_any_tenant, require_staff_tab
 from ..product_identity import identity_fields, stock_identity
 
 router = APIRouter(prefix="/inventory", tags=["Inventory Management"])
@@ -1348,7 +1348,11 @@ async def get_stock_adjustments(
 
 
 @router.post("/stock-adjustments", status_code=201)
-async def create_stock_adjustment(payload: dict, ctx: dict = Depends(get_any_tenant)):
+async def create_stock_adjustment(
+    payload: dict,
+    ctx: dict = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.adjustment")),
+):
     tenant_id = ctx["tenant_id"]
     store_id = active_store_id(ctx)
     lines = payload.get("lines", [])

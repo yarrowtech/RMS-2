@@ -137,6 +137,11 @@ export default function DepartmentRouteGuard({ department, children }) {
           email: profile.email || "",
           departments,
           routes: Object.fromEntries(departments.map((item) => [item, DEPARTMENT_PATHS[item] || "/admin"])),
+          // Cached here, not fetched separately, so any module (e.g. the
+          // Inventory sidebar deciding whether to show Discount Manager /
+          // Promotions to a store admin) can read the current permission
+          // set synchronously instead of each needing its own /auth/me call.
+          permissions: Array.isArray(profile.permissions) ? profile.permissions : [],
         }));
 
         if (!cancelled) {

@@ -99,6 +99,9 @@ export default function RMSInventorySidebar({
   isStore     = false,   // ← NEW: true for store admin (store_id: "KOL_id")
   isSingleStore = false,
   canReceive  = false,   // Single-store owner / inventory staff can create GRC + GRN
+  canManageDiscounts = false,   // HQ always; a store admin only when HQ has granted "discount_manager" (tenant-wide tool)
+  canManagePromotions = false,  // HQ always; a store admin only when HQ has granted "promotions_manager" (tenant-wide tool, separate grant from discounts)
+  hasInventoryTab = () => true, // narrows tabs for a staff login HQ scoped to specific Inventory tabs (StaffLoginsPanel.jsx); always true for HQ/store admins
 }) {
   const isDrawer = mode === "drawer";
 
@@ -291,21 +294,25 @@ export default function RMSInventorySidebar({
             {isHQ && childItem("stock.storeOverview", <FaMapMarkedAlt />, "Store Allocation Overview")}
 
             {/* Store sees their own store stock */}
-            {isStore && childItem("stock.storeStock", <FaStore />, "Store Stock")}
+            {isStore && hasInventoryTab("stock.storeStock") && childItem("stock.storeStock", <FaStore />, "Store Stock")}
 
             {/* Store users get the operational essentials only. */}
-            {childItem("stock.ledger", <FaExchangeAlt />, "Stock Ledger / Movement")}
+            {hasInventoryTab("stock.ledger") && childItem("stock.ledger", <FaExchangeAlt />, "Stock Ledger / Movement")}
             {isHQ && childItem("stock.reorderLevel", <FaClipboardList />, "Reorder Level Setup")}
-            {childItem("stock.adjustment", <FaExchangeAlt />, "Stock Adjustment")}
-            {childItem("stock.stockTake", <FaClipboardCheck />, "Stock Take")}
-            {!isSingleStore && childItem(
+            {hasInventoryTab("stock.adjustment") && childItem("stock.adjustment", <FaExchangeAlt />, "Stock Adjustment")}
+            {hasInventoryTab("stock.stockTake") && childItem("stock.stockTake", <FaClipboardCheck />, "Stock Take")}
+            {!isSingleStore && hasInventoryTab("stock.transfer") && childItem(
               "stock.transfer",
               <FaWarehouse />,
               isHQ ? "Stock Transfer" : "Return Stock to Central"
             )}
             {isHQ && childItem("stock.damagedReturned", <FaExclamationTriangle />, "Damaged / Returned Stock")}
-            {childItem("stock.discounts", <FaTags />, "Discount Manager")}
-            {childItem("stock.promotions", <FaTags />, "Promotions")}
+            {/* Tenant-wide tools — hidden entirely from a store admin HQ
+                hasn't explicitly granted them to, rather than shown as a
+                dead-end tab that 403s on every action. Two separate
+                grants — a store admin can have one tab without the other. */}
+            {canManageDiscounts && childItem("stock.discounts", <FaTags />, "Discount Manager")}
+            {canManagePromotions && childItem("stock.promotions", <FaTags />, "Promotions")}
           </div>
         )}
 
@@ -321,9 +328,9 @@ export default function RMSInventorySidebar({
             )}
             {grnOpen && (
               <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
-                {childItem("grn.grc",           <FaExchangeAlt />, "Goods Return Challan (GRC)")}
-                {childItem("grn.grn",           <FaTruckLoading />, "Goods Receipt Note (GRN)")}
-                {canReceive && childItem("grn.supplierReturn",<FaMapMarkedAlt />, "Supplier Return Register")}
+                {hasInventoryTab("grn.grc") && childItem("grn.grc",           <FaExchangeAlt />, "Goods Return Challan (GRC)")}
+                {hasInventoryTab("grn.grn") && childItem("grn.grn",           <FaTruckLoading />, "Goods Receipt Note (GRN)")}
+                {canReceive && hasInventoryTab("grn.supplierReturn") && childItem("grn.supplierReturn",<FaMapMarkedAlt />, "Supplier Return Register")}
               </div>
             )}
           </>

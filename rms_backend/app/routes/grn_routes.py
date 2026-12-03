@@ -17,7 +17,7 @@ from app.db import (
     tenants_collection,
 )
 from app.product_identity import check_fmcg_receipt, identity_fields, derive_style_key
-from .deps import get_hq_tenant, get_receiving_tenant
+from .deps import get_hq_tenant, get_receiving_tenant, require_staff_tab
 
 router = APIRouter(prefix="/grn", tags=["Goods Receipt Note"])
 
@@ -752,7 +752,11 @@ async def update_single_store_stock(grn_dict: dict, destination: dict, reverse: 
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
-async def create_grn(grn: GRNModel, ctx: dict = Depends(get_receiving_tenant)):
+async def create_grn(
+    grn: GRNModel,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grn")),
+):
     grn_dict = grn.dict()
     grn_dict["tenant_id"] = ctx["tenant_id"]
     destination = await resolve_single_store_destination(
@@ -1120,7 +1124,12 @@ async def get_grn(grn_id: str, ctx: dict = Depends(get_receiving_tenant)):
 
 
 @router.put("/{grn_id}")
-async def update_grn(grn_id: str, grn: GRNModel, ctx: dict = Depends(get_receiving_tenant)):
+async def update_grn(
+    grn_id: str,
+    grn: GRNModel,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grn")),
+):
     try:
         existing = await grn_collection.find_one({"_id": ObjectId(grn_id), "tenant_id": ctx["tenant_id"]})
     except Exception:
@@ -1167,7 +1176,11 @@ async def update_grn(grn_id: str, grn: GRNModel, ctx: dict = Depends(get_receivi
 
 
 @router.post("/{grn_id}/post")
-async def post_grn(grn_id: str, ctx: dict = Depends(get_receiving_tenant)):
+async def post_grn(
+    grn_id: str,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grn")),
+):
     try:
         grn = await grn_collection.find_one({"_id": ObjectId(grn_id), "tenant_id": ctx["tenant_id"]})
     except Exception:
@@ -1224,7 +1237,11 @@ async def post_grn(grn_id: str, ctx: dict = Depends(get_receiving_tenant)):
 
 
 @router.post("/{grn_id}/cancel")
-async def cancel_grn(grn_id: str, payload: dict = Depends(get_receiving_tenant)):
+async def cancel_grn(
+    grn_id: str,
+    payload: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grn")),
+):
     reason = (payload.get("reason") or "").strip()
     if not reason:
         raise HTTPException(status_code=400, detail="A cancellation reason is required.")
@@ -1269,7 +1286,11 @@ async def cancel_grn(grn_id: str, payload: dict = Depends(get_receiving_tenant))
 
 
 @router.delete("/{grn_id}")
-async def delete_grn(grn_id: str, ctx: dict = Depends(get_receiving_tenant)):
+async def delete_grn(
+    grn_id: str,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.grn")),
+):
     try:
         existing = await grn_collection.find_one({"_id": ObjectId(grn_id), "tenant_id": ctx["tenant_id"]})
     except Exception:

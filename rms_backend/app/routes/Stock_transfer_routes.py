@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from bson import ObjectId
 
 from app.db import stock_transfers_collection, inventory_collection, store_stock_collection, stores_collection, tenants_collection
-from .store_helper import get_store_context
-from .deps import require_permission
+from .store_helper import get_store_context, assert_staff_tab
+from .deps import require_permission, require_staff_tab
 
 router = APIRouter(prefix="/stock-transfers", tags=["Stock Transfers"])
 
@@ -380,6 +380,7 @@ async def get_transfer(transfer_id: str, authorization: Optional[str] = Header(N
 @router.post("/", status_code=201)
 async def create_transfer_out(payload: dict, authorization: str = Header(None)):
     store = await _require_tenant(authorization)
+    assert_staff_tab(store, "stock.transfer")
     tenant_id = store["tenant_id"]
     now = datetime.utcnow()
     ref_no = payload.get("refNo") or await _generate_ref("Out", tenant_id)
@@ -501,6 +502,7 @@ async def receive_transfer(
     payload: dict = {},
     authorization: str = Header(None),
     _perm=Depends(require_permission("stock_transfer")),
+    _tab: dict = Depends(require_staff_tab("stock.transfer")),
 ):
     """
     ⚠️ NOTE ON DUAL AUTH: this route (like the rest of this file) resolves
@@ -654,6 +656,7 @@ async def resolve_shortfall(
     payload: dict = {},
     authorization: str = Header(None),
     _perm=Depends(require_permission("stock_transfer")),
+    _tab: dict = Depends(require_staff_tab("stock.transfer")),
 ):
     """Central's side of a short receipt flagged in receive_transfer(). The
     store already told us what actually arrived; this is where Central
@@ -721,6 +724,7 @@ async def resolve_shortfall(
 @router.put("/{transfer_id}")
 async def update_transfer(transfer_id: str, payload: dict, authorization: Optional[str] = Header(None)):
     store     = await _require_tenant(authorization)
+    assert_staff_tab(store, "stock.transfer")
     tenant_id = store["tenant_id"]
 
     try:    oid = ObjectId(transfer_id)
@@ -803,6 +807,7 @@ async def update_transfer(transfer_id: str, payload: dict, authorization: Option
 @router.delete("/{transfer_id}")
 async def delete_transfer(transfer_id: str, authorization: Optional[str] = Header(None)):
     store     = await _require_tenant(authorization)
+    assert_staff_tab(store, "stock.transfer")
     tenant_id = store["tenant_id"]
 
     try:    oid = ObjectId(transfer_id)

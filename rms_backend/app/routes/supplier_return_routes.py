@@ -21,7 +21,7 @@ from ..db import (
     tenants_collection,
     vendors_collection,
 )
-from .deps import get_receiving_tenant
+from .deps import get_receiving_tenant, require_staff_tab
 from .vendor_routes import require_vendor_identity
 
 
@@ -207,7 +207,11 @@ async def eligible_grns(ctx: dict = Depends(get_receiving_tenant)):
 
 
 @router.post("/from-grn", status_code=201)
-async def create_post_grn_return(payload: dict, ctx: dict = Depends(get_receiving_tenant)):
+async def create_post_grn_return(
+    payload: dict,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.supplierReturn")),
+):
     grn_id = str(payload.get("grn_id") or "")
     if not ObjectId.is_valid(grn_id):
         raise HTTPException(status_code=400, detail="Select a valid posted GRN.")
@@ -252,7 +256,11 @@ async def list_supplier_returns(ctx: dict = Depends(get_receiving_tenant)):
 
 
 @router.post("/", status_code=201)
-async def create_supplier_return(payload: dict, ctx: dict = Depends(get_receiving_tenant)):
+async def create_supplier_return(
+    payload: dict,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.supplierReturn")),
+):
     grc_id = str(payload.get("grc_id") or "")
     if not ObjectId.is_valid(grc_id):
         raise HTTPException(status_code=400, detail="Select a valid GRC.")
@@ -314,7 +322,11 @@ async def create_supplier_return(payload: dict, ctx: dict = Depends(get_receivin
 
 
 @router.patch("/{return_id}/dispatch")
-async def mark_dispatched(return_id: str, ctx: dict = Depends(get_receiving_tenant)):
+async def mark_dispatched(
+    return_id: str,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.supplierReturn")),
+):
     if not ObjectId.is_valid(return_id):
         raise HTTPException(status_code=400, detail="Invalid Supplier Return Note ID.")
     note = await supplier_returns_collection.find_one({"_id": ObjectId(return_id), "tenant_id": ctx["tenant_id"]})
@@ -330,7 +342,12 @@ async def mark_dispatched(return_id: str, ctx: dict = Depends(get_receiving_tena
 
 
 @router.patch("/{return_id}/close")
-async def close_supplier_return(return_id: str, payload: dict, ctx: dict = Depends(get_receiving_tenant)):
+async def close_supplier_return(
+    return_id: str,
+    payload: dict,
+    ctx: dict = Depends(get_receiving_tenant),
+    _tab: dict = Depends(require_staff_tab("grn.supplierReturn")),
+):
     if not ObjectId.is_valid(return_id):
         raise HTTPException(status_code=400, detail="Invalid Supplier Return Note ID.")
     resolution = _text(payload.get("resolution"), "Resolution", required=True)

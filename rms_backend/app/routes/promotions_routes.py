@@ -7,12 +7,17 @@ dropdown (a free-text label on a manually-entered discount, no
 calculation). This is the only place in RMS that actually computes a
 promotional discount automatically from cart contents.
 
-Management (create/edit/delete rules) is HQ-scoped, same gate as the
-Discount Manager endpoints in products.py (get_hq_tenant only -- no
-department-specific check layered on yet, consistent with that existing
-precedent). The /active and /evaluate endpoints are read-only and open to
-any authenticated store context (HQ or store token) since Cashier POS runs
-on a store-scoped login.
+Management (create/edit/delete rules) is HQ-scoped by default -- plus an
+optional per-admin exception: a store admin HQ has explicitly granted the
+"promotions_manager" permission to can also manage these rules. This is a
+SEPARATE permission from Discount Manager's own "discount_manager" -- HQ
+can grant one, both, or neither to a given admin. Since this tool is
+tenant-wide (a rule applies at every store in the tenant, not just the
+admin's own store), granting it is deliberately a per-admin HQ decision,
+not a department-wide unlock -- see deps.get_hq_or_promotions_manager_tenant.
+The /active and /evaluate endpoints are read-only and open to any
+authenticated store context (HQ or store token) since Cashier POS runs on
+a store-scoped login.
 """
 
 from fastapi import APIRouter, HTTPException, Depends, Header
@@ -21,7 +26,7 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime
 from bson import ObjectId
 
-from .deps import get_hq_tenant
+from .deps import get_hq_or_promotions_manager_tenant
 from .store_helper import get_store_context
 from ..db import promotions_collection
 
@@ -82,6 +87,7 @@ def _public(doc: dict) -> dict:
         "bundle_barcodes": doc.get("bundle_barcodes", []), "bundle_price": doc.get("bundle_price", 0.0),
         "tiers": doc.get("tiers", []),
         "created_at": doc.get("created_at"), "updated_at": doc.get("updated_at"),
+        "created_by_scope": doc.get("created_by_scope", ""),
     }
 
 
@@ -109,19 +115,20 @@ def _validate_payload(payload: PromotionPayload) -> None:
 
 
 @router.get("")
-async def list_promotions(ctx: Dict[str, Any] = Depends(get_hq_tenant)):
+async def list_promotions(ctx: Dict[str, Any] = Depends(get_hq_or_promotions_manager_tenant)):
     docs = [d async for d in promotions_collection.find({"tenant_id": ctx["tenant_id"]}).sort("created_at", -1)]
     return {"data": [_public(d) for d in docs]}
 
 
 @router.post("", status_code=201)
-async def create_promotion(payload: PromotionPayload, ctx: Dict[str, Any] = Depends(get_hq_tenant)):
+async def create_promotion(payload: PromotionPayload, ctx: Dict[str, Any] = Depends(get_hq_or_promotions_manager_tenant)):
     _validate_payload(payload)
     now = datetime.utcnow()
     doc = {
         **payload.dict(exclude={"tiers"}),
         "tiers": [t.dict() for t in payload.tiers],
-        "tenant_id": ctx["tenant_id"], "created_at": now, "updated_at": now, "created_by": ctx.get("admin_id"),
+        "tenant_id": ctx["tenant_id"], "created_at": now, "updated_at": now,
+        "created_by": ctx.get("admin_id"), "created_by_scope": ctx.get("scope"),
     }
     result = await promotions_collection.insert_one(doc)
     doc["_id"] = result.inserted_id
@@ -129,13 +136,16 @@ async def create_promotion(payload: PromotionPayload, ctx: Dict[str, Any] = Depe
 
 
 @router.patch("/{promo_id}")
-async def update_promotion(promo_id: str, payload: PromotionPayload, ctx: Dict[str, Any] = Depends(get_hq_tenant)):
+async def update_promotion(promo_id: str, payload: PromotionPayload, ctx: Dict[str, Any] = Depends(get_hq_or_promotions_manager_tenant)):
     _validate_payload(payload)
     try:
         oid = ObjectId(promo_id)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid promotion ID.")
-    update = {**payload.dict(exclude={"tiers"}), "tiers": [t.dict() for t in payload.tiers], "updated_at": datetime.utcnow()}
+    update = {
+        **payload.dict(exclude={"tiers"}), "tiers": [t.dict() for t in payload.tiers],
+        "updated_at": datetime.utcnow(), "updated_by": ctx.get("admin_id"), "updated_by_scope": ctx.get("scope"),
+    }
     result = await promotions_collection.update_one({"_id": oid, "tenant_id": ctx["tenant_id"]}, {"$set": update})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Promotion not found.")
@@ -144,7 +154,7 @@ async def update_promotion(promo_id: str, payload: PromotionPayload, ctx: Dict[s
 
 
 @router.delete("/{promo_id}")
-async def delete_promotion(promo_id: str, ctx: Dict[str, Any] = Depends(get_hq_tenant)):
+async def delete_promotion(promo_id: str, ctx: Dict[str, Any] = Depends(get_hq_or_promotions_manager_tenant)):
     try:
         oid = ObjectId(promo_id)
     except Exception:

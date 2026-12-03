@@ -970,7 +970,7 @@ from bson import ObjectId
 from pydantic import BaseModel
 
 from ..auth import decode_token
-from .deps import get_hq_tenant
+from .deps import get_hq_tenant, get_hq_or_discount_manager_tenant
 from .grn_routes import resolve_single_store_destination
 from ..raphaaa_product_enrichment import is_raphaaa_tenant, proposed_product_name
 from ..discount_utils import discount_is_active, discounted_price
@@ -1563,7 +1563,7 @@ async def get_products(authorization: str = Header(None)):
 
 
 @router.get("/discounts/active")
-async def list_active_discounts(ctx: dict = Depends(get_hq_tenant)):
+async def list_active_discounts(ctx: dict = Depends(get_hq_or_discount_manager_tenant)):
     """Every barcode with a currently-active, product/variant-level
     discount -- the visibility check so a markdown set for a clearance or
     a scheduled promo doesn't get forgotten once it's live. A discount
@@ -1587,6 +1587,7 @@ async def list_active_discounts(ctx: dict = Depends(get_hq_tenant)):
                 "discount_value": float(p.get("discount_value") or 0),
                 "discount_starts_at": p.get("discount_starts_at", ""),
                 "discount_ends_at": p.get("discount_ends_at", ""),
+                "discount_set_by_scope": p.get("discount_set_by_scope", ""),
             }
             (rows if discount_is_active(p) else scheduled_or_expired).append(entry)
         else:
@@ -1605,13 +1606,14 @@ async def list_active_discounts(ctx: dict = Depends(get_hq_tenant)):
                     "discount_value": float(v.get("discount_value") or 0),
                     "discount_starts_at": v.get("discount_starts_at", ""),
                     "discount_ends_at": v.get("discount_ends_at", ""),
+                    "discount_set_by_scope": v.get("discount_set_by_scope", ""),
                 }
                 (rows if discount_is_active(v) else scheduled_or_expired).append(entry)
     return {"status": "success", "data": rows, "scheduled_or_expired": scheduled_or_expired}
 
 
 @router.get("/discounts/search")
-async def search_products_for_discount(q: str = Query(..., min_length=1), ctx: dict = Depends(get_hq_tenant)):
+async def search_products_for_discount(q: str = Query(..., min_length=1), ctx: dict = Depends(get_hq_or_discount_manager_tenant)):
     """Find-a-barcode for the discount manager -- deliberately a separate,
     lightweight lookup (not the full catalog list) since a markdown is
     almost always being set on one specific item, not browsed from a
@@ -1659,7 +1661,7 @@ class DiscountSetPayload(BaseModel):
 
 
 @router.put("/discounts/{barcode}")
-async def set_discount(barcode: str, payload: DiscountSetPayload, ctx: dict = Depends(get_hq_tenant)):
+async def set_discount(barcode: str, payload: DiscountSetPayload, ctx: dict = Depends(get_hq_or_discount_manager_tenant)):
     """Set (or, with discount_enabled=False, clear) a discount directly by
     barcode -- the one write path for the Discount Manager UI, working the
     same way whether the barcode belongs to a plain product or a variant,
@@ -1676,6 +1678,11 @@ async def set_discount(barcode: str, payload: DiscountSetPayload, ctx: dict = De
         "discount_value": value,
         "discount_starts_at": payload.discount_starts_at.strip(),
         "discount_ends_at": payload.discount_ends_at.strip(),
+        # Tenant-wide tool, reachable by a non-HQ admin when HQ grants it --
+        # recording who actually set this gives HQ visibility into store
+        # admins acting outside their normal store-only scope.
+        "discount_set_by_admin_id": ctx.get("admin_id"),
+        "discount_set_by_scope": ctx.get("scope"),
     }
 
     p = await product_collection.find_one({"barcode": barcode, "tenant_id": tenant_id}, {"_id": 1})

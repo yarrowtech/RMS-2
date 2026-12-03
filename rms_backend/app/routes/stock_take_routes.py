@@ -18,7 +18,7 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .deps import get_any_tenant
+from .deps import get_any_tenant, require_staff_tab
 from .inventoryroutes import active_store_id, create_stock_adjustment
 from ..db import (
     product_collection, inventory_collection, store_stock_collection,
@@ -136,7 +136,11 @@ class SessionCreate(BaseModel):
 
 
 @router.post("/sessions", status_code=201)
-async def start_session(payload: SessionCreate, ctx: TenantCtx = Depends(get_any_tenant)):
+async def start_session(
+    payload: SessionCreate,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     # Deliberately always the CALLER's own location (their store, or HQ's
     # central inventory if HQ-scoped) -- never an arbitrary store_id picked
     # from a payload. create_stock_adjustment() (reused at /post below)
@@ -195,7 +199,12 @@ class ScanPayload(BaseModel):
 
 
 @router.post("/sessions/{session_id}/scan")
-async def scan_item(session_id: str, payload: ScanPayload, ctx: TenantCtx = Depends(get_any_tenant)):
+async def scan_item(
+    session_id: str,
+    payload: ScanPayload,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     session = await _get_session(ctx, session_id)
     if session.get("status") != "open":
         raise HTTPException(status_code=409, detail="This session is no longer open.")
@@ -240,7 +249,12 @@ class ImportPayload(BaseModel):
 
 
 @router.post("/sessions/{session_id}/import")
-async def import_counts(session_id: str, payload: ImportPayload, ctx: TenantCtx = Depends(get_any_tenant)):
+async def import_counts(
+    session_id: str,
+    payload: ImportPayload,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     """Bulk-populate counted quantities from a parsed CSV/Excel sheet (the
     frontend parses the file client-side with papaparse/xlsx, same as the
     bulk-staff-import convention elsewhere, and posts plain rows here) --
@@ -296,7 +310,13 @@ class LineUpdate(BaseModel):
 
 
 @router.patch("/sessions/{session_id}/lines/{line_id}")
-async def update_line(session_id: str, line_id: str, payload: LineUpdate, ctx: TenantCtx = Depends(get_any_tenant)):
+async def update_line(
+    session_id: str,
+    line_id: str,
+    payload: LineUpdate,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     session = await _get_session(ctx, session_id)
     if session.get("status") != "open":
         raise HTTPException(status_code=409, detail="This session is no longer open.")
@@ -315,7 +335,12 @@ async def update_line(session_id: str, line_id: str, payload: LineUpdate, ctx: T
 
 
 @router.delete("/sessions/{session_id}/lines/{line_id}")
-async def delete_line(session_id: str, line_id: str, ctx: TenantCtx = Depends(get_any_tenant)):
+async def delete_line(
+    session_id: str,
+    line_id: str,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     session = await _get_session(ctx, session_id)
     if session.get("status") != "open":
         raise HTTPException(status_code=409, detail="This session is no longer open.")
@@ -331,7 +356,11 @@ async def delete_line(session_id: str, line_id: str, ctx: TenantCtx = Depends(ge
 
 
 @router.post("/sessions/{session_id}/post")
-async def post_session(session_id: str, ctx: TenantCtx = Depends(get_any_tenant)):
+async def post_session(
+    session_id: str,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     session = await _get_session(ctx, session_id)
     if session.get("status") != "open":
         raise HTTPException(status_code=409, detail="This session has already been posted or cancelled.")
@@ -425,7 +454,11 @@ async def variance_report(days: int = Query(180, ge=1, le=3650), ctx: TenantCtx 
 
 
 @router.post("/sessions/{session_id}/cancel")
-async def cancel_session(session_id: str, ctx: TenantCtx = Depends(get_any_tenant)):
+async def cancel_session(
+    session_id: str,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     session = await _get_session(ctx, session_id)
     if session.get("status") != "open":
         raise HTTPException(status_code=409, detail="Only an open session can be cancelled.")
@@ -434,7 +467,11 @@ async def cancel_session(session_id: str, ctx: TenantCtx = Depends(get_any_tenan
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_session(session_id: str, ctx: TenantCtx = Depends(get_any_tenant)):
+async def delete_session(
+    session_id: str,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
     """Open or cancelled sessions can be removed outright -- neither has
     touched real stock. A posted session stays: it's linked to a real
     stock adjustment already applied to inventory, and deleting the

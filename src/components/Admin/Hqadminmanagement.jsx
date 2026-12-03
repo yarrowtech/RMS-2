@@ -103,6 +103,15 @@ const PERMISSIONS = [
   { id:"stock_transfer",  label:"Stock Transfer",    group:"Operations" },
   { id:"job_work",        label:"Production & Job Work", group:"Operations" },
   { id:"mbuyer",          label:"Merchandiser Buyer",group:"Operations" },
+  // Tenant-wide, not store-scoped like everything else here — a store admin
+  // granted either of these can set something that goes live at EVERY
+  // store in the tenant, not just their own. Deliberately spelled out in
+  // the label itself since these checkboxes sit in the same grid as every
+  // ordinary store-scoped permission, with no other visual distinction.
+  // Two separate permissions, independently grantable — HQ may give an
+  // admin one, both, or neither.
+  { id:"discount_manager",   label:"Discount Manager (ALL stores)", group:"Operations" },
+  { id:"promotions_manager", label:"Promotions (ALL stores)",       group:"Operations" },
   { id:"cashier",         label:"Cashier / POS",     group:"Store"      },
   { id:"store_stock",     label:"Store Stock",       group:"Store"      },
   { id:"sales",           label:"Sales Reports",     group:"Store"      },

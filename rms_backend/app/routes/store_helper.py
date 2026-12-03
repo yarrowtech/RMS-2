@@ -153,6 +153,32 @@ async def get_store_context(authorization: Optional[str] = None) -> dict:
         "scope":      scope,
         "tenant_id":  tenant_id,
         "permissions": permissions,
+        "is_staff":   is_staff,
         "query":      query,
         "admin_id":   user_id,
     }
+
+
+# Every id a staff login's permissions array can hold to narrow which
+# Inventory tabs it sees -- must match deps.INVENTORY_TAB_PERMISSION_IDS,
+# InventoryManagement.jsx's INVENTORY_TAB_IDS, and StaffLoginsPanel.jsx's
+# INVENTORY_TAB_PERMISSIONS exactly.
+INVENTORY_TAB_PERMISSION_IDS = {
+    "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
+    "grn.grc", "grn.grn", "grn.supplierReturn",
+}
+
+
+def assert_staff_tab(ctx: dict, tab_id: str) -> None:
+    """Routes using get_store_context() directly (not deps.get_tenant via
+    Depends) can't use deps.require_staff_tab as a FastAPI dependency --
+    this is the same check as a plain function, called manually right after
+    get_store_context(). Never restricts an admin account (HQ or store),
+    only a STAFF login narrowed to specific Inventory tabs; a staff login
+    with none of INVENTORY_TAB_PERMISSION_IDS ticked means "every tab"."""
+    from fastapi import HTTPException
+    if not ctx.get("is_staff"):
+        return
+    granted_tabs = set(ctx.get("permissions") or []) & INVENTORY_TAB_PERMISSION_IDS
+    if granted_tabs and tab_id not in granted_tabs:
+        raise HTTPException(status_code=403, detail=f"This login does not have access to '{tab_id}'. Contact your admin.")

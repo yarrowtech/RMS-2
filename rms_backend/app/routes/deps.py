@@ -212,6 +212,32 @@ async def get_hq_or_store_hr_tenant(ctx: Dict[str, Any] = Depends(get_tenant)) -
     )
 
 
+def _hq_or_permission_tenant_factory(permission: str):
+    """Discount Manager and Promotions are two separate, independently
+    grantable permissions -- HQ may grant one, both, or neither to a given
+    store admin. Both tools are tenant-wide by design (a change applies at
+    every store in the tenant, not just the caller's own store), so each
+    grant is a deliberate, per-admin HQ decision, not a department-wide
+    unlock. This factory keeps both dependencies' logic identical and only
+    the permission id they check apart."""
+    async def _dep(ctx: Dict[str, Any] = Depends(get_tenant)) -> Dict[str, Any]:
+        if ctx["scope"] == "hq":
+            return ctx
+        if ctx["scope"] in ("store", "branch"):
+            permissions = set(ctx.get("_permissions") or [])
+            if permission in permissions:
+                return ctx
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="HQ access only. Store admins cannot access this resource.",
+        )
+    return _dep
+
+
+get_hq_or_discount_manager_tenant = _hq_or_permission_tenant_factory("discount_manager")
+get_hq_or_promotions_manager_tenant = _hq_or_permission_tenant_factory("promotions_manager")
+
+
 async def get_receiving_tenant(ctx: Dict[str, Any] = Depends(get_tenant)) -> Dict[str, Any]:
     """Allow receiving at HQ, plus the Inventory role of a single-store tenant.
 
@@ -276,6 +302,46 @@ async def get_any_tenant(ctx: Dict[str, Any] = Depends(get_tenant)) -> Dict[str,
 
 
 # â”€â”€ Permission enforcement â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+# Every id a staff login's permissions array can hold to narrow which
+# Inventory tabs it sees -- must match InventoryManagement.jsx's own
+# INVENTORY_TAB_IDS and StaffLoginsPanel.jsx's INVENTORY_TAB_PERMISSIONS
+# exactly, since the same strings are what HQ ticks on the staff-creation
+# form and what the sidebar/page-switch already check client-side.
+INVENTORY_TAB_PERMISSION_IDS = {
+    "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
+    "grn.grc", "grn.grn", "grn.supplierReturn",
+}
+
+
+def require_staff_tab(tab_id: str):
+    """
+    Backend half of the Inventory staff-tab permission feature -- the
+    frontend (InventoryManagementSidebar.jsx, InventoryManagement.jsx) only
+    HIDES a tab a staff login wasn't granted; without this, a staff login
+    could still call that tab's write endpoints directly by URL. This is
+    the enforcement layer that closes that gap.
+
+    Deliberately does NOT affect admin accounts (HQ or store) at all -- only
+    a STAFF-role login (ctx["_is_staff"]) is ever narrowed this way; an
+    admin's access stays purely scope/department-based, unchanged. A staff
+    login with none of INVENTORY_TAB_PERMISSION_IDS in its own permissions
+    means "every Inventory tab" (the default, same convention the frontend
+    already uses) -- only narrows once at least one tab id has actually
+    been ticked for that login.
+    """
+    async def checker(ctx: Dict[str, Any] = Depends(get_tenant)) -> Dict[str, Any]:
+        if not ctx.get("_is_staff"):
+            return ctx
+        granted_tabs = set(ctx.get("_permissions") or []) & INVENTORY_TAB_PERMISSION_IDS
+        if granted_tabs and tab_id not in granted_tabs:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"This login does not have access to '{tab_id}'. Contact your admin.",
+            )
+        return ctx
+    return checker
+
 
 def require_permission(permission: str):
     """

@@ -17,6 +17,13 @@ function appendBarcode(current, scanned) {
 // Discount Manager (a flat manual markdown) and from the free-text
 // "Promotion type" label at POS billing (which calculates nothing).
 // Backend: promotions_routes.py.
+
+// Tenant-wide, same as Discount Manager — a store admin only reaches this
+// page when HQ has explicitly granted "discount_promotions_manager".
+function isStoreScopedAdmin() {
+  return Boolean(localStorage.getItem("admin_store_id") || localStorage.getItem("store_id"));
+}
+
 async function apiCall(path, options = {}) {
   const res = await fetch(`${API}${path}`, {
     ...options,
@@ -310,6 +317,12 @@ export default function InventoryManagementPromotions() {
         title="Promotions"
         subtitle="Automatic promotional pricing — BOGO, Buy X Get Y, bundle/combo pricing, and bill-level minimum-purchase or tiered discounts. These calculate and apply themselves at billing, unlike a manual discount."
       />
+
+      {isStoreScopedAdmin() && (
+        <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
+          You're setting this for every store in your tenant, not just your own store — HQ has granted you tenant-wide Promotions access.
+        </div>
+      )}
 
       <div className="flex justify-end mb-4">
         {!showForm && (
