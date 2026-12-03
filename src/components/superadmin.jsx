@@ -1950,58 +1950,36 @@ export default function SuperAdmin() {
         {/* ── TAB: My Controls ── */}
         {activeTab === 'controls' && (
           <div className="space-y-6">
-            <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 rounded-2xl p-7 text-white shadow-xl shadow-slate-900/20">
-              <div className="absolute -top-16 -right-16 w-56 h-56 bg-amber-400/20 rounded-full blur-3xl pointer-events-none" />
-              <div className="absolute -bottom-20 -left-10 w-56 h-56 bg-indigo-500/20 rounded-full blur-3xl pointer-events-none" />
-              <div className="relative flex items-start justify-between gap-4 flex-wrap">
-                <div>
-                  <div className="flex items-center gap-3 mb-2">
-                    <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center shadow-lg shadow-amber-500/30 ring-4 ring-amber-400/10">
-                      <Crown className="w-6 h-6 text-white" />
-                    </div>
-                    <h2 className="text-2xl font-black tracking-tight">Super Admin Authority</h2>
-                  </div>
-                  <p className="text-slate-400 text-sm max-w-xl">Click any card to open its live control panel. Reset Requests shows all admins who need your approval before they can change their password.</p>
-                </div>
-                <div className="flex gap-2">
-                  {resetRequests.length > 0 && (
-                    <div className="px-3 py-2 rounded-xl bg-red-500/15 border border-red-400/30 text-red-300 text-xs font-bold flex items-center gap-1.5">
-                      <Bell className="w-3.5 h-3.5" /> {resetRequests.length} pending reset{resetRequests.length === 1 ? '' : 's'}
-                    </div>
-                  )}
-                  <div className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 text-xs font-bold flex items-center gap-1.5">
-                    <Shield className="w-3.5 h-3.5 text-amber-400" /> {admins.length} admins
-                  </div>
-                </div>
+            <div className="bg-gradient-to-br from-slate-900 to-slate-800 rounded-2xl p-6 text-white">
+              <div className="flex items-center gap-3 mb-2">
+                <Crown className="w-7 h-7 text-amber-400" />
+                <h2 className="text-xl font-black">Super Admin Authority</h2>
               </div>
+              <p className="text-slate-400 text-sm">Click any card to open its live control panel. Reset Requests shows all admins who need your approval before they can change their password.</p>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               {/* Cards column */}
               <div className="lg:col-span-1 grid grid-cols-2 lg:grid-cols-1 gap-3 content-start">
-                {controlCards.map(({ id, icon: Icon, label, desc, color, badge, badgeColor = 'bg-amber-500' }) => {
-                  const active = activeControlCard === id;
-                  return (
-                    <button key={id} onClick={() => setActiveControlCard(active ? null : id)}
-                      className={`group relative text-left p-4 rounded-2xl border transition-all duration-200 overflow-hidden ${
-                        active
-                          ? 'border-transparent bg-gradient-to-br from-amber-50 via-white to-orange-50 shadow-lg shadow-amber-200/60 ring-2 ring-amber-400'
-                          : 'border-gray-100 bg-white hover:border-gray-200 hover:shadow-md hover:-translate-y-0.5'}`}>
-                      {active && <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-400 to-orange-500" />}
-                      {badge > 0 && (
-                        <span className={`absolute -top-2 -right-2 w-5 h-5 ${badgeColor} text-white text-[10px] font-black rounded-full flex items-center justify-center z-10 shadow-sm ring-2 ring-white animate-pulse`}>
-                          {badge}
-                        </span>
-                      )}
-                      <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${color} flex items-center justify-center mb-2.5 shadow-sm transition-transform duration-200 ${active ? 'scale-110 shadow-md' : 'group-hover:scale-105'}`}>
-                        <Icon className="w-4.5 h-4.5 text-white" />
-                      </div>
-                      <p className={`text-xs font-bold mb-0.5 ${active ? 'text-amber-800' : 'text-gray-900'}`}>{label}</p>
-                      <p className="text-xs text-gray-500 leading-tight hidden lg:block">{desc}</p>
-                      <ChevronRight className={`w-3.5 h-3.5 mt-1 transition-transform duration-200 ${active ? 'text-amber-500 translate-x-0.5' : 'text-gray-300 group-hover:translate-x-0.5'}`} />
-                    </button>
-                  );
-                })}
+                {controlCards.map(({ id, icon: Icon, label, desc, color, badge, badgeColor = 'bg-amber-500' }) => (
+                  <button key={id} onClick={() => setActiveControlCard(activeControlCard === id ? null : id)}
+                    className={`relative text-left p-4 rounded-xl border-2 transition-all ${
+                      activeControlCard === id
+                        ? 'border-amber-400 bg-amber-50 shadow-md shadow-amber-100'
+                        : 'border-gray-100 bg-white hover:border-gray-200 hover:shadow-sm'}`}>
+                    {badge > 0 && (
+                      <span className={`absolute -top-2 -right-2 w-5 h-5 ${badgeColor} text-white text-xs font-black rounded-full flex items-center justify-center z-10`}>
+                        {badge}
+                      </span>
+                    )}
+                    <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${color} flex items-center justify-center mb-2.5 ${activeControlCard === id ? 'scale-110' : ''} transition-transform`}>
+                      <Icon className="w-4 h-4 text-white" />
+                    </div>
+                    <p className={`text-xs font-bold mb-0.5 ${activeControlCard === id ? 'text-amber-700' : 'text-gray-900'}`}>{label}</p>
+                    <p className="text-xs text-gray-500 leading-tight hidden lg:block">{desc}</p>
+                    <ChevronRight className={`w-3.5 h-3.5 mt-1 transition-transform ${activeControlCard === id ? 'text-amber-500 rotate-90' : 'text-gray-300'}`} />
+                  </button>
+                ))}
               </div>
 
               {/* Panel */}
@@ -2010,13 +1988,13 @@ export default function SuperAdmin() {
                   const card = controlCards.find(c => c.id === activeControlCard);
                   if (!card) return null;
                   return (
-                    <div className="bg-white rounded-2xl border border-gray-100 shadow-lg shadow-gray-200/50 p-5">
+                    <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
                       <div className="flex items-center gap-3 mb-5 pb-4 border-b border-gray-100">
-                        <div className={`w-11 h-11 rounded-xl bg-gradient-to-br ${card.color} flex items-center justify-center shrink-0 shadow-md`}>
+                        <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${card.color} flex items-center justify-center shrink-0`}>
                           <card.icon className="w-5 h-5 text-white" />
                         </div>
                         <div className="flex-1">
-                          <h3 className="text-base font-black text-gray-900">{card.label}</h3>
+                          <h3 className="text-base font-bold text-gray-900">{card.label}</h3>
                           <p className="text-xs text-gray-500">{card.desc}</p>
                         </div>
                         <button onClick={() => setActiveControlCard(null)} className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors">
@@ -2027,13 +2005,12 @@ export default function SuperAdmin() {
                     </div>
                   );
                 })() : (
-                  <div className="relative overflow-hidden bg-white rounded-2xl border border-gray-100 shadow-lg shadow-gray-200/50 p-8 flex flex-col items-center justify-center text-center min-h-64">
-                    <div className="absolute -top-10 -right-10 w-40 h-40 bg-amber-100/60 rounded-full blur-3xl pointer-events-none" />
-                    <div className="relative w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center mb-4 shadow-lg shadow-amber-200">
+                  <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-8 flex flex-col items-center justify-center text-center min-h-64">
+                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center mb-4">
                       <Key className="w-7 h-7 text-white" />
                     </div>
-                    <h3 className="relative text-base font-black text-gray-900 mb-1">Select a Control</h3>
-                    <p className="relative text-xs text-gray-500 max-w-xs">Click any card on the left to open its control panel and interact with live system data.</p>
+                    <h3 className="text-base font-bold text-gray-900 mb-1">Select a Control</h3>
+                    <p className="text-xs text-gray-500 max-w-xs">Click any card on the left to open its control panel and interact with live system data.</p>
                   </div>
                 )}
               </div>
