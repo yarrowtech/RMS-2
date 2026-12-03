@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { FaTags, FaSearch, FaTimesCircle } from "react-icons/fa";
+import { FaTags, FaSearch, FaTimesCircle, FaCamera } from "react-icons/fa";
 import { ReportHeader, StatTile, SectionCard, EmptyState, LoadingState, ErrorState } from "./reportKit.jsx";
 import { API, getAdminToken, fetchReport, fmtINR, fmtNum, STATUS } from "./reportUtils.js";
+import BarcodeScanModal from "../common/BarcodeScanModal";
 
 // Product/barcode-level discount — distinct from a cashier's manual
 // bill-time discount. Set here, it's applied automatically the moment
@@ -132,6 +133,7 @@ export default function InventoryManagementDiscountManager() {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [editingBarcode, setEditingBarcode] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const [active, setActive] = useState(null);
   const [activeLoading, setActiveLoading] = useState(true);
@@ -151,18 +153,25 @@ export default function InventoryManagementDiscountManager() {
 
   useEffect(() => { loadActive(); }, []);
 
-  const runSearch = async (e) => {
+  const runSearch = async (e, overrideQuery) => {
     e.preventDefault();
-    if (!query.trim()) return;
+    const q = (overrideQuery ?? query).trim();
+    if (!q) return;
     setSearching(true); setSearchError(""); setResults([]);
     try {
-      const body = await fetchReport(`/api/products/discounts/search?q=${encodeURIComponent(query.trim())}`);
+      const body = await fetchReport(`/api/products/discounts/search?q=${encodeURIComponent(q)}`);
       setResults(body.data || []);
     } catch (err) {
       setSearchError(err.message || "Search failed.");
     } finally {
       setSearching(false);
     }
+  };
+
+  const onScanned = (text) => {
+    setCameraOpen(false);
+    setQuery(text);
+    runSearch({ preventDefault: () => {} }, text);
   };
 
   const onSaved = () => {
@@ -192,6 +201,10 @@ export default function InventoryManagementDiscountManager() {
         <form onSubmit={runSearch} className="mb-4 flex gap-2">
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Product name, SKU, or barcode…"
             className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm" />
+          <button type="button" onClick={() => setCameraOpen(true)} title="Scan barcode with camera"
+            className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
+            <FaCamera size={14} />
+          </button>
           <button type="submit" disabled={searching} className="flex items-center gap-2 rounded-lg bg-[#2a78d6] px-4 text-sm font-bold text-white hover:bg-[#2367bd] disabled:opacity-50">
             <FaSearch size={12} /> Search
           </button>
@@ -288,6 +301,14 @@ export default function InventoryManagementDiscountManager() {
             </div>
           </SectionCard>
         </div>
+      )}
+
+      {cameraOpen && (
+        <BarcodeScanModal
+          title="Scan barcode to find a product"
+          onDetected={onScanned}
+          onClose={() => setCameraOpen(false)}
+        />
       )}
     </div>
   );

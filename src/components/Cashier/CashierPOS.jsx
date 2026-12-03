@@ -8,8 +8,7 @@ import {
   FaQuestionCircle, FaUndo, FaLock, FaWifi, FaClock, FaExchangeAlt, FaCalculator,
   FaCamera, FaChevronUp, FaChevronDown,
 } from "react-icons/fa";
-import { BrowserMultiFormatReader } from "@zxing/browser";
-import { NotFoundException } from "@zxing/library";
+import BarcodeScanModal from "../common/BarcodeScanModal";
 import QRCodeStyling from "qr-code-styling";
 
 import { CASHIER_API_BASE as API_BASE, cashierFetch } from "./cashierApi";
@@ -748,119 +747,6 @@ function TouchKeyboard({ target, onClose }) {
         <div className="flex gap-1"><button type="button" onClick={() => setCapsLock(v => !v)} aria-pressed={capsLock} className={`h-10 rounded-lg px-2 text-xs font-bold sm:h-12 sm:px-3 ${capsLock ? 'bg-violet-600 text-white' : 'bg-white text-slate-900'}`}>Caps Lock</button><button type="button" onClick={() => setShift(v => !v)} aria-pressed={shift} className={`h-10 rounded-lg px-2 text-xs font-bold sm:h-12 sm:px-3 ${shift ? 'bg-violet-600 text-white' : 'bg-white text-slate-900'}`}>Shift</button><button type="button" onClick={() => setSymbols(v => !v)} className="h-10 rounded-lg bg-white px-2 text-xs font-bold sm:h-12 sm:px-3">{symbols ? 'ABC' : '?123'}</button>{["-", "/", "@", "."].map(key => <button type="button" key={key} onClick={() => press(key)} className="h-10 flex-1 rounded-lg bg-white font-bold sm:h-12">{key}</button>)}<button type="button" onClick={() => press("Space")} className="h-10 flex-[4] rounded-lg bg-white font-bold sm:h-12">Space</button><button type="button" onClick={() => press("Backspace")} className="h-10 rounded-lg bg-white px-3 font-bold sm:h-12">⌫</button><button type="button" onClick={() => press("Enter")} className="h-10 rounded-lg bg-violet-600 px-3 font-bold text-white sm:h-12">Enter</button></div>
       </div>
     </div>, document.body
-  );
-}
-
-// Alternate input method alongside a hardware scanner — not a replacement.
-// A hardware scanner is really just a fast keyboard typing the barcode +
-// Enter, which the existing auto-scan debounce effect (watching `barcode`
-// state) already handles; this modal only needs to produce that same
-// decoded string and hand it to the same `onDetected` setter, nothing in
-// the actual scan-to-cart/billing logic changes.
-const CAMERA_FACING_STORAGE_KEY = "rms.cashier.scanCameraFacing";
-
-function CameraScanModal({ onDetected, onClose }) {
-  const videoRef = useRef(null);
-  const controlsRef = useRef(null);
-  const [error, setError] = useState("");
-  const [ready, setReady] = useState(false);
-  // "environment" (rear) is the right default for scanning a barcode held
-  // close to the lens — remembered per-browser so a tablet mounted facing
-  // the customer (front camera actually pointed at the counter) doesn't
-  // need re-flipping every time it's opened.
-  const [facing, setFacing] = useState(() => {
-    try { return localStorage.getItem(CAMERA_FACING_STORAGE_KEY) || "environment"; } catch { return "environment"; }
-  });
-
-  useEffect(() => {
-    let cancelled = false;
-    const reader = new BrowserMultiFormatReader();
-
-    (async () => {
-      try {
-        // A direct facingMode hint is more reliable across devices than
-        // guessing "rear camera = last in the device list" — some phones/
-        // tablets with multiple rear lenses or unusual OEM ordering don't
-        // follow that convention.
-        const controls = await reader.decodeFromConstraints(
-          { video: { facingMode: { ideal: facing } } },
-          videoRef.current,
-          (result, err) => {
-            if (cancelled) return;
-            if (result) {
-              onDetected(result.getText());
-            } else if (err && !(err instanceof NotFoundException)) {
-              // NotFoundException just means "no barcode in this frame yet" —
-              // expected on almost every frame while aiming the camera, not
-              // a real error.
-            }
-          },
-        );
-        if (cancelled) { controls.stop(); return; }
-        controlsRef.current = controls;
-        setReady(true);
-      } catch (e) {
-        if (!cancelled) setError(e?.message?.includes("Permission") || e?.name === "NotAllowedError"
-          ? "Camera access was denied. Allow camera permission for this site and try again."
-          : e?.name === "OverconstrainedError"
-          ? "That camera isn't available on this device. Try flipping to the other camera."
-          : "Could not start the camera. Try a different device or use the barcode field instead.");
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      try { controlsRef.current?.stop(); } catch {}
-    };
-  }, [onDetected, facing]);
-
-  const flipCamera = () => {
-    const next = facing === "environment" ? "user" : "environment";
-    setFacing(next);
-    setReady(false);
-    setError("");
-    try { localStorage.setItem(CAMERA_FACING_STORAGE_KEY, next); } catch {}
-  };
-
-  return ReactDOM.createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 p-4" onClick={onClose}>
-      <div className="w-full max-w-md overflow-hidden rounded-3xl bg-slate-900 shadow-2xl" onClick={e => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-5 py-4">
-          <p className="text-sm font-black text-white">Scan barcode with camera</p>
-          <div className="flex items-center gap-2">
-            <button onClick={flipCamera} title="Switch camera"
-              className="grid h-8 w-8 place-items-center rounded-xl bg-white/10 text-white hover:bg-white/20">
-              <FaExchangeAlt size={13} />
-            </button>
-            <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-xl bg-white/10 text-white hover:bg-white/20">
-              <FaTimes size={14} />
-            </button>
-          </div>
-        </div>
-        <div className="relative aspect-square w-full bg-black">
-          <video ref={videoRef} className="h-full w-full object-cover" muted playsInline />
-          {!ready && !error && (
-            <div className="absolute inset-0 flex items-center justify-center text-white/70">
-              <FaSpinner className="animate-spin text-2xl" />
-            </div>
-          )}
-          {ready && (
-            <div className="pointer-events-none absolute inset-8 rounded-2xl border-2 border-violet-400/80" />
-          )}
-        </div>
-        <div className="px-5 py-4">
-          {error ? (
-            <p className="text-xs font-bold text-rose-300">{error}</p>
-          ) : (
-            <p className="text-xs font-bold text-slate-300">
-              Point the camera at a barcode — it adds to the bill automatically.
-              {" "}Using the {facing === "environment" ? "rear" : "front"} camera — tap <FaExchangeAlt className="inline" size={10} /> to switch.
-            </p>
-          )}
-        </div>
-      </div>
-    </div>,
-    document.body
   );
 }
 
@@ -3187,7 +3073,8 @@ export default function CashierPOS() {
     <div className="min-h-screen bg-[#f4f7fb] text-slate-900">
       <Toast message={toast.msg} type={toast.type} />
       {cameraScanOpen && (
-        <CameraScanModal
+        <BarcodeScanModal
+          title="Scan barcode with camera"
           onDetected={(text) => { setCameraScanOpen(false); setBarcode(text); }}
           onClose={() => setCameraScanOpen(false)}
         />

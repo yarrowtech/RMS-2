@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import { FaTags, FaPlus, FaTrash, FaToggleOn, FaToggleOff } from "react-icons/fa";
+import { FaTags, FaPlus, FaTrash, FaToggleOn, FaToggleOff, FaCamera } from "react-icons/fa";
 import { ReportHeader, SectionCard, EmptyState, LoadingState, ErrorState } from "./reportKit.jsx";
 import { API, getAdminToken, fmtINR } from "./reportUtils.js";
+import BarcodeScanModal from "../common/BarcodeScanModal";
+
+// Appends a scanned barcode to a comma-separated field instead of replacing
+// it, so scanning multiple items in a row builds up the list.
+function appendBarcode(current, scanned) {
+  const existing = current.split(",").map((s) => s.trim()).filter(Boolean);
+  if (existing.includes(scanned)) return current;
+  return [...existing, scanned].join(", ");
+}
 
 // Automatic promotional pricing (BOGO / Buy X Get Y, bundle/combo pricing,
 // minimum-purchase and tiered discounts) — distinct from the per-barcode
@@ -38,8 +47,14 @@ function PromotionForm({ initial, onSaved, onCancel }) {
   const [form, setForm] = useState(initial || EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [scanField, setScanField] = useState(null); // "barcodes" | "bundle_barcodes" | null
 
   const set = (patch) => setForm((p) => ({ ...p, ...patch }));
+
+  const onScanned = (text) => {
+    setScanField(null);
+    set({ [scanField]: appendBarcode(form[scanField], text) });
+  };
 
   const setTier = (idx, patch) => setForm((p) => ({
     ...p, tiers: p.tiers.map((t, i) => (i === idx ? { ...t, ...patch } : t)),
@@ -99,8 +114,14 @@ function PromotionForm({ initial, onSaved, onCancel }) {
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 mb-1">Barcodes (comma-separated)</label>
-              <input value={form.barcodes} onChange={(e) => set({ barcodes: e.target.value })} placeholder="A1140419, A1140420"
-                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+              <div className="flex gap-1.5">
+                <input value={form.barcodes} onChange={(e) => set({ barcodes: e.target.value })} placeholder="A1140419, A1140420"
+                  className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+                <button type="button" onClick={() => setScanField("barcodes")} title="Scan barcode with camera"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
+                  <FaCamera size={12} />
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 mb-1">Or department contains</label>
@@ -139,8 +160,14 @@ function PromotionForm({ initial, onSaved, onCancel }) {
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">Bundle barcodes (comma-separated, at least 2)</label>
-            <input value={form.bundle_barcodes} onChange={(e) => set({ bundle_barcodes: e.target.value })} placeholder="SHIRT123, TROUSER456"
-              className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+            <div className="flex gap-1.5">
+              <input value={form.bundle_barcodes} onChange={(e) => set({ bundle_barcodes: e.target.value })} placeholder="SHIRT123, TROUSER456"
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+              <button type="button" onClick={() => setScanField("bundle_barcodes")} title="Scan barcode with camera"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
+                <FaCamera size={12} />
+              </button>
+            </div>
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">Combined bundle price (₹)</label>
@@ -213,6 +240,14 @@ function PromotionForm({ initial, onSaved, onCancel }) {
           {saving ? "Saving…" : "Save promotion"}
         </button>
       </div>
+
+      {scanField && (
+        <BarcodeScanModal
+          title="Scan barcode to add to the list"
+          onDetected={onScanned}
+          onClose={() => setScanField(null)}
+        />
+      )}
     </div>
   );
 }
