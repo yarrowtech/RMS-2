@@ -35,7 +35,7 @@ const LAST_AUTH_CHECK_KEY = "admin_last_auth_check_at";
 // days shouldn't stay usable indefinitely just because its token hasn't
 // technically expired yet. A real shift-length window (not the token's own
 // expiry) is what actually matters here.
-const OFFLINE_FALLBACK_MAX_AGE_MS = 8 * 60 * 60 * 1000; // 8 hours
+const OFFLINE_FALLBACK_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 /** Decodes a JWT's payload without verifying its signature — enough to read
  * its own `exp` claim locally, with no network. Returns null if it can't be
@@ -78,6 +78,17 @@ export default function DepartmentRouteGuard({ department, children }) {
     return () => window.removeEventListener("pageshow", redirectLoggedOutSession);
   }, []);
 
+  // How often to silently re-touch LAST_AUTH_CHECK_KEY while a tab stays
+  // open and online. Without this, that timestamp was only ever written
+  // once, at the moment a route first mounted — so the 8-hour offline-trust
+  // window above was really anchored to "whenever this page happened to
+  // load," not "the last time we actually know this device was online." A
+  // cashier mid-shift whose browser tab gets suspended/resumed (common on
+  // phones) could reload well after that single stale check and get bounced
+  // to login even though they'd been working fine minutes before the
+  // connection dropped.
+  const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+
   useEffect(() => {
     let cancelled = false;
     const token = getToken();
@@ -86,12 +97,24 @@ export default function DepartmentRouteGuard({ department, children }) {
       return undefined;
     }
 
-    const verify = async () => {
+    const verify = async ({ silent = false } = {}) => {
+      // Known-offline up front (navigator.onLine) is a cleaner signal than
+      // waiting on fetch to fail — some networks (flaky wifi, captive
+      // portals, certain mobile carriers) return SOME response instead of
+      // throwing, which would otherwise skip the offline-trust fallback
+      // entirely and log a cashier out mid-shift for a connectivity blip
+      // rather than a real "this login is invalid" answer from the server.
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        handleUnreachable(silent);
+        return;
+      }
       try {
         const response = await fetch(`${API_BASE}/auth/me`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!response.ok) {
+          // A real "no" from the server (suspended/invalid token) — not a
+          // connectivity issue, so this always logs out, heartbeat or not.
           clearAuthData();
           if (!cancelled) setState({ loading: false, allowed: false, redirect: "/admin/login" });
           return;
@@ -149,16 +172,23 @@ export default function DepartmentRouteGuard({ department, children }) {
         // only within the bounds canTrustCachedLoginOffline checks. This is
         // what lets a cashier already logged in before an outage keep using
         // offline billing without needing the tab to have stayed open.
-        if (cancelled) return;
-        // Scoped to Cashier only — it's the one department with an actual
-        // offline-capable workflow (offline billing). Every other route
-        // keeps today's behavior: a network failure here still forces a
-        // real login, same as before this fallback existed.
-        const allowedDepartmentsForOfflineCheck = Array.isArray(department) ? department : [department];
-        if (!allowedDepartmentsForOfflineCheck.includes("Cashier") || !canTrustCachedLoginOffline(token)) {
-          setState({ loading: false, allowed: false, redirect: "/admin/login" });
-          return;
-        }
+        handleUnreachable(silent);
+      }
+    };
+
+    // Shared by both the navigator.onLine-false early exit above and the
+    // fetch's own catch block — the server is unreachable either way, so
+    // both need the exact same offline-trust decision.
+    const handleUnreachable = (silent) => {
+      if (cancelled) return;
+      // Scoped to Cashier only — it's the one department with an actual
+      // offline-capable workflow (offline billing). Every other route
+      // keeps today's behavior: a network failure here still forces a
+      // real login, same as before this fallback existed.
+      const allowedDepartmentsForOfflineCheck = Array.isArray(department) ? department : [department];
+      const offlineCapable = allowedDepartmentsForOfflineCheck.includes("Cashier");
+
+      if (offlineCapable && canTrustCachedLoginOffline(token)) {
         let cached = {};
         try { cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}"); } catch { cached = {}; }
         const departments = Array.isArray(cached.departments) ? cached.departments.filter(Boolean) : [];
@@ -170,18 +200,27 @@ export default function DepartmentRouteGuard({ department, children }) {
 
         if (departments.includes("HQ") && allowedDepartments.includes("HQ")) {
           setState({ loading: false, allowed: true, redirect: "", offline: true });
-        } else if (assigned && (selected || departments.length === 1)) {
+          return;
+        }
+        if (assigned && (selected || departments.length === 1)) {
           setState({ loading: false, allowed: true, redirect: "", offline: true });
-        } else {
-          // Ambiguous without the server (e.g. would need the selector) —
-          // safer to require login/network here than to guess.
-          setState({ loading: false, allowed: false, redirect: "/admin/login" });
+          return;
         }
       }
+
+      // Can't confirm, and can't safely fall back either (not Cashier,
+      // token/window expired, or ambiguous without the server e.g. would
+      // need the selector). A background heartbeat going silent on a blip
+      // must never evict someone already working on an already-allowed
+      // page — only a fresh/initial load (not silent) gets to force a real
+      // login here.
+      if (silent) return;
+      setState({ loading: false, allowed: false, redirect: "/admin/login" });
     };
 
     verify();
-    return () => { cancelled = true; };
+    const heartbeat = setInterval(() => verify({ silent: true }), HEARTBEAT_INTERVAL_MS);
+    return () => { cancelled = true; clearInterval(heartbeat); };
   }, [JSON.stringify(department), location.pathname]);
 
   if (state.loading) {

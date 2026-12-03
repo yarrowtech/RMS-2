@@ -51,7 +51,13 @@ async def staff_login(request: Request, req: StaffLoginRequest):
     if not hashed or not verify_password(req.password, hashed):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    session_id = await start_session(request, str(staff["_id"]), staff.get("tenant_id"), 480)
+    # 12 hours -- long enough to cover a full shift, matching the frontend's
+    # OFFLINE_FALLBACK_MAX_AGE_MS (DepartmentRouteGuard.jsx). That window can
+    # only ever be as long as this token's own lifetime -- the offline
+    # fallback refuses a technically-expired token regardless of the window,
+    # so bumping one without the other silently caps it at the shorter value.
+    STAFF_SESSION_MINUTES = 12 * 60
+    session_id = await start_session(request, str(staff["_id"]), staff.get("tenant_id"), STAFF_SESSION_MINUTES)
 
     token = create_access_token(
         str(staff["_id"]),
@@ -65,7 +71,7 @@ async def staff_login(request: Request, req: StaffLoginRequest):
             "scope":      "store",
             "sid":        session_id,
         },
-        expires_minutes=480,
+        expires_minutes=STAFF_SESSION_MINUTES,
     )
 
     await staff_users_collection.update_one({"_id": staff["_id"]}, {"$set": {"last_login": datetime.utcnow()}})
