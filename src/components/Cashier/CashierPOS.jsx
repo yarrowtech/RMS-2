@@ -2576,26 +2576,42 @@ export default function CashierPOS() {
   const [promoPreview, setPromoPreview] = useState({ applied: [], total_discount: 0 });
   useEffect(() => {
     if (!items.length) { setPromoPreview({ applied: [], total_discount: 0 }); return; }
-    const handle = setTimeout(async () => {
+    let cancelled = false;
+    const body = JSON.stringify({
+      items: items.map((i) => ({
+        barcode: i.barcode, qty: Math.abs(i.qty || 0), price: Number(i.price || 0),
+        department: i.department || "", section: i.section || "",
+      })),
+      subtotal: summary.totalSale,
+    });
+    // The host (Render) can spin down an idle backend, so the very first
+    // request after a lull can take 20-50s to wake it up and may fail or
+    // time out. This is a non-blocking preview -- a miss never stops
+    // billing -- but a single silent attempt made the preview look like
+    // "promotions just don't work" during exactly that wake-up window.
+    // Retrying a couple of times with backoff rides that out instead of
+    // giving up on the first hiccup.
+    const attempt = async (tries) => {
       try {
         const res = await cashierFetch(`${API_BASE}/api/promotions/evaluate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: items.map((i) => ({
-              barcode: i.barcode, qty: Math.abs(i.qty || 0), price: Number(i.price || 0),
-              department: i.department || "", section: i.section || "",
-            })),
-            subtotal: summary.totalSale,
-          }),
+          body,
         });
+        if (cancelled) return;
         if (res.ok) {
-          const body = await res.json();
-          setPromoPreview({ applied: body.applied || [], total_discount: body.total_discount || 0 });
+          const json = await res.json();
+          setPromoPreview({ applied: json.applied || [], total_discount: json.total_discount || 0 });
+          return;
         }
-      } catch { /* preview only -- a failed preview never blocks billing */ }
-    }, 250);
-    return () => clearTimeout(handle);
+        throw new Error(`HTTP ${res.status}`);
+      } catch {
+        if (cancelled || tries <= 0) return;
+        setTimeout(() => attempt(tries - 1), 2000);
+      }
+    };
+    const handle = setTimeout(() => attempt(2), 250);
+    return () => { cancelled = true; clearTimeout(handle); };
   }, [items, summary.totalSale]);
 
   const clearAll = () => {
