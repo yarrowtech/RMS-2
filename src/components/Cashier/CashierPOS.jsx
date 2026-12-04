@@ -278,6 +278,17 @@ function cleanPaymentSplit(split = {}) {
   };
 }
 
+// Strips everything but digits, drops a leading "91"/"+91" country code if
+// the customer typed it, then caps at 10 -- matches exactly what the
+// backend's WhatsApp sender (_destination_number in whatsapp_bill_utils.py)
+// and SMS sender already assume: a plain 10-digit Indian mobile with the
+// country code added back on only at send time, never stored with one.
+function sanitizeMobileInput(raw) {
+  let digits = String(raw || "").replace(/\D/g, "");
+  if (digits.length > 10 && digits.startsWith("91")) digits = digits.slice(2);
+  return digits.slice(0, 10);
+}
+
 function makeWhatsAppBillUrl(mobile, invoiceNo, shareUrl) {
   const digits = String(mobile || "").replace(/\D/g, "").slice(-10);
   const text = encodeURIComponent(`Your RMS invoice ${invoiceNo} is ready: ${shareUrl}`);
@@ -3096,8 +3107,11 @@ export default function CashierPOS() {
       {customerOpen && <div className="fixed inset-0 z-[2500] grid place-items-center bg-black/50 p-4" onClick={() => setCustomerOpen(false)}>
         <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6" onClick={e => e.stopPropagation()}>
           <h2 className="text-lg font-black">Customer details</h2>
-          {[['customerName', 'Customer name'], ['mobile', 'Mobile number'], ['customerEmail', 'Email']].map(([key, label]) => <label key={key} className="block text-sm font-bold">{label}<input autoFocus={key === 'customerName'} value={bill[key]} onChange={e => setBill(b => ({ ...b, [key]: e.target.value }))} className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3" /></label>)}
-          <button onClick={() => setCustomerOpen(false)} className="w-full rounded-xl bg-violet-600 p-3 font-bold text-white">Done</button>
+          {[['customerName', 'Customer name'], ['mobile', 'Mobile number'], ['customerEmail', 'Email']].map(([key, label]) => <label key={key} className="block text-sm font-bold">{label}<input autoFocus={key === 'customerName'} type={key === 'mobile' ? 'tel' : 'text'} inputMode={key === 'mobile' ? 'numeric' : undefined} maxLength={key === 'mobile' ? 10 : undefined} placeholder={key === 'mobile' ? '10-digit number, no +91' : undefined} value={bill[key]} onChange={e => setBill(b => ({ ...b, [key]: key === 'mobile' ? sanitizeMobileInput(e.target.value) : e.target.value }))} className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3" /></label>)}
+          {bill.mobile && bill.mobile.length !== 10 && (
+            <p className="-mt-2 text-xs font-bold text-amber-600">Mobile number must be exactly 10 digits — WhatsApp/SMS bill won't send otherwise.</p>
+          )}
+          <button onClick={() => setCustomerOpen(false)} disabled={Boolean(bill.mobile) && bill.mobile.length !== 10} className="w-full rounded-xl bg-violet-600 p-3 font-bold text-white disabled:opacity-50">Done</button>
         </div>
       </div>}
 
