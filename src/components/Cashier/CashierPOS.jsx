@@ -2604,10 +2604,16 @@ export default function CashierPOS() {
           setPromoPreview({ applied: json.applied || [], total_discount: json.total_discount || 0 });
           return;
         }
-        throw new Error(`HTTP ${res.status}`);
-      } catch {
-        if (cancelled || tries <= 0) return;
-        setTimeout(() => attempt(tries - 1), 2000);
+        const text = await res.text().catch(() => "");
+        throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
+      } catch (err) {
+        if (cancelled) return;
+        if (tries > 0) { setTimeout(() => attempt(tries - 1), 2000); return; }
+        // All retries exhausted -- surface it instead of staying silent,
+        // since a silent miss here looks exactly like "promotions are
+        // broken" with no way for the cashier to tell what went wrong.
+        console.error("Promotions preview failed:", err);
+        showToast(`Promotions check failed: ${String(err.message || err).slice(0, 120)}`, "error");
       }
     };
     const handle = setTimeout(() => attempt(2), 250);
