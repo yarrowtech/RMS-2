@@ -6,7 +6,7 @@ import {
   X, UserPlus, Trash2, Lock, Unlock, KeyRound, Users2, Store as StoreIcon,
   ShoppingCart, Package, Truck, ClipboardList, FileBox, ArrowLeftRight,
   FileText, Contact, Wallet, UsersRound, BarChart3, Check, Sparkles,
-  Factory, Briefcase, Megaphone, Heart, Palette, Pencil,
+  Factory, Briefcase, Megaphone, Heart, Palette, Pencil, Tag,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { DEPT_PATH_MAP } from "../../utils/authRedirect.js";
@@ -63,6 +63,13 @@ const PERMISSION_GROUPS = [
       { id: "stock_transfer", label: "Stock Transfer", icon: ArrowLeftRight },
       { id: "job_work", label: "Production & Job Work", icon: Factory },
       { id: "mbuyer", label: "Merchandiser Buyer", icon: Briefcase },
+      // Tenant-wide, not store-scoped like everything else here — same two
+      // permissions as Hqadminmanagement.jsx's PERMISSIONS array. Only ever
+      // selectable here if the admin CREATING this staff login already
+      // holds the permission themselves (PermissionPicker's allowedPermissions
+      // filter below already enforces that; nothing extra needed here).
+      { id: "discount_manager", label: "Discount Manager (ALL stores)", icon: Tag },
+      { id: "promotions_manager", label: "Promotions (ALL stores)", icon: Tag },
     ],
   },
   {
@@ -247,6 +254,13 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
         <div className="p-6 space-y-3">
           <label className={LBL}>Tabs this login can use</label>
           <PermissionPicker permissions={permissions} onToggle={togglePerm} allowedPermissions={allowedPermissions} />
+          {(permissions.includes("discount_manager") || permissions.includes("promotions_manager")) && (
+            <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              ⚠️ {permissions.includes("discount_manager") && permissions.includes("promotions_manager")
+                ? "Discount Manager and Promotions are"
+                : permissions.includes("discount_manager") ? "Discount Manager is" : "Promotions is"} tenant-wide — anything this login sets goes live at every store in the tenant, not just its own.
+            </p>
+          )}
           {staff.department === "Inventory" && (
             <>
               <label className={`${LBL} mt-4`}>Inventory tabs (optional — narrows which Inventory pages this login sees)</label>
@@ -388,6 +402,13 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
           <div>
             <label className={LBL}>Tabs this login can use</label>
             <PermissionPicker permissions={form.permissions} onToggle={togglePerm} allowedPermissions={allowedPermissions} />
+            {(form.permissions.includes("discount_manager") || form.permissions.includes("promotions_manager")) && (
+              <p className="mt-2 text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                ⚠️ {form.permissions.includes("discount_manager") && form.permissions.includes("promotions_manager")
+                  ? "Discount Manager and Promotions are"
+                  : form.permissions.includes("discount_manager") ? "Discount Manager is" : "Promotions is"} tenant-wide — anything this login sets goes live at every store in the tenant, not just its own.
+              </p>
+            )}
           </div>
 
           {form.department === "Inventory" && (

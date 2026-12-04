@@ -958,7 +958,7 @@ from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
 from typing import List, Optional
 from datetime import datetime
-from ..db import product_collection, vendors_collection, inventory_collection, vendor_tenant_links_collection, tenants_collection, store_stock_collection
+from ..db import product_collection, vendors_collection, inventory_collection, vendor_tenant_links_collection, tenants_collection, store_stock_collection, stores_collection
 import json
 import cloudinary
 import cloudinary.uploader
@@ -973,7 +973,7 @@ from ..auth import decode_token
 from .deps import get_hq_tenant, get_hq_or_discount_manager_tenant
 from .grn_routes import resolve_single_store_destination
 from ..raphaaa_product_enrichment import is_raphaaa_tenant, proposed_product_name
-from ..discount_utils import discount_is_active, discounted_price
+from ..discount_utils import discount_is_active, discounted_price, resolve_discount_doc
 
 router = APIRouter(prefix="/api/products", tags=["Products"])
 
@@ -1562,6 +1562,18 @@ async def get_products(authorization: str = Header(None)):
     return JSONResponse(content=jsonable_encoder({"status": "success", "count": len(result), "data": result}))
 
 
+@router.get("/discounts/stores")
+async def list_stores_for_discount(ctx: dict = Depends(get_hq_or_discount_manager_tenant)):
+    """Flat store/branch list for the Discount Manager's "apply to specific
+    stores" picker -- deliberately lightweight (id/name only) and reachable
+    by anyone who can reach Discount Manager at all (HQ or a granted store
+    admin), unlike GET /hq/stores which is HQ-only."""
+    stores = []
+    async for s in stores_collection.find({"tenant_id": ctx["tenant_id"]}).sort("name", 1):
+        stores.append({"id": str(s["_id"]), "name": s.get("name", ""), "code": s.get("code", ""), "type": s.get("type", "store")})
+    return {"data": stores}
+
+
 @router.get("/discounts/active")
 async def list_active_discounts(ctx: dict = Depends(get_hq_or_discount_manager_tenant)):
     """Every barcode with a currently-active, product/variant-level
@@ -1588,6 +1600,7 @@ async def list_active_discounts(ctx: dict = Depends(get_hq_or_discount_manager_t
                 "discount_starts_at": p.get("discount_starts_at", ""),
                 "discount_ends_at": p.get("discount_ends_at", ""),
                 "discount_set_by_scope": p.get("discount_set_by_scope", ""),
+                "store_discounts": p.get("store_discounts") or {},
             }
             (rows if discount_is_active(p) else scheduled_or_expired).append(entry)
         else:
@@ -1607,6 +1620,7 @@ async def list_active_discounts(ctx: dict = Depends(get_hq_or_discount_manager_t
                     "discount_starts_at": v.get("discount_starts_at", ""),
                     "discount_ends_at": v.get("discount_ends_at", ""),
                     "discount_set_by_scope": v.get("discount_set_by_scope", ""),
+                    "store_discounts": v.get("store_discounts") or {},
                 }
                 (rows if discount_is_active(v) else scheduled_or_expired).append(entry)
     return {"status": "success", "data": rows, "scheduled_or_expired": scheduled_or_expired}
@@ -1634,6 +1648,7 @@ async def search_products_for_discount(q: str = Query(..., min_length=1), ctx: d
                     "discount_enabled": bool(p.get("discount_enabled")), "discount_type": p.get("discount_type", "percent"),
                     "discount_value": float(p.get("discount_value") or 0),
                     "discount_starts_at": p.get("discount_starts_at", ""), "discount_ends_at": p.get("discount_ends_at", ""),
+                    "store_discounts": p.get("store_discounts") or {},
                 })
         else:
             for v in p.get("variants", []):
@@ -1646,6 +1661,7 @@ async def search_products_for_discount(q: str = Query(..., min_length=1), ctx: d
                         "discount_enabled": bool(v.get("discount_enabled")), "discount_type": v.get("discount_type", "percent"),
                         "discount_value": float(v.get("discount_value") or 0),
                         "discount_starts_at": v.get("discount_starts_at", ""), "discount_ends_at": v.get("discount_ends_at", ""),
+                        "store_discounts": v.get("store_discounts") or {},
                     })
         if len(results) >= 20:
             break
@@ -1658,6 +1674,12 @@ class DiscountSetPayload(BaseModel):
     discount_value: float = 0.0
     discount_starts_at: str = ""
     discount_ends_at: str = ""
+    # Empty (default) = applies to every store in the tenant, same as
+    # before this field existed. Non-empty = a store-specific override:
+    # only those stores' billing/listing uses this value (see
+    # discount_utils.resolve_discount_doc) -- the all-stores default
+    # fields above, and every other store, are left completely untouched.
+    store_ids: List[str] = []
 
 
 @router.put("/discounts/{barcode}")
@@ -1665,25 +1687,47 @@ async def set_discount(barcode: str, payload: DiscountSetPayload, ctx: dict = De
     """Set (or, with discount_enabled=False, clear) a discount directly by
     barcode -- the one write path for the Discount Manager UI, working the
     same way whether the barcode belongs to a plain product or a variant,
-    so staff never need to know or care which it is."""
+    so staff never need to know or care which it is.
+
+    With no store_ids, this writes the "all stores" default fields exactly
+    like before store-specific overrides existed. With store_ids, it writes
+    ONLY a store_discounts.<store_id> override for each one -- the
+    all-stores default and every other store are left untouched."""
     tenant_id = ctx["tenant_id"]
     barcode = barcode.strip()
     if payload.discount_type not in ("percent", "flat"):
         raise HTTPException(status_code=400, detail="discount_type must be 'percent' or 'flat'.")
 
     value = payload.discount_value if payload.discount_enabled else 0.0
-    fields = {
+    discount_fields = {
         "discount_enabled": payload.discount_enabled,
         "discount_type": payload.discount_type,
         "discount_value": value,
         "discount_starts_at": payload.discount_starts_at.strip(),
         "discount_ends_at": payload.discount_ends_at.strip(),
+    }
+    meta_fields = {
         # Tenant-wide tool, reachable by a non-HQ admin when HQ grants it --
         # recording who actually set this gives HQ visibility into store
         # admins acting outside their normal store-only scope.
         "discount_set_by_admin_id": ctx.get("admin_id"),
         "discount_set_by_scope": ctx.get("scope"),
     }
+
+    store_ids = [s.strip() for s in payload.store_ids if s.strip()]
+    if store_ids:
+        valid_ids = {
+            str(s["_id"]) async for s in stores_collection.find(
+                {"tenant_id": tenant_id, "_id": {"$in": [ObjectId(s) for s in store_ids if ObjectId.is_valid(s)]}},
+                {"_id": 1},
+            )
+        }
+        unknown = [s for s in store_ids if s not in valid_ids]
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"Unknown store id(s) for this tenant: {', '.join(unknown)}")
+        fields = {f"store_discounts.{sid}": {**discount_fields, **meta_fields} for sid in store_ids}
+    else:
+        fields = {**discount_fields, **meta_fields}
 
     p = await product_collection.find_one({"barcode": barcode, "tenant_id": tenant_id}, {"_id": 1})
     if p:

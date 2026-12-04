@@ -20,7 +20,7 @@ from ..email_utils import send_customer_pos_invoice_email
 from ..whatsapp_bill_utils import send_bill_whatsapp, whatsapp_bill_configured
 from ..product_identity import identity_fields
 from ..utils import verify_password
-from ..discount_utils import discounted_price, discount_is_active
+from ..discount_utils import discounted_price, discount_is_active, resolve_discount_doc
 
 # Return reasons that mean "this bill was wrong" rather than a genuine
 # customer return — these need a manager to confirm before the credit
@@ -511,14 +511,15 @@ async def _apply_stock_change(
     }
 
 
-def _product_to_pos(p: dict, inv_qty: float = 0.0) -> dict:
+def _product_to_pos(p: dict, inv_qty: float = 0.0, store_id: Optional[str] = None) -> dict:
     base_price = (
         _float(p.get("selling_price")) or
         _float(p.get("mrp"))           or
         _float(p.get("cost_price"))
     )
-    price = discounted_price(base_price, p)
-    is_discounted = discount_is_active(p)
+    discount_doc = resolve_discount_doc(p, store_id)
+    price = discounted_price(base_price, discount_doc)
+    is_discounted = discount_is_active(discount_doc)
     return {
         "_id":          _str(p.get("_id")),
         "name":         p.get("product_name", ""),
@@ -544,7 +545,7 @@ def _product_to_pos(p: dict, inv_qty: float = 0.0) -> dict:
     }
 
 
-def _variant_to_pos(p: dict, v: dict, inv_qty: float = 0.0) -> dict:
+def _variant_to_pos(p: dict, v: dict, inv_qty: float = 0.0, store_id: Optional[str] = None) -> dict:
     parts = [p.get("product_name", "")]
     if v.get("size_label"): parts.append(v["size_label"])
     if v.get("color"):      parts.append(v["color"])
@@ -553,10 +554,13 @@ def _variant_to_pos(p: dict, v: dict, inv_qty: float = 0.0) -> dict:
         _float(p.get("selling_price")) or _float(p.get("mrp")) or
         _float(p.get("cost_price"))
     )
-    # A variant can carry its own discount; falling back to the parent
-    # product's discount only when the variant itself has none set, same
-    # fallback order already used above for price/mrp/cost_price.
-    discount_source = v if v.get("discount_enabled") else p
+    # A variant can carry its own discount (default or store-specific
+    # override); falling back to the parent product's discount (also
+    # resolved for this store) only when the variant itself has none set,
+    # same fallback order already used above for price/mrp/cost_price.
+    variant_discount_doc = resolve_discount_doc(v, store_id)
+    product_discount_doc = resolve_discount_doc(p, store_id)
+    discount_source = variant_discount_doc if variant_discount_doc.get("discount_enabled") else product_discount_doc
     price = discounted_price(base_price, discount_source)
     is_discounted = discount_is_active(discount_source)
     variant_id = _str(v.get("id") or v.get("_id") or v.get("sku"))
@@ -736,7 +740,7 @@ async def lookup_barcode(
                 detail=f"'{p.get('product_name') or barcode}' has not been allocated/transferred to this store yet — request a Stock Transfer from HQ before selling it."
             )
         qty = await _inv_qty(barcode, tenant_id, store_id)
-        return JSONResponse({"status": "success", "data": _product_to_pos(p, qty)})
+        return JSONResponse({"status": "success", "data": _product_to_pos(p, qty, store_id)})
 
     p = await product_collection.find_one({"variants.barcode": barcode, "tenant_id": tenant_id})
     if p and p.get("is_fabric"):
@@ -757,7 +761,7 @@ async def lookup_barcode(
                         detail=f"'{p.get('product_name') or barcode}' has not been allocated/transferred to this store yet — request a Stock Transfer from HQ before selling it."
                     )
                 qty = await _inv_qty(barcode, tenant_id, store_id)
-                return JSONResponse({"status": "success", "data": _variant_to_pos(p, v, qty)})
+                return JSONResponse({"status": "success", "data": _variant_to_pos(p, v, qty, store_id)})
 
     raise HTTPException(status_code=404, detail=f"No product found for barcode '{barcode}'.")
 
@@ -795,7 +799,7 @@ async def search_products(
                     continue
                 seen.add(bc)
                 qty = await _inv_qty(bc, tenant_id, store_id)
-                results.append(_product_to_pos(p, qty))
+                results.append(_product_to_pos(p, qty, store_id))
         else:
             for v in p.get("variants", []):
                 bc    = (v.get("barcode") or "").strip()
@@ -812,7 +816,7 @@ async def search_products(
                         continue
                     seen.add(bc)
                     qty = await _inv_qty(bc, tenant_id, store_id)
-                    results.append(_variant_to_pos(p, v, qty))
+                    results.append(_variant_to_pos(p, v, qty, store_id))
         if len(results) >= 20:
             break
 
@@ -829,7 +833,7 @@ async def search_products(
                         continue
                     seen.add(bc)
                     qty = await _inv_qty(bc, tenant_id, store_id)
-                    results.append(_variant_to_pos(p, v, qty))
+                    results.append(_variant_to_pos(p, v, qty, store_id))
 
     return JSONResponse({"status": "success", "count": len(results), "data": results})
 
@@ -865,7 +869,7 @@ async def product_cache(
                 continue
             qty = await _inv_qty(bc, tenant_id, store_id)
             seen.add(bc)
-            results.append(_product_to_pos(p, qty))
+            results.append(_product_to_pos(p, qty, store_id))
         else:
             for v in p.get("variants", []):
                 bc = (v.get("barcode") or "").strip()
@@ -879,7 +883,7 @@ async def product_cache(
                     continue
                 qty = await _inv_qty(bc, tenant_id, store_id)
                 seen.add(bc)
-                results.append(_variant_to_pos(p, v, qty))
+                results.append(_variant_to_pos(p, v, qty, store_id))
                 if len(results) >= limit:
                     break
         if len(results) >= limit:

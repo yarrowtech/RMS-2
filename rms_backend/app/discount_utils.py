@@ -20,6 +20,22 @@ DISCOUNT_FIELDS = (
 )
 
 
+def resolve_discount_doc(doc: dict, store_id: Optional[str] = None) -> dict:
+    """`doc` is a product or variant sub-document, which may carry a
+    `store_discounts: {store_id: {<DISCOUNT_FIELDS>}}` map alongside its own
+    top-level discount_* fields -- the top-level fields are the "all
+    stores" default, store_discounts holds per-store overrides. A store's
+    own override always wins over the default for that store; with no
+    store_id (or no override for it), the default is returned unchanged.
+    Callers (discount_is_active/discounted_price) don't need to know any of
+    this -- they just get back a plain dict with the 5 DISCOUNT_FIELDS."""
+    if store_id:
+        override = ((doc or {}).get("store_discounts") or {}).get(store_id)
+        if override:
+            return override
+    return doc or {}
+
+
 def _parse_dt(value) -> Optional[datetime]:
     if not value:
         return None

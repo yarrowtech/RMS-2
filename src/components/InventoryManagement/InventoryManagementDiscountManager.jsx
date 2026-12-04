@@ -31,7 +31,7 @@ async function putJSON(path, body) {
   return data;
 }
 
-function DiscountForm({ item, onSaved, onCancel }) {
+function DiscountForm({ item, stores, onSaved, onCancel }) {
   const [enabled, setEnabled] = useState(item.discount_enabled ?? true);
   const [type, setType] = useState(item.discount_type || "percent");
   const [value, setValue] = useState(item.discount_value || "");
@@ -40,6 +40,29 @@ function DiscountForm({ item, onSaved, onCancel }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  // Empty default fields on the product = applies to every store in the
+  // tenant; a non-empty selection here writes ONLY a per-store override for
+  // the picked stores, leaving the default and every other store untouched
+  // (see discount_utils.resolve_discount_doc on the backend).
+  const [scope, setScope] = useState("all");
+  const [selectedStoreIds, setSelectedStoreIds] = useState([]);
+  const storeDiscounts = item.store_discounts || {};
+  const overrideCount = Object.keys(storeDiscounts).length;
+  const storeName = (id) => stores?.find((s) => s.id === id)?.name || id;
+
+  const toggleStore = (id) => setSelectedStoreIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+
+  const editOverride = (storeId) => {
+    const o = storeDiscounts[storeId] || {};
+    setEnabled(o.discount_enabled ?? true);
+    setType(o.discount_type || "percent");
+    setValue(o.discount_value || "");
+    setStartsAt((o.discount_starts_at || "").slice(0, 10));
+    setEndsAt((o.discount_ends_at || "").slice(0, 10));
+    setScope("specific");
+    setSelectedStoreIds([storeId]);
+  };
+
   const basePrice = Number(item.selling_price || item.mrp || 0);
   const previewValue = Number(value || 0);
   const previewPrice = !enabled || previewValue <= 0 ? basePrice
@@ -47,6 +70,10 @@ function DiscountForm({ item, onSaved, onCancel }) {
     : Math.max(basePrice * (1 - previewValue / 100), 0);
 
   const save = async () => {
+    if (scope === "specific" && selectedStoreIds.length === 0) {
+      setError("Pick at least one store, or switch to \"All stores\".");
+      return;
+    }
     setSaving(true); setError("");
     try {
       await putJSON(`/api/products/discounts/${encodeURIComponent(item.barcode)}`, {
@@ -55,6 +82,7 @@ function DiscountForm({ item, onSaved, onCancel }) {
         discount_value: Number(value || 0),
         discount_starts_at: startsAt,
         discount_ends_at: endsAt,
+        store_ids: scope === "specific" ? selectedStoreIds : [],
       });
       onSaved();
     } catch (err) {
@@ -69,6 +97,7 @@ function DiscountForm({ item, onSaved, onCancel }) {
     try {
       await putJSON(`/api/products/discounts/${encodeURIComponent(item.barcode)}`, {
         discount_enabled: false, discount_type: type, discount_value: 0, discount_starts_at: "", discount_ends_at: "",
+        store_ids: scope === "specific" ? selectedStoreIds : [],
       });
       onSaved();
     } catch (err) {
@@ -87,6 +116,40 @@ function DiscountForm({ item, onSaved, onCancel }) {
         </div>
         <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-600"><FaTimesCircle /></button>
       </div>
+
+      <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-2.5">
+        <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+          <input type="radio" checked={scope === "all"} onChange={() => setScope("all")} /> All stores (default)
+        </label>
+        <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+          <input type="radio" checked={scope === "specific"} onChange={() => setScope("specific")} /> Specific store(s)
+        </label>
+        {scope === "specific" && (
+          <div className="flex flex-wrap gap-1.5">
+            {(stores || []).map((s) => (
+              <button key={s.id} type="button" onClick={() => toggleStore(s.id)}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                  selectedStoreIds.includes(s.id) ? "border-indigo-400 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300"
+                }`}>
+                {s.name || s.code}
+              </button>
+            ))}
+            {!stores?.length && <span className="text-[11px] text-slate-400">No stores found.</span>}
+          </div>
+        )}
+      </div>
+
+      {overrideCount > 0 && (
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {Object.entries(storeDiscounts).map(([sid, o]) => (
+            <button key={sid} type="button" onClick={() => editOverride(sid)}
+              title="Click to edit this store's override"
+              className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-700 hover:bg-teal-100">
+              {storeName(sid)}: {o.discount_enabled ? (o.discount_type === "flat" ? `₹${o.discount_value} off` : `${o.discount_value}% off`) : "off"}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
@@ -149,6 +212,11 @@ export default function InventoryManagementDiscountManager() {
   const [active, setActive] = useState(null);
   const [activeLoading, setActiveLoading] = useState(true);
   const [activeError, setActiveError] = useState("");
+
+  const [stores, setStores] = useState([]);
+  useEffect(() => {
+    fetchReport("/api/products/discounts/stores").then((body) => setStores(body.data || [])).catch(() => {});
+  }, []);
 
   const loadActive = async () => {
     setActiveLoading(true); setActiveError("");
@@ -233,7 +301,7 @@ export default function InventoryManagementDiscountManager() {
           <div className="space-y-3">
             {results.map((r) => (
               editingBarcode === r.barcode ? (
-                <DiscountForm key={r.barcode} item={r} onSaved={onSaved} onCancel={() => setEditingBarcode("")} />
+                <DiscountForm key={r.barcode} item={r} stores={stores} onSaved={onSaved} onCancel={() => setEditingBarcode("")} />
               ) : (
                 <div key={r.barcode} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
                   <div>
