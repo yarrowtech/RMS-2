@@ -35,26 +35,13 @@ router = APIRouter(prefix="/api/promotions", tags=["Promotions"])
 RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "min_purchase", "tiered"}
 
 
-async def _require_tenant_context(authorization: str = None) -> dict:
+async def _require_tenant_context(authorization: Optional[str] = Header(None)) -> dict:
     """Either an HQ or a store-scoped token works -- Cashier POS (store
     token) needs to read active rules to apply them; HQ needs both read and
     write access to manage them."""
     ctx = await get_store_context(authorization)
     if not ctx.get("tenant_id"):
-        # Temporary diagnostic detail (no secrets -- just shape/metadata of
-        # what get_store_context saw) to root-cause a 401 here that other
-        # cashier endpoints using the exact same get_store_context call
-        # don't seem to hit. Remove once that's found.
-        raise HTTPException(
-            status_code=401,
-            detail=(
-                "Valid tenant authentication is required. "
-                f"(debug: has_header={bool(authorization)}, "
-                f"header_prefix={(authorization or '')[:16]!r}, "
-                f"scope={ctx.get('scope')!r}, store_id={ctx.get('store_id')!r}, "
-                f"is_staff={ctx.get('is_staff')!r}, admin_id={ctx.get('admin_id')!r})"
-            ),
-        )
+        raise HTTPException(status_code=401, detail="Valid tenant authentication is required.")
     return ctx
 
 
