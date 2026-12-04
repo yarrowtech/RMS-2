@@ -2116,6 +2116,7 @@ export default function CashierPOS() {
   const [pendingAutoPrint, setPendingAutoPrint] = useState(false);
   const [drawerSummaryOpen, setDrawerSummaryOpen] = useState(false);
   const [drawerSummaryData, setDrawerSummaryData] = useState(null);
+  const [drawerSummaryLoadedAt, setDrawerSummaryLoadedAt] = useState(null);
   const [drawerSummaryLoading, setDrawerSummaryLoading] = useState(false);
   const [drawerCountedCash, setDrawerCountedCash] = useState("");
   const [heldBills, setHeldBills] = useState(() => readHeldBills());
@@ -2301,6 +2302,7 @@ export default function CashierPOS() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.detail || "Could not load drawer summary");
       setDrawerSummaryData(json);
+      setDrawerSummaryLoadedAt(new Date());
     } catch (e) {
       setDrawerSummaryData(null);
       showToast(e.message || "Could not load drawer summary", "error");
@@ -2308,6 +2310,44 @@ export default function CashierPOS() {
       setDrawerSummaryLoading(false);
     }
   }, [showToast]);
+
+  const downloadDrawerSummary = async () => {
+    if (!drawerSummaryData) return;
+    try {
+      const { jsPDF } = await import("jspdf");
+      const pdf = new jsPDF();
+      const amount = value => `Rs. ${Number(value || 0).toFixed(2)}`;
+      let y = 20;
+      pdf.setFontSize(18);
+      pdf.text("Drawer Summary", 15, y);
+      pdf.setFontSize(10);
+      pdf.text("Open shift snapshot - not final reconciliation", 15, y += 8);
+      pdf.text(`Downloaded: ${new Date().toLocaleString("en-IN")}`, 15, y += 6);
+      if (drawerSummaryLoadedAt) pdf.text(`Summary retrieved: ${drawerSummaryLoadedAt.toLocaleString("en-IN")}`, 15, y += 6);
+      y += 8;
+      const row = (label, value) => {
+        if (y > 275) { pdf.addPage(); y = 20; }
+        pdf.text(String(label), 15, y);
+        pdf.text(String(value), 195, y, { align: "right", maxWidth: 95 });
+        y += 7;
+      };
+      row("Terminal", drawerSummaryData.terminal_name || "This terminal");
+      row("Shift opened", drawerSummaryData.opened_at_label || "-");
+      row("Opening cash", amount(drawerSummaryData.opening_cash));
+      Object.entries(drawerSummaryData.payment_totals || {}).forEach(([method, value]) => row(`${method} sales`, amount(value)));
+      row("Bills this shift", drawerSummaryData.bill_count ?? 0);
+      row(`Credit notes (${drawerSummaryData.return_count || 0})`, amount(drawerSummaryData.return_total));
+      row("Expected cash", amount(drawerSummaryData.expected_cash));
+      if (drawerCountedCash !== "" && Number.isFinite(Number(drawerCountedCash))) {
+        y += 4;
+        row("Counted cash (temporary, not saved)", amount(drawerCountedCash));
+        row("Difference (counted - expected)", amount(Number(drawerCountedCash) - Number(drawerSummaryData.expected_cash || 0)));
+      }
+      pdf.save("drawer-summary.pdf");
+    } catch {
+      showToast("Could not download drawer summary", "error");
+    }
+  };
 
   const refreshProductCache = useCallback(async (silent = false) => {
     setCacheRefreshing(true);
@@ -3295,6 +3335,7 @@ export default function CashierPOS() {
                       : `Mismatch: ${money(Number(drawerCountedCash) - drawerSummaryData.expected_cash)}`}
                   </p>
                 )}
+                <button type="button" onClick={downloadDrawerSummary} className="mt-3 w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-bold text-white hover:bg-violet-700">Download PDF</button>
               </div>
             )}
           </div>
