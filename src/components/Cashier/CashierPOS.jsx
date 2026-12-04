@@ -1117,20 +1117,21 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
                 <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[9px] font-black uppercase tracking-widest text-emerald-700">Digital bill ready</span>
               </div>
               <p className="mb-3 rounded-2xl border border-sky-100 bg-sky-50 px-3 py-2 text-[11px] font-bold text-sky-800">
-                Add email to send the invoice automatically after saving. Mobile is kept for WhatsApp/SMS sharing when credentials are connected.
+                Add a WhatsApp number to send the digital bill when WhatsApp billing is connected. You can also add an email for the invoice.
               </p>
               <div className="space-y-3">
                 {[
                   { label: "Cashier Name",  key: "cashierName" },
                   { label: "Salesman Code (optional)", key: "salesmanCode" },
                   { label: "Customer Name", key: "customerName" },
-                  { label: "Mobile Number", key: "mobile" },
+                  { label: "WhatsApp Mobile Number (optional)", key: "mobile" },
                   { label: "Email for invoice", key: "customerEmail", type: "email" },
                 ].map(({ label, key }) => (
                   <div key={key} className="space-y-1">
                     <label className="ml-1 text-[10px] font-black uppercase tracking-widest text-black">{label}</label>
-                    <input type={key === "customerEmail" ? "email" : "text"} value={bill[key]} onChange={e => setBill({ ...bill, [key]: e.target.value })}
+                    <input type={key === "customerEmail" ? "email" : key === "mobile" ? "tel" : "text"} inputMode={key === "mobile" ? "numeric" : undefined} placeholder={key === "mobile" ? "10-digit mobile number" : undefined} value={bill[key]} onChange={e => setBill(prev => ({ ...prev, [key]: key === "mobile" ? sanitizeMobileInput(e.target.value) : e.target.value }))}
                       className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 text-sm font-bold outline-none focus:border-violet-500" />
+                    {key === "mobile" && bill.mobile && bill.mobile.length !== 10 && <p className="text-xs font-bold text-amber-700">Enter all 10 digits to send the bill on WhatsApp.</p>}
                   </div>
                 ))}
               </div>
@@ -2695,6 +2696,7 @@ export default function CashierPOS() {
 
   const saveOfflineBill = useCallback((paidAmount = 0, changeReturn = 0, reason = "Backend unavailable", paymentMethodOverride = bill.paymentMethod, paymentSplitOverride = {}) => {
     if (!requireTerminal()) { setBillOpen(false); return; }
+    if (bill.mobile && bill.mobile.length !== 10) { showToast("Enter a 10-digit WhatsApp mobile number or leave it blank", "error"); return; }
     if (isReturn) {
       showToast("Returns need online invoice validation", "error");
       return;
@@ -2982,6 +2984,7 @@ export default function CashierPOS() {
 
   const finalizeBill = useCallback(async (paidAmount = 0, changeReturn = 0, paymentMethodOverride = bill.paymentMethod, paymentSplitOverride = {}, returnReason = "", managerName = "", autoPrint = false) => {
     if (!requireTerminal()) { setBillOpen(false); return; }
+    if (bill.mobile && bill.mobile.length !== 10) { showToast("Enter a 10-digit WhatsApp mobile number or leave it blank", "error"); return; }
     setSaving(true);
     try {
       const res = await cashierFetch(`${API_BASE}/cashier/bill`, {
