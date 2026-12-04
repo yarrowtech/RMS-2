@@ -7,6 +7,7 @@ import {
   CheckCircle, XCircle, Clock, X, AlertCircle,
   Users, Shield, UserPlus, Pencil, CreditCard, CalendarClock, ArrowUpRight, UploadCloud,
   ShieldCheck, ShieldAlert, ShieldQuestion, Upload, ExternalLink, ListChecks, Mail, EyeOff,
+  MessageCircle,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import BulkStaffImportModal from "../../utils/BulkStaffImportModal.jsx";
@@ -1404,6 +1405,150 @@ function InvoiceEmailSettingsModal({ onClose }) {
   );
 }
 
+// WhatsApp (AiSensy) is deliberately scoped to the "billing" purpose only
+// right now — one sibling document per purpose would live alongside it on
+// tenants_collection.whatsapp_integrations if marketing/CRM broadcasts are
+// ever added, same precedent as InvoiceEmailSettingsModal just above.
+function WhatsAppBillingSettingsModal({ onClose }) {
+  const EMPTY = { enabled: false, provider: "aisensy", campaign_name: "", country_code: "", api_key: "" };
+  const [form, setForm] = useState(EMPTY);
+  const [hasApiKey, setHasApiKey] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testMobile, setTestMobile] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
+
+  useEffect(() => {
+    api("/hq/settings/whatsapp/billing")
+      .then((res) => {
+        const data = res.data || {};
+        setForm({
+          enabled: Boolean(data.enabled), provider: data.provider || "aisensy",
+          campaign_name: data.campaign_name || "", country_code: data.country_code || "", api_key: "",
+        });
+        setHasApiKey(Boolean(data.has_api_key));
+      })
+      .catch(() => toast.error("Could not load WhatsApp billing settings"))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const set = (patch) => setForm((p) => ({ ...p, ...patch }));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api("/hq/settings/whatsapp/billing", { method: "PUT", body: JSON.stringify(form) });
+      toast.success("WhatsApp billing settings saved.");
+      if (form.api_key) setHasApiKey(true);
+      set({ api_key: "" });
+    } catch (e) { toast.error(e.message || "Could not save settings."); }
+    finally { setSaving(false); }
+  };
+
+  const runTest = async () => {
+    if (!testMobile.trim()) { toast.error("Enter a mobile number to send the test to."); return; }
+    setTesting(true);
+    try {
+      await api("/hq/settings/whatsapp/billing/test", { method: "POST", body: JSON.stringify({ ...form, to_mobile: testMobile.trim() }) });
+      toast.success(`Test WhatsApp message sent to ${testMobile.trim()}.`);
+    } catch (e) { toast.error(e.message || "Test message failed."); }
+    finally { setTesting(false); }
+  };
+
+  return createPortal(
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" style={{ zIndex: 99999 }}>
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="bg-gradient-to-r from-emerald-600 to-emerald-700 px-6 py-5 flex items-center justify-between shrink-0">
+          <div>
+            <h2 className="text-lg font-bold text-white">WhatsApp Billing (AiSensy)</h2>
+            <p className="text-emerald-100 text-xs mt-0.5">Send the post-bill WhatsApp link through your own AiSensy account instead of the shared RMS one</p>
+          </div>
+          <button onClick={onClose} className="text-white/80 hover:text-white"><X className="w-5 h-5" /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {loading ? (
+            <p className="text-sm text-slate-400 text-center py-8">Loading…</p>
+          ) : (
+            <>
+              <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-4 text-xs text-slate-700 space-y-1.5">
+                <p>This is for <strong>billing messages only</strong> — the link a customer gets right after a Cashier POS bill is saved. WhatsApp broadcasts for marketing/CRM are a separate, future setting and aren't affected by this.</p>
+                <p>Get the API key and campaign name from your AiSensy dashboard. The campaign must be an already-approved template with exactly two variables, in this order: store name, then bill link.</p>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">Provider</label>
+                  <input className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm bg-slate-50 text-slate-500" value="AiSensy" disabled />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">Campaign name *</label>
+                  <input className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-400" value={form.campaign_name} onChange={(e) => set({ campaign_name: e.target.value })} placeholder="exact approved template name" />
+                </div>
+                <div className="col-span-2 -mt-1 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-5 text-slate-600">
+                  <p className="font-extrabold uppercase tracking-[0.1em] text-slate-500 mb-1">How to get these from AiSensy</p>
+                  <ol className="list-decimal list-inside space-y-0.5">
+                    <li>Log in to your AiSensy dashboard (<a href="https://app.aisensy.com" target="_blank" rel="noreferrer" className="text-emerald-700 underline">app.aisensy.com</a>) with your business's own AiSensy account — not RMS's.</li>
+                    <li>Under <strong>Manage → API Keys</strong>, copy your account's API key and paste it below.</li>
+                    <li>Under <strong>Campaigns</strong>, create (or pick an existing) WhatsApp template with <strong>exactly two variables</strong>, in this order — store name, then bill link — e.g. <em>"Hi! Your bill from {'{{1}}'} is ready. View it here: {'{{2}}'}"</em>.</li>
+                    <li>Submit that template for WhatsApp's approval if it isn't approved yet — AiSensy will reject sends against an unapproved template, and so will the test button below.</li>
+                    <li>Once approved, copy the campaign's exact name (case-sensitive) into "Campaign name" above.</li>
+                    <li>Only change "Country code" if your customers' mobile numbers aren't Indian 10-digit numbers — leave it blank otherwise.</li>
+                    <li>Always click <strong>Send test</strong> below before turning this on — a wrong key or an unapproved template fails the test immediately instead of failing silently on a real customer's bill later.</li>
+                  </ol>
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">Country code (optional — defaults to 91)</label>
+                  <input className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-400" value={form.country_code} onChange={(e) => set({ country_code: e.target.value })} placeholder="91" />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 uppercase tracking-widest mb-1.5">
+                    API key {hasApiKey ? "(leave blank to keep the saved one)" : "*"}
+                  </label>
+                  <div className="relative">
+                    <input type={showApiKey ? "text" : "password"} className="w-full px-3 py-2.5 pr-10 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-400" value={form.api_key} onChange={(e) => set({ api_key: e.target.value })} placeholder={hasApiKey ? "••••••••" : "AiSensy API key"} />
+                    <button type="button" onClick={() => setShowApiKey((p) => !p)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                      {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+                <p className="text-xs font-extrabold uppercase tracking-[0.12em] text-slate-500">Send a test WhatsApp message first</p>
+                <div className="flex gap-2">
+                  <input className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-400" value={testMobile} onChange={(e) => setTestMobile(e.target.value)} placeholder="10-digit mobile number" />
+                  <button onClick={runTest} disabled={testing} className="shrink-0 px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-700 rounded-xl text-xs font-bold hover:bg-emerald-100 transition disabled:opacity-50">
+                    {testing ? "Sending…" : "Send test"}
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                <input type="checkbox" checked={form.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+                Use my own AiSensy account for bill WhatsApp messages
+              </label>
+              {form.enabled && (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+                  Once saved, every post-bill WhatsApp message will be sent through the campaign above. Make sure the test above succeeded first.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        {!loading && (
+          <div className="px-6 py-4 border-t border-slate-100 flex gap-3 shrink-0">
+            <button onClick={onClose} className="flex-1 py-2.5 border border-slate-200 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-50 transition">Close</button>
+            <button onClick={save} disabled={saving} className="flex-1 py-2.5 bg-gradient-to-r from-emerald-600 to-emerald-700 text-white rounded-xl text-sm font-bold hover:opacity-90 transition disabled:opacity-50">
+              {saving ? "Saving…" : "Save settings"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 function BuySeatsModal({ onClose, onPurchased }) {
   const [status, setStatus] = useState(null);
   const [quantity, setQuantity] = useState(1);
@@ -1941,6 +2086,7 @@ export default function HQAdminManagement() {
   const [showStaffLogins, setShowStaffLogins] = useState(false);
   const [showPosAccess, setShowPosAccess] = useState(false);
   const [showInvoiceEmail, setShowInvoiceEmail] = useState(false);
+  const [showWhatsappBilling, setShowWhatsappBilling] = useState(false);
   const [viewAdmin, setViewAdmin] = useState(null);
   const [editAdmin, setEditAdmin] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
@@ -2040,6 +2186,9 @@ export default function HQAdminManagement() {
           <button onClick={() => setShowInvoiceEmail(true)} className="inline-flex items-center gap-2 px-4 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-sm font-bold hover:bg-indigo-100 transition">
             <Mail className="w-4 h-4"/> Invoice Email
           </button>
+          <button onClick={() => setShowWhatsappBilling(true)} className="inline-flex items-center gap-2 px-4 py-2 border border-emerald-200 bg-emerald-50 text-emerald-700 rounded-xl text-sm font-bold hover:bg-emerald-100 transition">
+            <MessageCircle className="w-4 h-4"/> WhatsApp Billing
+          </button>
           <button onClick={() => setShowAdd(true)}
             className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-xl text-sm font-bold hover:opacity-90 transition shadow-md">
             <UserPlus className="w-4 h-4"/> Add Admin
@@ -2060,6 +2209,7 @@ export default function HQAdminManagement() {
       )}
       {showPosAccess && <PosTerminalAccessModal stores={stores} onClose={() => setShowPosAccess(false)} />}
       {showInvoiceEmail && <InvoiceEmailSettingsModal onClose={() => setShowInvoiceEmail(false)} />}
+      {showWhatsappBilling && <WhatsAppBillingSettingsModal onClose={() => setShowWhatsappBilling(false)} />}
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-3">

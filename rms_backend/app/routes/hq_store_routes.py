@@ -25,6 +25,7 @@ from ..db import db, stores_collection, admins_collection, tenants_collection, r
 from ..auth import create_password_setup_token
 from ..email_utils import send_password_setup_email, send_tenant_invoice_smtp_test_email, build_tenant_smtp_conf
 from ..secret_box import encrypt_secret, decrypt_secret
+from ..whatsapp_bill_utils import send_whatsapp_billing_test
 from ..activity_log import log_activity
 from ..error_log import log_error
 from ..config import settings
@@ -1399,3 +1400,94 @@ async def test_invoice_email_settings(payload: dict, ctx: TenantCtx = Depends(ge
     if not sent:
         raise HTTPException(status_code=502, detail="Could not send a test email with these settings. Check host/port/username/password and try again.")
     return {"status": "success", "message": f"Test email sent to {to_email}."}
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# WHATSAPP BILLING (AiSensy) — tenant opts in to sending the post-bill
+# WhatsApp link through its OWN AiSensy account/campaign instead of the
+# shared platform one in .env. Stored on tenants_collection under
+# whatsapp_integrations.billing — deliberately keyed by purpose so a future
+# use of WhatsApp (marketing/CRM broadcasts) gets its own sibling document
+# here later, not a rework of this one. See whatsapp_bill_utils.py for the
+# tenant-then-platform fallback this actually feeds at send time.
+# ══════════════════════════════════════════════════════════════════════════
+
+@router.get("/settings/whatsapp/billing")
+async def get_whatsapp_billing_settings(ctx: TenantCtx = Depends(get_hq_tenant)):
+    tenant = await tenants_collection.find_one({"tenant_id": ctx["tenant_id"]}, {"whatsapp_integrations": 1})
+    cfg = ((tenant or {}).get("whatsapp_integrations") or {}).get("billing") or {}
+    return {"data": {
+        "enabled": bool(cfg.get("enabled")),
+        "provider": cfg.get("provider") or "aisensy",
+        "campaign_name": cfg.get("campaign_name", ""),
+        "country_code": cfg.get("country_code", ""),
+        "has_api_key": bool(cfg.get("api_key_encrypted")),
+        "updated_at": cfg.get("updated_at"),
+    }}
+
+
+@router.put("/settings/whatsapp/billing")
+async def save_whatsapp_billing_settings(payload: dict, ctx: TenantCtx = Depends(get_hq_tenant)):
+    provider = (str(payload.get("provider") or "aisensy").strip() or "aisensy")
+    campaign_name = str(payload.get("campaign_name") or "").strip()
+    country_code = str(payload.get("country_code") or "").strip()
+    api_key = str(payload.get("api_key") or "")
+    enabled = bool(payload.get("enabled"))
+
+    if provider != "aisensy":
+        raise HTTPException(status_code=400, detail="Only AiSensy is supported right now.")
+    if enabled and not campaign_name:
+        raise HTTPException(status_code=400, detail="Campaign name is required to enable this.")
+
+    existing = await tenants_collection.find_one({"tenant_id": ctx["tenant_id"]}, {"whatsapp_integrations": 1})
+    existing_cfg = ((existing or {}).get("whatsapp_integrations") or {}).get("billing") or {}
+
+    cfg = {
+        "provider": provider,
+        "campaign_name": campaign_name,
+        "country_code": country_code,
+        "enabled": enabled,
+        "updated_at": datetime.utcnow(),
+        "updated_by": ctx.get("admin_id"),
+        # A blank key field means "keep what's already saved" — the GET
+        # endpoint never returns the real key, so there's nothing for the
+        # form to resubmit; only overwrite when a new one is typed.
+        "api_key_encrypted": encrypt_secret(api_key) if api_key else existing_cfg.get("api_key_encrypted", ""),
+    }
+    if enabled and not cfg["api_key_encrypted"]:
+        raise HTTPException(status_code=400, detail="An API key is required to enable this.")
+
+    await tenants_collection.update_one(
+        {"tenant_id": ctx["tenant_id"]},
+        {"$set": {"whatsapp_integrations.billing": cfg}},
+    )
+    return {"status": "success", "message": "WhatsApp billing settings saved."}
+
+
+@router.post("/settings/whatsapp/billing/test")
+async def test_whatsapp_billing_settings(payload: dict, ctx: TenantCtx = Depends(get_hq_tenant)):
+    to_mobile = str(payload.get("to_mobile") or "").strip()
+    if not to_mobile:
+        raise HTTPException(status_code=400, detail="Enter a mobile number to send the test to.")
+
+    campaign_name = str(payload.get("campaign_name") or "").strip()
+    country_code = str(payload.get("country_code") or "").strip()
+    api_key = str(payload.get("api_key") or "")
+
+    if not api_key:
+        # Testing the already-saved key (form left it blank) rather than one just typed in.
+        tenant = await tenants_collection.find_one({"tenant_id": ctx["tenant_id"]}, {"whatsapp_integrations": 1})
+        saved = ((tenant or {}).get("whatsapp_integrations") or {}).get("billing") or {}
+        api_key = decrypt_secret(saved.get("api_key_encrypted") or "")
+        campaign_name = campaign_name or saved.get("campaign_name", "")
+        country_code = country_code or saved.get("country_code", "")
+
+    if not (api_key and campaign_name):
+        raise HTTPException(status_code=400, detail="API key and campaign name are both required to send a test.")
+
+    sent = await send_whatsapp_billing_test(
+        {"api_key": api_key, "campaign_name": campaign_name, "country_code": country_code}, to_mobile
+    )
+    if not sent:
+        raise HTTPException(status_code=502, detail="Could not send a test WhatsApp message with these settings. Check the API key, campaign name and mobile number.")
+    return {"status": "success", "message": f"Test WhatsApp message sent to {to_mobile}."}

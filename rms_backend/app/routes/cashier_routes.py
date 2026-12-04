@@ -946,11 +946,11 @@ async def _send_bill_email_background(sale_id, customer_email, customer_name, st
     }})
 
 
-async def _send_bill_whatsapp_background(sale_id, mobile, store_name, share_url):
+async def _send_bill_whatsapp_background(sale_id, mobile, store_name, share_url, tenant_id):
     """Same fire-and-forget pattern as _send_bill_email_background above --
     the cashier's response doesn't wait on this, the result is just
     recorded onto the sale afterward."""
-    sent = await send_bill_whatsapp(mobile, store_name, share_url, context=f"bill:{sale_id}")
+    sent = await send_bill_whatsapp(mobile, store_name, share_url, tenant_id=tenant_id, context=f"bill:{sale_id}")
     await sales_collection.update_one({"_id": sale_id}, {"$set": {
         "customer_whatsapp_sent": sent,
         "customer_whatsapp_sent_at": datetime.utcnow() if sent else None,
@@ -1380,7 +1380,7 @@ async def save_bill(
         })
 
     mobile = bill_doc.get("mobile", "")
-    whatsapp_queued = bool(mobile and whatsapp_bill_configured())
+    whatsapp_queued = bool(mobile and await whatsapp_bill_configured(store["tenant_id"]))
     if whatsapp_queued:
         background_tasks.add_task(
             _send_bill_whatsapp_background,
@@ -1388,6 +1388,7 @@ async def save_bill(
             mobile,
             store_name,
             bill_doc.get("share_url", ""),
+            store["tenant_id"],
         )
         await _audit_pos(store, "bill_whatsapp_queued", {
             "invoice_no": invoice_no,
