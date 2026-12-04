@@ -1544,6 +1544,11 @@ async def commit_stock_snapshot(
 
     inventory_ops = []
     store_ops = []
+    # Every (barcode) / (barcode, store_id) this batch actually wrote to —
+    # used below to zero-fill anything the PREVIOUS batch wrote that this
+    # file simply doesn't mention anymore (see "zeroed_missing" below).
+    touched_inv_barcodes: set = set()
+    touched_store_pairs: set = set()
     for row in usable_rows:
         barcode = row["_product"]["barcode"]
         description = row["_product"]["product_name"]
@@ -1616,8 +1621,10 @@ async def commit_stock_snapshot(
             op = UpdateOne(flt, {"$set": set_fields, "$setOnInsert": {"createdAt": now}}, upsert=True)
             if label == CENTRAL_LABEL:
                 inventory_ops.append(op)
+                touched_inv_barcodes.add(barcode)
             else:
                 store_ops.append(op)
+                touched_store_pairs.add((barcode, store["id"]))
 
             changes.append({
                 "location": label, "store_id": extra.get("store_id"), "barcode": barcode,
@@ -1630,6 +1637,95 @@ async def commit_stock_snapshot(
                 "snapshot_written": "stockImportRows" in set_fields,
             })
         applied += 1
+
+    # -- Zero-fill items the PREVIOUS stock batch wrote that THIS file no
+    # longer mentions at all. A Raphaaa stock file is meant to be a full
+    # snapshot; a barcode dropping out of it almost always means it sold
+    # down to zero and the export tool simply omits zero-stock rows rather
+    # than writing a 0 -- without this, that item would keep showing its
+    # last positive quantity forever (compounding every day it stays sold
+    # out). This only fires for a pair the immediately preceding batch
+    # actually wrote (data_hub_batch_id match), never an older one, so a
+    # brand-new store/location or a one-off historical gap is never
+    # wrongly zeroed.
+    zeroed_missing = 0
+    if raphaaa:
+        prev_batch = await data_hub_imports_collection.find_one(
+            {"tenant_id": tenant_id, "kind": "stock"},
+            sort=[("created_at", -1)],
+        )
+        if prev_batch and prev_batch.get("batch_id"):
+            prev_batch_id = prev_batch["batch_id"]
+
+            prev_inv_barcodes = set(await inventory_collection.distinct(
+                "barcode", {"tenant_id": tenant_id, "data_hub_batch_id": prev_batch_id}))
+            missing_inv_barcodes = prev_inv_barcodes - touched_inv_barcodes
+
+            prev_store_docs = store_stock_collection.find(
+                {"tenant_id": tenant_id, "data_hub_batch_id": prev_batch_id},
+                {"barcode": 1, "store_id": 1},
+            )
+            prev_store_pairs = {(d["barcode"], d.get("store_id")) async for d in prev_store_docs}
+            missing_store_pairs = prev_store_pairs - touched_store_pairs
+
+            if missing_inv_barcodes:
+                missing_list = list(missing_inv_barcodes)
+                zero_existing: Dict[str, dict] = {}
+                for i in range(0, len(missing_list), STOCK_WRITE_CHUNK):
+                    chunk = missing_list[i:i + STOCK_WRITE_CHUNK]
+                    async for doc in inventory_collection.find(
+                        {"tenant_id": tenant_id, "barcode": {"$in": chunk}},
+                        {"barcode": 1, "stockQty": 1, "freshQty": 1, "agedQty": 1, "stockValue": 1},
+                    ):
+                        zero_existing[doc["barcode"]] = doc
+                for barcode in missing_list:
+                    existing = zero_existing.get(barcode) or {}
+                    inventory_ops.append(UpdateOne(
+                        {"tenant_id": tenant_id, "barcode": barcode},
+                        {"$set": {
+                            "stockQty": 0.0, "freshQty": 0.0, "agedQty": 0.0, "stockValue": 0.0,
+                            "source": "data_hub_import", "data_hub_batch_id": batch_id, "updatedAt": now,
+                        }},
+                    ))
+                    changes.append({
+                        "location": CENTRAL_LABEL, "store_id": None, "barcode": barcode,
+                        "previous_qty": float(existing.get("stockQty") or 0), "new_qty": 0.0, "existed": True,
+                        "previous_fresh_qty": float(existing.get("freshQty") or 0),
+                        "previous_aged_qty": float(existing.get("agedQty") or 0),
+                        "previous_stock_value": existing.get("stockValue"),
+                        "zeroed_missing": True,
+                    })
+                    zeroed_missing += 1
+
+            if missing_store_pairs:
+                missing_list = list(missing_store_pairs)
+                zero_existing: Dict[tuple, dict] = {}
+                for i in range(0, len(missing_list), STOCK_WRITE_CHUNK):
+                    chunk = missing_list[i:i + STOCK_WRITE_CHUNK]
+                    barcodes_in_chunk = list({b for b, _ in chunk})
+                    async for doc in store_stock_collection.find(
+                        {"tenant_id": tenant_id, "barcode": {"$in": barcodes_in_chunk}},
+                        {"barcode": 1, "store_id": 1, "store_name": 1, "stockQty": 1, "freshQty": 1, "agedQty": 1, "stockValue": 1},
+                    ):
+                        zero_existing[(doc["barcode"], doc.get("store_id"))] = doc
+                for barcode, store_id in missing_list:
+                    existing = zero_existing.get((barcode, store_id)) or {}
+                    store_ops.append(UpdateOne(
+                        {"tenant_id": tenant_id, "barcode": barcode, "store_id": store_id},
+                        {"$set": {
+                            "stockQty": 0.0, "freshQty": 0.0, "agedQty": 0.0, "stockValue": 0.0,
+                            "source": "data_hub_import", "data_hub_batch_id": batch_id, "updatedAt": now,
+                        }},
+                    ))
+                    changes.append({
+                        "location": existing.get("store_name") or "", "store_id": store_id, "barcode": barcode,
+                        "previous_qty": float(existing.get("stockQty") or 0), "new_qty": 0.0, "existed": True,
+                        "previous_fresh_qty": float(existing.get("freshQty") or 0),
+                        "previous_aged_qty": float(existing.get("agedQty") or 0),
+                        "previous_stock_value": existing.get("stockValue"),
+                        "zeroed_missing": True,
+                    })
+                    zeroed_missing += 1
 
     for i in range(0, len(inventory_ops), STOCK_WRITE_CHUNK):
         chunk = inventory_ops[i:i + STOCK_WRITE_CHUNK]
@@ -1647,7 +1743,7 @@ async def commit_stock_snapshot(
         "rows_applied": applied, "rows_skipped": len(skipped),
         "location_totals": totals, "changes": changes, "rolled_back": False,
         "products_created": created_products, "products_created_count": len(created_products),
-        "product_changes": product_changes,
+        "product_changes": product_changes, "zeroed_missing_count": zeroed_missing,
     }
     await data_hub_imports_collection.insert_one(log)
 
@@ -1657,6 +1753,7 @@ async def commit_stock_snapshot(
         "location_totals": totals, "skipped_rows": skipped[:PREVIEW_ROWS],
         "skipped_breakdown": _error_breakdown(rows),
         "products_created": created_products, "products_created_count": len(created_products),
+        "zeroed_missing_count": zeroed_missing,
     }
 
 
