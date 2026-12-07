@@ -29,10 +29,12 @@ from bson import ObjectId
 from .deps import get_hq_or_promotions_manager_tenant
 from .store_helper import get_store_context
 from ..db import promotions_collection
+from ..discount_utils import _parse_dt
 
 router = APIRouter(prefix="/api/promotions", tags=["Promotions"])
 
 RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "min_purchase", "tiered"}
+PRICE_BASES = {"mrp", "selling_price"}
 
 
 async def _require_tenant_context(authorization: Optional[str] = Header(None)) -> dict:
@@ -58,12 +60,28 @@ class PromotionPayload(BaseModel):
     starts_at: str = ""
     ends_at: str = ""
 
-    # bogo / buy_x_get_y scope -- either specific barcodes, or a free-text
-    # department/section match (same "contains" matching style the GST
-    # rule tool and Discount Manager-adjacent features already use).
+    # bogo / buy_x_get_y scope -- an explicit barcode list, AND/OR a set of
+    # taxonomy/category filters (same contains-match + category1..6 model
+    # Discount Manager's bulk rules use -- see discount_rules_routes.py).
+    # Barcodes are matched as their own alternative (so an old rule that
+    # only ever set barcodes keeps working exactly as before); when one or
+    # more of the filters below is set, an item must satisfy ALL of them
+    # (division AND brand AND price range AND ..., not just any one).
     barcodes: List[str] = Field(default_factory=list)
-    department_match: str = ""
+    division_match: str = ""
     section_match: str = ""
+    department_match: str = ""
+    brand_match: str = ""   # falls back to category2 at evaluation time, same as Discount Manager
+    category1_match: str = ""
+    category3_match: str = ""
+    category4_match: str = ""
+    category5_match: str = ""
+    category6_match: str = ""
+    created_from: str = ""
+    created_to: str = ""
+    price_basis: str = "mrp"   # "mrp" | "selling_price"
+    price_from: Optional[float] = None
+    price_to: Optional[float] = None
     buy_qty: int = 1
     get_qty: int = 1
     get_discount_pct: float = 100.0   # 100 = free
@@ -80,8 +98,12 @@ def _public(doc: dict) -> dict:
     return {
         "id": str(doc["_id"]), "name": doc.get("name", ""), "rule_type": doc.get("rule_type", ""),
         "enabled": bool(doc.get("enabled")), "starts_at": doc.get("starts_at", ""), "ends_at": doc.get("ends_at", ""),
-        "barcodes": doc.get("barcodes", []), "department_match": doc.get("department_match", ""),
-        "section_match": doc.get("section_match", ""),
+        "barcodes": doc.get("barcodes", []), "division_match": doc.get("division_match", ""),
+        "department_match": doc.get("department_match", ""),
+        "section_match": doc.get("section_match", ""), "brand_match": doc.get("brand_match", ""),
+        **{f"category{i}_match": doc.get(f"category{i}_match", "") for i in (1, 3, 4, 5, 6)},
+        "created_from": doc.get("created_from", ""), "created_to": doc.get("created_to", ""),
+        "price_basis": doc.get("price_basis", "mrp"), "price_from": doc.get("price_from"), "price_to": doc.get("price_to"),
         "buy_qty": doc.get("buy_qty", 1), "get_qty": doc.get("get_qty", 1),
         "get_discount_pct": doc.get("get_discount_pct", 100.0),
         "bundle_barcodes": doc.get("bundle_barcodes", []), "bundle_price": doc.get("bundle_price", 0.0),
@@ -96,9 +118,17 @@ def _validate_payload(payload: PromotionPayload) -> None:
         raise HTTPException(status_code=400, detail=f"rule_type must be one of {sorted(RULE_TYPES)}.")
     if not payload.name.strip():
         raise HTTPException(status_code=400, detail="Name is required.")
+    if payload.price_basis not in PRICE_BASES:
+        raise HTTPException(status_code=400, detail=f"price_basis must be one of {sorted(PRICE_BASES)}.")
     if payload.rule_type in ("bogo", "buy_x_get_y"):
-        if not payload.barcodes and not payload.department_match and not payload.section_match:
-            raise HTTPException(status_code=400, detail="Specify barcodes, a department match, or a section match for this rule to apply to.")
+        has_filter = any([
+            payload.division_match, payload.section_match, payload.department_match, payload.brand_match,
+            payload.category1_match, payload.category3_match, payload.category4_match,
+            payload.category5_match, payload.category6_match,
+            payload.created_from, payload.created_to, payload.price_from is not None, payload.price_to is not None,
+        ])
+        if not payload.barcodes and not has_filter:
+            raise HTTPException(status_code=400, detail="Specify barcodes, or at least one filter (division/section/department/brand/category/price/date), for this rule to apply to.")
         if payload.buy_qty < 1 or payload.get_qty < 1:
             raise HTTPException(status_code=400, detail="Buy quantity and get quantity must be at least 1.")
     if payload.rule_type == "bundle":
@@ -198,13 +228,68 @@ class EvaluateItem(BaseModel):
     barcode: str
     qty: float
     price: float
+    mrp: float = 0.0
     department: str = ""
     section: str = ""
+    division: str = ""
+    brand: str = ""
+    category1: str = ""
+    category3: str = ""
+    category4: str = ""
+    category5: str = ""
+    category6: str = ""
+    created_at: str = ""
 
 
 class EvaluatePayload(BaseModel):
     items: List[EvaluateItem]
     subtotal: float = 0.0
+
+
+def _item_matches_filters(it: dict, p: dict) -> bool:
+    """True only when at least one taxonomy/price/date filter is set on the
+    promotion AND the item satisfies every one of them (AND, not OR) --
+    same contains-match + category1..6 model as discount_rules_routes.py's
+    _matches, kept separate since promotions also has an independent
+    barcodes-list alternative evaluate_promotions already OR's this with."""
+    def contains(field: str, needle: str) -> bool:
+        needle = (needle or "").strip().lower()
+        if not needle:
+            return None   # not set -- doesn't count toward has_filter either
+        return needle in (it.get(field) or "").lower()
+
+    checks = [
+        contains("division", p.get("division_match", "")),
+        contains("section", p.get("section_match", "")),
+        contains("department", p.get("department_match", "")),
+        contains("brand", p.get("brand_match", "")),
+    ]
+    for i in (1, 3, 4, 5, 6):
+        checks.append(contains(f"category{i}", p.get(f"category{i}_match", "")))
+
+    created_from, created_to = _parse_dt(p.get("created_from")), _parse_dt(p.get("created_to"))
+    if created_from or created_to:
+        created_at = _parse_dt(it.get("created_at"))
+        if not created_at:
+            checks.append(False)
+        else:
+            if created_from and created_at < created_from:
+                checks.append(False)
+            if created_to and created_at > created_to.replace(hour=23, minute=59, second=59):
+                checks.append(False)
+
+    price_from, price_to = p.get("price_from"), p.get("price_to")
+    if price_from is not None or price_to is not None:
+        price = float(it.get(p.get("price_basis") or "mrp") or 0)
+        if price_from is not None and price < price_from:
+            checks.append(False)
+        if price_to is not None and price > price_to:
+            checks.append(False)
+
+    set_checks = [c for c in checks if c is not None]
+    if not set_checks:
+        return False
+    return all(set_checks)
 
 
 def evaluate_promotions(promos: List[dict], items: List[dict], subtotal: float) -> dict:
@@ -219,17 +304,10 @@ def evaluate_promotions(promos: List[dict], items: List[dict], subtotal: float) 
         rtype = p.get("rule_type")
         if rtype in ("bogo", "buy_x_get_y"):
             barcodes = set(p.get("barcodes") or [])
-            dept_match = (p.get("department_match") or "").strip().lower()
-            sec_match = (p.get("section_match") or "").strip().lower()
             matching_qty = 0.0
             matching_value = 0.0
             for it in items:
-                hit = (
-                    (barcodes and it["barcode"] in barcodes)
-                    or (dept_match and dept_match in (it.get("department") or "").lower())
-                    or (sec_match and sec_match in (it.get("section") or "").lower())
-                )
-                if hit:
+                if (barcodes and it["barcode"] in barcodes) or _item_matches_filters(it, p):
                     matching_qty += it["qty"]
                     matching_value += it["qty"] * it["price"]
             if matching_qty <= 0:

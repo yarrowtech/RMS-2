@@ -1,8 +1,54 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FaTags, FaPlus, FaTrash, FaToggleOn, FaToggleOff, FaCamera } from "react-icons/fa";
 import { ReportHeader, SectionCard, EmptyState, LoadingState, ErrorState } from "./reportKit.jsx";
-import { API, getAdminToken, fmtINR } from "./reportUtils.js";
+import { API, getAdminToken, fetchReport, fmtINR } from "./reportUtils.js";
 import BarcodeScanModal from "../common/BarcodeScanModal";
+
+// A typeable, searchable dropdown over the tenant's own division/section
+// values (same component and /inventory/filter-tree source
+// InventoryManagementStockTake.jsx and Discount Manager already use) --
+// types to filter, click or Enter to pick, but still degrades to free text
+// since a promotion's match here is "contains", not validated against the
+// catalog.
+function SearchableSelect({ value, onChange, options, placeholder, disabled }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    const onClickAway = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", onClickAway);
+    return () => document.removeEventListener("mousedown", onClickAway);
+  }, []);
+
+  const filtered = (options || []).filter((o) => !value || o.toLowerCase().includes(value.toLowerCase()));
+
+  return (
+    <div className="relative" ref={boxRef}>
+      <input
+        className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs"
+        value={value}
+        disabled={disabled}
+        placeholder={placeholder}
+        onChange={(e) => { onChange(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+      />
+      {open && !disabled && filtered.length > 0 && (
+        <div className="absolute z-20 mt-1 w-full max-h-52 overflow-y-auto rounded-xl border border-blue-200 bg-white shadow-lg">
+          {filtered.map((o) => (
+            <button
+              key={o}
+              type="button"
+              onMouseDown={(e) => { e.preventDefault(); onChange(o); setOpen(false); }}
+              className="block w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50"
+            >
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Appends a scanned barcode to a comma-separated field instead of replacing
 // it, so scanning multiple items in a row builds up the list.
@@ -42,19 +88,39 @@ const RULE_TYPE_LABELS = {
   tiered: "Tiered / slab discount",
 };
 
+// Same generic hints Discount Manager's rule form uses -- category2 is
+// always "Brand"; category1/3/4/5/6 mean something different per product
+// type (see backend /inventory-products/types/labels).
+const CATEGORY_SLOT_HINTS = {
+  category1_match: "e.g. Design No. (garment) / Item Code (fmcg, general)",
+  category3_match: "e.g. Style (garment) / Pack Type (fmcg) / Type-Model (general)",
+  category4_match: "e.g. Pattern (garment) / Weight-Volume (fmcg) / Specification (general)",
+  category5_match: "e.g. Size Range (garment) / Flavour (fmcg) / Unit (general)",
+  category6_match: "e.g. Ageing/Season (garment) / Shelf Life (fmcg) / Warranty (general)",
+};
+
 const EMPTY_FORM = {
   name: "", rule_type: "bogo", enabled: true, starts_at: "", ends_at: "",
-  barcodes: "", department_match: "", section_match: "",
+  barcodes: "", division_match: "", department_match: "", section_match: "", brand_match: "",
+  category1_match: "", category3_match: "", category4_match: "", category5_match: "", category6_match: "",
+  created_from: "", created_to: "", price_basis: "mrp", price_from: "", price_to: "",
   buy_qty: 1, get_qty: 1, get_discount_pct: 100,
   bundle_barcodes: "", bundle_price: "",
   tiers: [{ min_amount: "", discount_type: "percent", discount_value: "" }],
 };
 
-function PromotionForm({ initial, onSaved, onCancel }) {
+function PromotionForm({ initial, mapping, onSaved, onCancel }) {
   const [form, setForm] = useState(initial || EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [scanField, setScanField] = useState(null); // "barcodes" | "bundle_barcodes" | null
+
+  // Cascading, same as Discount Manager's rule form: section narrows to
+  // the chosen division, department narrows to the chosen division+section.
+  const divisionOptions = Object.keys(mapping || {}).sort();
+  const sectionOptions = form.division_match && mapping[form.division_match] ? Object.keys(mapping[form.division_match]).sort() : [];
+  const departmentOptions = form.division_match && form.section_match && mapping[form.division_match]?.[form.section_match]
+    ? [...mapping[form.division_match][form.section_match]].sort() : [];
 
   const set = (patch) => setForm((p) => ({ ...p, ...patch }));
 
@@ -76,7 +142,15 @@ function PromotionForm({ initial, onSaved, onCancel }) {
         name: form.name.trim(), rule_type: form.rule_type, enabled: form.enabled,
         starts_at: form.starts_at, ends_at: form.ends_at,
         barcodes: form.barcodes.split(",").map((s) => s.trim()).filter(Boolean),
-        department_match: form.department_match.trim(), section_match: form.section_match.trim(),
+        division_match: form.division_match.trim(), department_match: form.department_match.trim(),
+        section_match: form.section_match.trim(), brand_match: form.brand_match.trim(),
+        category1_match: form.category1_match.trim(), category3_match: form.category3_match.trim(),
+        category4_match: form.category4_match.trim(), category5_match: form.category5_match.trim(),
+        category6_match: form.category6_match.trim(),
+        created_from: form.created_from, created_to: form.created_to,
+        price_basis: form.price_basis,
+        price_from: form.price_from === "" ? null : Number(form.price_from),
+        price_to: form.price_to === "" ? null : Number(form.price_to),
         buy_qty: Number(form.buy_qty) || 1, get_qty: Number(form.get_qty) || 1,
         get_discount_pct: Number(form.get_discount_pct) || 0,
         bundle_barcodes: form.bundle_barcodes.split(",").map((s) => s.trim()).filter(Boolean),
@@ -119,7 +193,7 @@ function PromotionForm({ initial, onSaved, onCancel }) {
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
           <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">Applies to</p>
           <div className="grid gap-3 sm:grid-cols-3">
-            <div>
+            <div className="sm:col-span-3">
               <label className="block text-[11px] font-semibold text-slate-500 mb-1">Barcodes (comma-separated)</label>
               <div className="flex gap-1.5">
                 <input value={form.barcodes} onChange={(e) => set({ barcodes: e.target.value })} placeholder="A1140419, A1140420"
@@ -130,14 +204,65 @@ function PromotionForm({ initial, onSaved, onCancel }) {
                 </button>
               </div>
             </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            — or match any item that satisfies <b>every</b> filter set below (division AND brand AND price range AND …, not just any one):
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
             <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Or department contains</label>
-              <input value={form.department_match} onChange={(e) => set({ department_match: e.target.value })} placeholder="e.g. Saree"
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Division contains</label>
+              <SearchableSelect value={form.division_match} options={divisionOptions} placeholder="Type or pick…"
+                onChange={(v) => set({ division_match: v, section_match: "", department_match: "" })} />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Section contains</label>
+              <SearchableSelect value={form.section_match} options={sectionOptions} placeholder="Type or pick…"
+                onChange={(v) => set({ section_match: v, department_match: "" })} />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Department contains</label>
+              <SearchableSelect value={form.department_match} options={departmentOptions} placeholder="Type or pick…"
+                onChange={(v) => set({ department_match: v })} />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Brand contains</label>
+              <input value={form.brand_match} onChange={(e) => set({ brand_match: e.target.value })}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+            </div>
+            {[1, 3, 4, 5, 6].map((i) => (
+              <div key={i}>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Category {i} contains</label>
+                <input value={form[`category${i}_match`]} onChange={(e) => set({ [`category${i}_match`]: e.target.value })}
+                  placeholder={CATEGORY_SLOT_HINTS[`category${i}_match`]}
+                  className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+              </div>
+            ))}
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Created from</label>
+              <input type="date" value={form.created_from} onChange={(e) => set({ created_from: e.target.value })}
                 className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Or section contains</label>
-              <input value={form.section_match} onChange={(e) => set({ section_match: e.target.value })} placeholder="e.g. Fabric"
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Created to</label>
+              <input type="date" value={form.created_to} onChange={(e) => set({ created_to: e.target.value })}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Price basis</label>
+              <select value={form.price_basis} onChange={(e) => set({ price_basis: e.target.value })}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs font-semibold">
+                <option value="mrp">MRP</option>
+                <option value="selling_price">Selling price</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Price from</label>
+              <input type="number" min="0" value={form.price_from} onChange={(e) => set({ price_from: e.target.value })}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Price to</label>
+              <input type="number" min="0" value={form.price_to} onChange={(e) => set({ price_to: e.target.value })}
                 className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
             </div>
           </div>
@@ -266,6 +391,11 @@ export default function InventoryManagementPromotions() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
 
+  const [mapping, setMapping] = useState({});
+  useEffect(() => {
+    fetchReport("/inventory/filter-tree").then((body) => setMapping(body.data || {})).catch(() => {});
+  }, []);
+
   const load = async () => {
     setLoading(true); setError("");
     try {
@@ -300,7 +430,15 @@ export default function InventoryManagementPromotions() {
 
   const describeRule = (p) => {
     if (p.rule_type === "bogo" || p.rule_type === "buy_x_get_y") {
-      const scope = p.barcodes?.length ? `${p.barcodes.length} barcode(s)` : (p.department_match ? `dept "${p.department_match}"` : `section "${p.section_match}"`);
+      const filters = [
+        p.division_match && `Division~${p.division_match}`,
+        p.section_match && `Section~${p.section_match}`,
+        p.department_match && `Dept~${p.department_match}`,
+        p.brand_match && `Brand~${p.brand_match}`,
+        ...[1, 3, 4, 5, 6].map((i) => p[`category${i}_match`] && `Cat${i}~${p[`category${i}_match`]}`),
+        (p.price_from || p.price_to) && `${p.price_basis} ${p.price_from || 0}-${p.price_to || "∞"}`,
+      ].filter(Boolean).join(" · ");
+      const scope = p.barcodes?.length ? `${p.barcodes.length} barcode(s)${filters ? ` + ${filters}` : ""}` : (filters || "no scope set");
       return `Buy ${p.buy_qty}, get ${p.get_qty} at ${p.get_discount_pct}% off — on ${scope}`;
     }
     if (p.rule_type === "bundle") return `${p.bundle_barcodes?.length || 0} items bundled at ${fmtINR(p.bundle_price)}`;
@@ -337,6 +475,7 @@ export default function InventoryManagementPromotions() {
         <div className="mb-5">
           <PromotionForm
             initial={editing}
+            mapping={mapping}
             onSaved={() => { setShowForm(false); setEditing(null); load(); }}
             onCancel={() => { setShowForm(false); setEditing(null); }}
           />
@@ -365,7 +504,7 @@ export default function InventoryManagementPromotions() {
                   <button onClick={() => toggleEnabled(p)} title={p.enabled ? "Disable" : "Enable"} className={p.enabled ? "text-emerald-600" : "text-slate-300"}>
                     {p.enabled ? <FaToggleOn size={22} /> : <FaToggleOff size={22} />}
                   </button>
-                  <button onClick={() => { setEditing({ ...p, barcodes: (p.barcodes || []).join(", "), bundle_barcodes: (p.bundle_barcodes || []).join(", "), tiers: p.tiers?.length ? p.tiers : EMPTY_FORM.tiers }); setShowForm(true); }}
+                  <button onClick={() => { setEditing({ ...p, barcodes: (p.barcodes || []).join(", "), bundle_barcodes: (p.bundle_barcodes || []).join(", "), tiers: p.tiers?.length ? p.tiers : EMPTY_FORM.tiers, price_from: p.price_from ?? "", price_to: p.price_to ?? "" }); setShowForm(true); }}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
                     Edit
                   </button>

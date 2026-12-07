@@ -257,6 +257,10 @@ def _sale_product_snapshot(product: dict, variant: dict = None) -> dict:
         "category5":       pick("category5", "size_label"),
         "category6":       pick("category6"),
         "tax_description": pick("tax_description") or (f"GST@{gst_rate:.0f}%" if gst_rate else ""),
+        # Promotions' created-date filter (evaluate_promotions) needs this
+        # at Finalize time too, not just the live preview -- product-level
+        # only (variants don't carry their own created_at).
+        "created_at":      product.get("created_at").isoformat() if hasattr(product.get("created_at"), "isoformat") else "",
     }
 
 
@@ -537,7 +541,15 @@ def _product_to_pos(p: dict, inv_qty: float = 0.0, store_id: Optional[str] = Non
         "section":      p.get("section", ""),
         "department":   p.get("department", ""),
         "vendor_name":  p.get("vendor_name", ""),
-        "brand":        p.get("brand", ""),
+        # category2 is "Brand" for every product type (see
+        # inventory_product_routes.py's /types/labels) -- same fallback
+        # Discount Manager's bulk rules use, so a Promotions brand filter
+        # still matches products that only ever had category2 filled in.
+        "brand":        p.get("brand") or p.get("category2", ""),
+        "category1":    p.get("category1", ""), "category3": p.get("category3", ""),
+        "category4":    p.get("category4", ""), "category5": p.get("category5", ""),
+        "category6":    p.get("category6", ""),
+        "created_at":   p.get("created_at").isoformat() if hasattr(p.get("created_at"), "isoformat") else "",
         "unit":         p.get("unit", "pcs"),
         "stock":        round(inv_qty, 2),
         "has_variants": False,
@@ -581,7 +593,11 @@ def _variant_to_pos(p: dict, v: dict, inv_qty: float = 0.0, store_id: Optional[s
         "section":      p.get("section", ""),
         "department":   p.get("department", ""),
         "vendor_name":  p.get("vendor_name", ""),
-        "brand":        p.get("brand", ""),
+        "brand":        p.get("brand") or p.get("category2", ""),
+        "category1":    p.get("category1", ""), "category3": p.get("category3", ""),
+        "category4":    p.get("category4", ""), "category5": p.get("category5", ""),
+        "category6":    p.get("category6", ""),
+        "created_at":   p.get("created_at").isoformat() if hasattr(p.get("created_at"), "isoformat") else "",
         "unit":         v.get("unit", "pcs"),
         "stock":        round(inv_qty, 2),
         "has_variants": True,
@@ -1137,7 +1153,7 @@ async def save_bill(
             "department": item.get("department", ""),
             "ageing_receipt_date": receipt_date,
             **{key: original_line.get(key, "") if is_return else product_info.get(key, "")
-               for key in ("item_code", "vendor_name", "category1", "category2", "category3", "category4", "category5", "category6", "tax_description")},
+               for key in ("item_code", "vendor_name", "category1", "category2", "category3", "category4", "category5", "category6", "tax_description", "created_at")},
             **identity,
         })
 
@@ -1160,8 +1176,12 @@ async def save_bill(
         if active_promos:
             promo_result = evaluate_promotions(
                 active_promos,
-                [{"barcode": i["barcode"], "qty": i["qty"], "price": i["price"],
-                  "department": i.get("department", ""), "section": i.get("section", "")} for i in clean_items],
+                [{"barcode": i["barcode"], "qty": i["qty"], "price": i["price"], "mrp": i.get("mrp", 0),
+                  "department": i.get("department", ""), "section": i.get("section", ""), "division": i.get("division", ""),
+                  "brand": i.get("category2", ""),
+                  "category1": i.get("category1", ""), "category3": i.get("category3", ""),
+                  "category4": i.get("category4", ""), "category5": i.get("category5", ""), "category6": i.get("category6", ""),
+                  "created_at": i.get("created_at", "")} for i in clean_items],
                 _float(summary.get("totalSale")),
             )
             auto_promotions_applied = promo_result["applied"]

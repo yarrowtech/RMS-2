@@ -2579,8 +2579,10 @@ export default function CashierPOS() {
     let cancelled = false;
     const body = JSON.stringify({
       items: items.map((i) => ({
-        barcode: i.barcode, qty: Math.abs(i.qty || 0), price: Number(i.price || 0),
-        department: i.department || "", section: i.section || "",
+        barcode: i.barcode, qty: Math.abs(i.qty || 0), price: Number(i.price || 0), mrp: Number(i.mrp || 0),
+        department: i.department || "", section: i.section || "", division: i.division || "", brand: i.brand || "",
+        category1: i.category1 || "", category3: i.category3 || "", category4: i.category4 || "",
+        category5: i.category5 || "", category6: i.category6 || "", created_at: i.created_at || "",
       })),
       subtotal: summary.totalSale,
     });
