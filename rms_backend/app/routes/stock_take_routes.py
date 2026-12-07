@@ -99,6 +99,28 @@ async def _system_qty(tenant_id: str, store_id: Optional[str], barcode: str) -> 
     return float((doc or {}).get("stockQty") or 0)
 
 
+def _check_scope(session: dict, info: dict) -> None:
+    """A session optionally narrows itself to one division/section/department
+    (just a reference tag today, per the module's own docstring) -- once a
+    counter has chosen that scope, a scan for a product outside it is almost
+    always the wrong item ending up in the wrong count, not a deliberate
+    cross-scope count. Reject it instead of silently absorbing it, so a
+    miscount doesn't quietly inflate a different department's numbers.
+    Leaving the scope fields blank at session-start keeps today's behaviour
+    (any barcode counts, pure barcode/product-wise)."""
+    for field, label in (("division", "Division"), ("section", "Section"), ("department", "Department")):
+        wanted = (session.get(field) or "").strip()
+        if not wanted:
+            continue
+        got = (info.get(field) or "").strip()
+        if got and got != wanted:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This item belongs to {label} '{got}', not '{wanted}' -- out of scope for this count. "
+                       f"Count it under its own session instead, or start this one without a {label.lower()} filter.",
+            )
+
+
 @router.get("/search-products")
 async def search_products(q: str = Query(..., min_length=1), ctx: TenantCtx = Depends(get_any_tenant)):
     """Find-a-product-by-name (or SKU/barcode) for the counting screen --
@@ -213,29 +235,37 @@ async def scan_item(
     if not barcode:
         raise HTTPException(status_code=400, detail="Barcode is required.")
 
-    existing = await stock_take_lines_collection.find_one({"session_id": session_id, "barcode": barcode})
-    if existing:
-        new_counted = float(existing.get("counted_qty", 0)) + payload.qty
-        await stock_take_lines_collection.update_one(
-            {"_id": existing["_id"]},
-            {"$set": {"counted_qty": new_counted, "counted_by": ctx.get("admin_name", ""), "counted_at": datetime.utcnow()}},
-        )
-        existing["counted_qty"] = new_counted
-        return _serialize_line(existing)
-
     info = await _lookup_product(ctx["tenant_id"], barcode)
+    _check_scope(session, info)
     system_qty = await _system_qty(ctx["tenant_id"], session.get("store_id"), barcode)
-    doc = {
-        "session_id": session_id, "tenant_id": ctx["tenant_id"], "barcode": barcode,
-        "sku": info.get("sku", ""), "product": info.get("product", "") or barcode,
-        "division": info.get("division", ""), "section": info.get("section", ""), "department": info.get("department", ""),
-        "system_qty": system_qty, "counted_qty": payload.qty,
-        "counted_by": ctx.get("admin_name", ""), "counted_at": datetime.utcnow(),
-        "unlisted": not bool(info),
-    }
-    result = await stock_take_lines_collection.insert_one(doc)
-    doc["_id"] = result.inserted_id
-    await stock_take_sessions_collection.update_one({"_id": session["_id"]}, {"$inc": {"line_count": 1}})
+
+    # A single atomic upsert, not read-then-write -- a shared login scanning
+    # from several devices at once can hit the exact same barcode within
+    # milliseconds of each other. $inc/$setOnInsert in one update_one call
+    # means two concurrent scans of an already-counted barcode always both
+    # land (neither read-then-write can silently clobber the other's add),
+    # and two concurrent FIRST scans of a brand-new barcode still only ever
+    # create one line for it, not two.
+    result = await stock_take_lines_collection.update_one(
+        {"session_id": session_id, "barcode": barcode},
+        {
+            "$inc": {"counted_qty": payload.qty},
+            "$set": {"counted_by": ctx.get("admin_name", ""), "counted_at": datetime.utcnow()},
+            "$setOnInsert": {
+                "session_id": session_id, "tenant_id": ctx["tenant_id"], "barcode": barcode,
+                "sku": info.get("sku", ""), "product": info.get("product", "") or barcode,
+                "division": info.get("division", ""), "section": info.get("section", ""),
+                "department": info.get("department", ""),
+                "system_qty": system_qty, "unlisted": not bool(info),
+            },
+        },
+        upsert=True,
+    )
+    if result.upserted_id is not None:
+        await stock_take_sessions_collection.update_one({"_id": session["_id"]}, {"$inc": {"line_count": 1}})
+        doc = await stock_take_lines_collection.find_one({"_id": result.upserted_id})
+    else:
+        doc = await stock_take_lines_collection.find_one({"session_id": session_id, "barcode": barcode})
     return _serialize_line(doc)
 
 
@@ -270,11 +300,20 @@ async def import_counts(
 
     imported = 0
     unlisted_barcodes: List[str] = []
+    skipped_out_of_scope: List[str] = []
     new_lines = 0
     for row in payload.rows:
         bc = row.barcode.strip()
         if not bc:
             continue
+
+        info = await _lookup_product(ctx["tenant_id"], bc)
+        try:
+            _check_scope(session, info)
+        except HTTPException:
+            skipped_out_of_scope.append(bc)
+            continue
+
         existing = await stock_take_lines_collection.find_one({"session_id": session_id, "barcode": bc})
         if existing:
             await stock_take_lines_collection.update_one(
@@ -284,7 +323,6 @@ async def import_counts(
             imported += 1
             continue
 
-        info = await _lookup_product(ctx["tenant_id"], bc)
         if not info:
             unlisted_barcodes.append(bc)
         system_qty = await _system_qty(ctx["tenant_id"], session.get("store_id"), bc)
@@ -302,7 +340,10 @@ async def import_counts(
 
     if new_lines:
         await stock_take_sessions_collection.update_one({"_id": session["_id"]}, {"$inc": {"line_count": new_lines}})
-    return {"message": "Import complete", "imported": imported, "unlisted_barcodes": unlisted_barcodes}
+    return {
+        "message": "Import complete", "imported": imported,
+        "unlisted_barcodes": unlisted_barcodes, "skipped_out_of_scope": skipped_out_of_scope,
+    }
 
 
 class LineUpdate(BaseModel):

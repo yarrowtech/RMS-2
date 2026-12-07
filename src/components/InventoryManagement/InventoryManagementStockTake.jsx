@@ -4,8 +4,10 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   FaBarcode, FaPlus, FaCheckCircle, FaTimesCircle, FaBan,
   FaClipboardCheck, FaSyncAlt, FaTrash, FaHistory, FaSearch, FaFileUpload,
+  FaCamera,
 } from "react-icons/fa";
 import Papa from "papaparse";
+import BarcodeScanModal from "../common/BarcodeScanModal";
 
 const API_BASE = `${APP_API_URL}`;
 
@@ -91,6 +93,7 @@ export default function InventoryManagementStockTake() {
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState(null);
   const barcodeRef = useRef(null);
+  const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const productBoxRef = useRef(null);
 
   useEffect(() => {
@@ -356,7 +359,13 @@ export default function InventoryManagementStockTake() {
       {!activeSession && (
         <div className="rounded-2xl border border-blue-200 bg-white p-5 space-y-4">
           <h2 className="text-sm font-bold text-slate-700">Start a new count</h2>
-          <p className="text-xs text-slate-500">Optionally narrow this session to one division/section/department so you can count in batches instead of the whole store at once. Leave blank to count anything.</p>
+          <div className="rounded-xl border border-blue-100 bg-blue-50 p-3 text-xs text-blue-900 space-y-1">
+            <p className="font-bold">How this works</p>
+            <p>• <b>Division/Section/Department (optional):</b> narrow this session to one slice of the catalog so a count can be split into batches instead of the whole store at once. Once set, scanning or importing an item from a <i>different</i> division/section/department is rejected — it belongs to a different count, not left in this one by mistake. Leave all three blank to count anything, no restriction.</p>
+            <p>• <b>Scanning:</b> use a hardware scanner / type + Enter in the barcode field, the product-search box, or the <FaCamera className="inline -mt-0.5" /> camera button to scan with a phone/laptop camera — all three feed the same count.</p>
+            <p>• <b>Shared logins:</b> if more than one person counts under the same login from different devices at once, counts add up safely and never overwrite each other.</p>
+            <p>• <b>Posting:</b> nothing touches real stock while counting — only the computed variance (counted vs. system quantity) is applied, and only once you hit Post. Cancel instead to discard the whole session with no effect on stock.</p>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <SearchableSelect
               placeholder="Division (optional)"
@@ -466,6 +475,14 @@ export default function InventoryManagementStockTake() {
                   placeholder="Scan or type a barcode and press Enter — each scan adds 1 unit"
                   className={INP}
                 />
+                <button
+                  type="button"
+                  onClick={() => setCameraScanOpen(true)}
+                  title="Scan with camera"
+                  className="inline-flex items-center justify-center shrink-0 w-10 h-10 rounded-xl border border-blue-400 text-blue-600 hover:bg-blue-50 transition"
+                >
+                  <FaCamera />
+                </button>
               </form>
 
               <div className="relative" ref={productBoxRef}>
@@ -588,6 +605,9 @@ export default function InventoryManagementStockTake() {
                 {importResult.unlisted_barcodes?.length > 0 && (
                   <p className="mt-1 text-amber-700">{importResult.unlisted_barcodes.length} barcode(s) weren't found in the product master and were added as unlisted: {importResult.unlisted_barcodes.slice(0, 10).join(", ")}{importResult.unlisted_barcodes.length > 10 ? "…" : ""}</p>
                 )}
+                {importResult.skipped_out_of_scope?.length > 0 && (
+                  <p className="mt-1 text-rose-700">{importResult.skipped_out_of_scope.length} barcode(s) were out of this session's division/section/department scope and were skipped: {importResult.skipped_out_of_scope.slice(0, 10).join(", ")}{importResult.skipped_out_of_scope.length > 10 ? "…" : ""}</p>
+                )}
               </div>
             )}
 
@@ -605,6 +625,14 @@ export default function InventoryManagementStockTake() {
             </div>
           </div>
         </div>
+      )}
+
+      {cameraScanOpen && (
+        <BarcodeScanModal
+          title="Scan item for stock take"
+          onClose={() => setCameraScanOpen(false)}
+          onDetected={(text) => { setCameraScanOpen(false); scanBarcode(text); }}
+        />
       )}
     </div>
   );
