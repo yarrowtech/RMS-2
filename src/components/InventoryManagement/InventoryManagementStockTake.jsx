@@ -142,9 +142,20 @@ export default function InventoryManagementStockTake() {
     }
   }, []);
 
+  // Auto-resume is only for recovering an in-progress session after a page
+  // refresh -- it must fire at most once. Without the ref guard, cancelling
+  // (or posting) a session sets activeSession back to null, which re-runs
+  // this effect; if any OTHER open session exists anywhere for this store
+  // (a different division/section/department scope), it immediately grabs
+  // that one back into view instead of returning to "start a new session" --
+  // looking exactly like "cancel doesn't close it." Deliberately reopening
+  // any session is already covered by the explicit per-row Resume button.
+  const autoResumeAttempted = useRef(false);
   useEffect(() => {
+    if (autoResumeAttempted.current || sessions.length === 0) return;
+    autoResumeAttempted.current = true;
     if (openSession && !activeSession) loadDetail(openSession.id);
-  }, [openSession, activeSession, loadDetail]);
+  }, [sessions, openSession, activeSession, loadDetail]);
 
   const startSession = async () => {
     setStarting(true);
