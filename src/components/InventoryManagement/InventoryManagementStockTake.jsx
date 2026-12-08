@@ -5,9 +5,11 @@ import { createPortal } from "react-dom";
 import {
   FaBarcode, FaPlus, FaCheckCircle, FaTimesCircle, FaBan,
   FaClipboardCheck, FaSyncAlt, FaTrash, FaHistory, FaSearch, FaFileUpload,
-  FaCamera,
+  FaCamera, FaDownload,
 } from "react-icons/fa";
 import Papa from "papaparse";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 import BarcodeScanModal from "../common/BarcodeScanModal";
 
 const API_BASE = `${APP_API_URL}`;
@@ -269,6 +271,65 @@ export default function InventoryManagementStockTake() {
     }
   };
 
+  // The working floor sheet -- a "blind count" document, deliberately
+  // never includes system_qty/variance regardless of who downloads it
+  // (HQ included). That's the whole point of a count sheet: the counter
+  // writes down what they physically found without being able to see, or
+  // be biased by, what the system already expects. Available any time a
+  // session is open, to anyone counting it.
+  const downloadCountSheet = (session, sessionLines) => {
+    const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+    const scopeLabel = [session.division, session.section, session.department].filter(Boolean).join(" / ") || "All items";
+    doc.setFontSize(14);
+    doc.text("Stock Take — Count Sheet", 40, 40);
+    doc.setFontSize(10);
+    doc.text(`${session.store_name || "HQ / Central"}  |  Scope: ${scopeLabel}`, 40, 58);
+    doc.text(`Generated: ${new Date().toLocaleString("en-IN")}`, 40, 72);
+    autoTable(doc, {
+      startY: 88,
+      head: [["Barcode", "Product", "Counted Qty"]],
+      body: sessionLines.map((l) => [l.barcode, l.product || "—", String(l.counted_qty)]),
+      styles: { fontSize: 9 },
+      headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255] },
+    });
+    doc.save(`stock-take-count-sheet_${session.id}.pdf`);
+  };
+
+  // The final audit record -- HQ only, only once a session is posted
+  // (before that, "variance" is a moving, unposted number -- nothing has
+  // actually been adjusted in real stock yet). Fetches the session fresh
+  // rather than relying on in-memory state, since a posted session is no
+  // longer the "active" one on screen by the time this is downloaded from
+  // the Recent Sessions list.
+  const downloadReconciliationReport = async (sessionSummary) => {
+    try {
+      const data = await api(`/stock-take/sessions/${sessionSummary.id}`);
+      const { session, lines: sessionLines } = data;
+      const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+      const scopeLabel = [session.division, session.section, session.department].filter(Boolean).join(" / ") || "All items";
+      doc.setFontSize(14);
+      doc.text("Stock Take — Reconciliation Report", 40, 40);
+      doc.setFontSize(10);
+      doc.text(`${session.store_name || "HQ / Central"}  |  Scope: ${scopeLabel}`, 40, 58);
+      doc.text(`Posted: ${session.posted_at ? new Date(session.posted_at).toLocaleString("en-IN") : "—"}  |  Adjustment ref: STOCKTAKE-${session.id}`, 40, 72);
+      doc.text(`Lines counted: ${session.line_count}  |  Lines with variance: ${session.variance_count ?? "—"}`, 40, 86);
+      autoTable(doc, {
+        startY: 100,
+        head: [["Barcode", "Product", "System Qty", "Counted Qty", "Variance"]],
+        body: sessionLines.map((l) => [
+          l.barcode, l.product || "—",
+          String(l.system_qty ?? "—"), String(l.counted_qty),
+          l.variance > 0 ? `+${l.variance}` : String(l.variance ?? "—"),
+        ]),
+        styles: { fontSize: 9 },
+        headStyles: { fillColor: [185, 28, 28], textColor: [255, 255, 255] },
+      });
+      doc.save(`stock-take-reconciliation_${session.id}.pdf`);
+    } catch (e) {
+      setScanError(e.message);
+    }
+  };
+
   const cancelSession = async () => {
     if (!activeSession) return;
     if (!window.confirm("Cancel this stock take? Nothing counted so far will be applied to stock.")) return;
@@ -453,6 +514,11 @@ export default function InventoryManagementStockTake() {
                           Resume
                         </button>
                       )}
+                      {isHQ && s.status === "posted" && (
+                        <button onClick={() => downloadReconciliationReport(s)} className="text-rose-600 hover:text-rose-800 font-bold" title="Download reconciliation report">
+                          Report
+                        </button>
+                      )}
                       {s.status !== "posted" && (
                         <button onClick={() => deleteSession(s)} className="text-slate-300 hover:text-rose-500 transition" title="Delete">
                           <FaTrash />
@@ -478,6 +544,14 @@ export default function InventoryManagementStockTake() {
                 {activeSession.note && <p className="text-xs text-slate-500">{activeSession.note}</p>}
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  onClick={() => downloadCountSheet(activeSession, lines)}
+                  disabled={lines.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-50 transition disabled:opacity-50"
+                  title="Blind count sheet — barcode, product, counted qty only, no system quantity"
+                >
+                  <FaDownload /> Count Sheet
+                </button>
                 <button onClick={loadNotCounted} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 text-amber-700 text-xs font-bold hover:bg-amber-50 transition">
                   <FaSearch /> Not Counted
                 </button>
