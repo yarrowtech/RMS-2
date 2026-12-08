@@ -125,8 +125,11 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
   const set = (patch) => setForm((p) => ({ ...p, ...patch }));
 
   const onScanned = (text) => {
-    setScanField(null);
-    set({ [scanField]: appendBarcode(form[scanField], text) });
+    // Stays open for multiple scans in a row (BarcodeScanModal's
+    // continuous mode) -- the field to append to is captured once per
+    // open, via the functional updater, so it's never stale across scans.
+    const field = scanField;
+    setForm((p) => ({ ...p, [field]: appendBarcode(p[field], text) }));
   };
 
   const setTier = (idx, patch) => setForm((p) => ({
@@ -375,7 +378,8 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
 
       {scanField && (
         <BarcodeScanModal
-          title="Scan barcode to add to the list"
+          title="Scan barcodes to add to the list"
+          continuous
           onDetected={onScanned}
           onClose={() => setScanField(null)}
         />

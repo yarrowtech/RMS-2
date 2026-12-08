@@ -9,7 +9,13 @@ import { NotFoundException } from "@zxing/library";
 // own camera (phone/tablet/laptop), no dedicated hardware scanner needed.
 const CAMERA_FACING_STORAGE_KEY = "rms.scanCameraFacing";
 
-export default function BarcodeScanModal({ onDetected, onClose, title = "Scan barcode with camera" }) {
+// cooldown before the same barcode can be re-counted while it's still
+// sitting in frame -- only matters in continuous mode, where the modal
+// stays open and would otherwise append it on every decode tick (several
+// times a second) instead of once per physical scan.
+const SAME_CODE_COOLDOWN_MS = 1500;
+
+export default function BarcodeScanModal({ onDetected, onClose, title = "Scan barcode with camera", continuous = false }) {
   const videoRef = useRef(null);
   const controlsRef = useRef(null);
   const [error, setError] = useState("");
@@ -17,6 +23,9 @@ export default function BarcodeScanModal({ onDetected, onClose, title = "Scan ba
   const [facing, setFacing] = useState(() => {
     try { return localStorage.getItem(CAMERA_FACING_STORAGE_KEY) || "environment"; } catch { return "environment"; }
   });
+  const lastRef = useRef({ code: "", time: 0 });
+  const [lastScanned, setLastScanned] = useState("");
+  const [scanCount, setScanCount] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,7 +39,15 @@ export default function BarcodeScanModal({ onDetected, onClose, title = "Scan ba
           (result, err) => {
             if (cancelled) return;
             if (result) {
-              onDetected(result.getText());
+              const code = result.getText();
+              if (continuous) {
+                const now = Date.now();
+                if (code === lastRef.current.code && now - lastRef.current.time < SAME_CODE_COOLDOWN_MS) return;
+                lastRef.current = { code, time: now };
+                setLastScanned(code);
+                setScanCount((n) => n + 1);
+              }
+              onDetected(code);
             } else if (err && !(err instanceof NotFoundException)) {
               // NotFoundException just means "no barcode in this frame yet".
             }
@@ -93,9 +110,21 @@ export default function BarcodeScanModal({ onDetected, onClose, title = "Scan ba
             <p className="text-xs font-bold text-rose-300">{error}</p>
           ) : (
             <p className="text-xs font-bold text-slate-300">
-              Point the camera at a barcode — it fills in automatically.
+              {continuous
+                ? "Scan as many barcodes as you need — each one is added to the list. Tap Done when finished."
+                : "Point the camera at a barcode — it fills in automatically."}
               {" "}Using the {facing === "environment" ? "rear" : "front"} camera — tap <FaExchangeAlt className="inline" size={10} /> to switch.
             </p>
+          )}
+          {continuous && (
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <p className="text-xs font-bold text-emerald-300">
+                {scanCount > 0 ? `${scanCount} scanned — last: ${lastScanned}` : "No barcodes scanned yet"}
+              </p>
+              <button onClick={onClose} className="shrink-0 rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-black text-white hover:bg-emerald-600">
+                Done
+              </button>
+            </div>
           )}
         </div>
       </div>

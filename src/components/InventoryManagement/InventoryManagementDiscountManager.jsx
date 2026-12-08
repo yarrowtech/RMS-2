@@ -292,8 +292,19 @@ function RuleForm({ stores, mapping, onCreated, onCancel }) {
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+
+  // Appends to the comma/newline list instead of replacing it, so repeated
+  // scans build up the list -- same pattern Promotions' barcode field uses.
+  const onScanned = (code) => {
+    setForm((f) => {
+      const existing = f.article_codes.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+      if (existing.includes(code)) return f;
+      return { ...f, article_codes: [...existing, code].join(", ") };
+    });
+  };
 
   const divisionOptions = Object.keys(mapping || {}).sort();
   const sectionOptions = form.division_match && mapping[form.division_match] ? Object.keys(mapping[form.division_match]).sort() : [];
@@ -408,8 +419,14 @@ function RuleForm({ stores, mapping, onCreated, onCancel }) {
         {!form.any_article && (
           <label className="text-xs col-span-2 sm:col-span-4">
             <span className="mb-1 block font-bold text-slate-500">Article codes / barcodes (comma or newline separated)</span>
-            <textarea value={form.article_codes} onChange={set("article_codes")} rows={2}
-              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs" />
+            <div className="flex gap-1.5">
+              <textarea value={form.article_codes} onChange={set("article_codes")} rows={2}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs" />
+              <button type="button" onClick={() => setCameraOpen(true)} title="Scan barcodes with camera"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
+                <FaCamera size={12} />
+              </button>
+            </div>
           </label>
         )}
 
@@ -475,6 +492,15 @@ function RuleForm({ stores, mapping, onCreated, onCancel }) {
           {saving ? "Applying…" : "Create & apply"}
         </button>
       </div>
+
+      {cameraOpen && (
+        <BarcodeScanModal
+          title="Scan barcodes to add to the list"
+          continuous
+          onDetected={onScanned}
+          onClose={() => setCameraOpen(false)}
+        />
+      )}
     </div>
   );
 }
