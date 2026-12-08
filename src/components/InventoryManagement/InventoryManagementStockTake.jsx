@@ -101,6 +101,9 @@ export default function InventoryManagementStockTake() {
   const barcodeRef = useRef(null);
   const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const productBoxRef = useRef(null);
+  const [showNotCounted, setShowNotCounted] = useState(false);
+  const [notCounted, setNotCounted] = useState(null);
+  const [notCountedLoading, setNotCountedLoading] = useState(false);
 
   useEffect(() => {
     const onClickAway = (e) => { if (productBoxRef.current && !productBoxRef.current.contains(e.target)) setShowProductResults(false); };
@@ -213,7 +216,12 @@ export default function InventoryManagementStockTake() {
     if (!Number.isFinite(qty) || qty < 0) return;
     try {
       await api(`/stock-take/sessions/${activeSession.id}/lines/${line.id}`, { method: "PATCH", body: JSON.stringify({ counted_qty: qty }) });
-      setLines((prev) => prev.map((l) => (l.id === line.id ? { ...l, counted_qty: qty, variance: Math.round((qty - l.system_qty) * 1000) / 1000 } : l)));
+      // A store-scoped login never has l.system_qty at all (the backend
+      // omits it -- see _serialize_line's is_hq flag), so there's nothing
+      // to recompute a variance from here; only HQ ever sees/uses it.
+      setLines((prev) => prev.map((l) => (l.id === line.id
+        ? { ...l, counted_qty: qty, ...(isHQ ? { variance: Math.round((qty - l.system_qty) * 1000) / 1000 } : {}) }
+        : l)));
     } catch (e) {
       setScanError(e.message);
     }
@@ -234,7 +242,7 @@ export default function InventoryManagementStockTake() {
     setPosting(true);
     try {
       const result = await api(`/stock-take/sessions/${activeSession.id}/post`, { method: "POST" });
-      alert(`Posted — ${result.variance_count} variance line(s) adjusted.`);
+      alert(isHQ ? `Posted — ${result.variance_count} variance line(s) adjusted.` : "Posted.");
       setActiveSession(null);
       setLines([]);
       await loadSessions();
@@ -242,6 +250,21 @@ export default function InventoryManagementStockTake() {
       setScanError(e.message);
     } finally {
       setPosting(false);
+    }
+  };
+
+  const loadNotCounted = async () => {
+    if (!activeSession) return;
+    setShowNotCounted(true);
+    setNotCountedLoading(true);
+    try {
+      const data = await api(`/stock-take/sessions/${activeSession.id}/not-counted`);
+      setNotCounted(data.data || []);
+    } catch (e) {
+      setScanError(e.message);
+      setNotCounted([]);
+    } finally {
+      setNotCountedLoading(false);
     }
   };
 
@@ -413,7 +436,7 @@ export default function InventoryManagementStockTake() {
                       <span className="font-bold text-slate-700">{s.store_name || "HQ / Central"}</span>
                       {" — "}
                       {[s.division, s.section, s.department].filter(Boolean).join(" / ") || "All items"} — {s.line_count} item(s) counted
-                      {s.status === "posted" && `, ${s.variance_count} adjusted`}
+                      {isHQ && s.status === "posted" && `, ${s.variance_count} adjusted`}
                     </span>
                     <span className="flex items-center gap-2 shrink-0">
                       <span className={cn(
@@ -454,6 +477,9 @@ export default function InventoryManagementStockTake() {
                 {activeSession.note && <p className="text-xs text-slate-500">{activeSession.note}</p>}
               </div>
               <div className="flex items-center gap-2">
+                <button onClick={loadNotCounted} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 text-amber-700 text-xs font-bold hover:bg-amber-50 transition">
+                  <FaSearch /> Not Counted
+                </button>
                 <button onClick={() => setShowImport(true)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-blue-200 text-blue-600 text-xs font-bold hover:bg-blue-50 transition">
                   <FaFileUpload /> Import CSV
                 </button>
@@ -528,7 +554,7 @@ export default function InventoryManagementStockTake() {
                 <tr className="bg-slate-50 text-xs font-bold text-slate-500 uppercase tracking-wider">
                   <th className="text-left px-4 py-3">Barcode</th>
                   <th className="text-left px-4 py-3">Product</th>
-                  <th className="text-right px-4 py-3">System Qty</th>
+                  {isHQ && <th className="text-right px-4 py-3">System Qty</th>}
                   <th className="text-right px-4 py-3">Counted Qty</th>
                   {isHQ && <th className="text-right px-4 py-3">Variance</th>}
                   <th className="px-4 py-3"></th>
@@ -536,14 +562,14 @@ export default function InventoryManagementStockTake() {
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={isHQ ? 6 : 5} className="text-center py-8 text-slate-400">Loading…</td></tr>
+                  <tr><td colSpan={isHQ ? 6 : 4} className="text-center py-8 text-slate-400">Loading…</td></tr>
                 ) : lines.length === 0 ? (
-                  <tr><td colSpan={isHQ ? 6 : 5} className="text-center py-8 text-slate-400">Scan the first item to begin counting.</td></tr>
+                  <tr><td colSpan={isHQ ? 6 : 4} className="text-center py-8 text-slate-400">Scan the first item to begin counting.</td></tr>
                 ) : lines.map((l) => (
                   <tr key={l.id} className="border-t border-slate-100">
                     <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{l.barcode}</td>
                     <td className="px-4 py-2.5 text-slate-800">{l.product || "—"}</td>
-                    <td className="px-4 py-2.5 text-right text-slate-500">{l.system_qty}</td>
+                    {isHQ && <td className="px-4 py-2.5 text-right text-slate-500">{l.system_qty}</td>}
                     <td className="px-4 py-2.5 text-right">
                       <input
                         type="number" min="0" value={l.counted_qty}
@@ -641,6 +667,55 @@ export default function InventoryManagementStockTake() {
           onClose={() => setCameraScanOpen(false)}
           onDetected={(text) => { setCameraScanOpen(false); scanBarcode(text); }}
         />
+      )}
+
+      {showNotCounted && (
+        <div className="fixed inset-0 z-[300] bg-black/50 flex items-center justify-center p-4" onClick={() => setShowNotCounted(false)}>
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-sm font-bold text-slate-800 mb-1">Not counted yet</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Items this {isHQ ? "warehouse" : "store"} has stock of that haven't been scanned or imported into this session yet. Count these before posting so nothing gets missed.
+            </p>
+
+            {notCountedLoading ? (
+              <p className="text-sm text-slate-400 py-8 text-center">Loading…</p>
+            ) : !notCounted || notCounted.length === 0 ? (
+              <p className="text-sm font-semibold text-emerald-600 py-8 text-center">Nothing left — every item in scope has been counted.</p>
+            ) : (
+              <div className="rounded-xl border border-amber-200 overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-amber-50 text-xs font-bold text-amber-700 uppercase tracking-wider">
+                      <th className="text-left px-3 py-2">Barcode</th>
+                      <th className="text-left px-3 py-2">Product</th>
+                      <th className="text-right px-3 py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {notCounted.map((it) => (
+                      <tr key={it.barcode} className="border-t border-amber-100">
+                        <td className="px-3 py-2 font-mono text-xs text-slate-600">{it.barcode}</td>
+                        <td className="px-3 py-2 text-slate-800">{it.product || "—"}</td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            onClick={() => { setShowNotCounted(false); scanBarcode(it.barcode); }}
+                            className="text-[11px] font-bold text-blue-600 hover:text-blue-800"
+                          >
+                            Count now
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="flex justify-end mt-4">
+              <button onClick={() => setShowNotCounted(false)} className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition">Close</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

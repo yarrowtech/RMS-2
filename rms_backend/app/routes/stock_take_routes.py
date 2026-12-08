@@ -30,27 +30,41 @@ router = APIRouter(prefix="/stock-take", tags=["Stock Take"])
 TenantCtx = Dict[str, Any]
 
 
-def _serialize_session(doc: dict) -> dict:
-    return {
+def _serialize_session(doc: dict, is_hq: bool = True) -> dict:
+    # variance_count omitted entirely for a store-scoped caller -- same
+    # is_hq convention as _serialize_line, so a store login can't read the
+    # shrinkage signal off a session summary even once it's posted.
+    out = {
         "id": str(doc["_id"]), "store_id": doc.get("store_id") or "", "store_name": doc.get("store_name", ""),
         "division": doc.get("division", ""), "section": doc.get("section", ""), "department": doc.get("department", ""),
         "note": doc.get("note", ""), "status": doc.get("status", "open"),
         "created_by": doc.get("created_by", ""), "created_at": doc.get("created_at"),
         "posted_at": doc.get("posted_at"), "adjustment_id": doc.get("adjustment_id", ""),
-        "line_count": doc.get("line_count", 0), "variance_count": doc.get("variance_count", 0),
+        "line_count": doc.get("line_count", 0),
     }
+    if is_hq:
+        out["variance_count"] = doc.get("variance_count", 0)
+    return out
 
 
-def _serialize_line(doc: dict) -> dict:
-    system_qty = float(doc.get("system_qty", 0))
+def _serialize_line(doc: dict, is_hq: bool = True) -> dict:
+    """`is_hq=False` (a store-scoped caller) strips system_qty/variance from
+    the payload entirely -- not just hidden in the UI. Store staff doing the
+    physical count could otherwise read these straight off the network
+    response regardless of what the table renders, which defeats the whole
+    point of keeping the pre-count baseline from them."""
     counted_qty = float(doc.get("counted_qty", 0))
-    return {
+    out = {
         "id": str(doc["_id"]), "barcode": doc.get("barcode", ""), "sku": doc.get("sku", ""),
         "product": doc.get("product", ""), "division": doc.get("division", ""), "section": doc.get("section", ""),
-        "department": doc.get("department", ""), "system_qty": system_qty, "counted_qty": counted_qty,
-        "variance": round(counted_qty - system_qty, 3), "counted_by": doc.get("counted_by", ""),
-        "counted_at": doc.get("counted_at"),
+        "department": doc.get("department", ""), "counted_qty": counted_qty,
+        "counted_by": doc.get("counted_by", ""), "counted_at": doc.get("counted_at"),
     }
+    if is_hq:
+        system_qty = float(doc.get("system_qty", 0))
+        out["system_qty"] = system_qty
+        out["variance"] = round(counted_qty - system_qty, 3)
+    return out
 
 
 async def _get_session(ctx: TenantCtx, session_id: str) -> dict:
@@ -191,7 +205,7 @@ async def start_session(
     }
     result = await stock_take_sessions_collection.insert_one(doc)
     doc["_id"] = result.inserted_id
-    return _serialize_session(doc)
+    return _serialize_session(doc, is_hq=not store_id)
 
 
 @router.get("/sessions")
@@ -200,19 +214,76 @@ async def list_sessions(ctx: TenantCtx = Depends(get_any_tenant)):
     own_store = active_store_id(ctx)
     if own_store:
         query["store_id"] = own_store
+    is_hq = not own_store
     rows = []
     async for doc in stock_take_sessions_collection.find(query).sort("created_at", -1).limit(100):
-        rows.append(_serialize_session(doc))
+        rows.append(_serialize_session(doc, is_hq))
     return {"data": rows}
 
 
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: str, ctx: TenantCtx = Depends(get_any_tenant)):
     session = await _get_session(ctx, session_id)
+    is_hq = not active_store_id(ctx)
     lines = []
     async for doc in stock_take_lines_collection.find({"session_id": str(session["_id"])}).sort("counted_at", -1):
-        lines.append(_serialize_line(doc))
-    return {"session": _serialize_session(session), "lines": lines}
+        lines.append(_serialize_line(doc, is_hq))
+    return {"session": _serialize_session(session, is_hq), "lines": lines}
+
+
+@router.get("/sessions/{session_id}/not-counted")
+async def not_counted_report(
+    session_id: str,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
+    """Every item this location is expected to have stock of that was never
+    scanned/imported into THIS session at all -- the blind spot the
+    counted-lines variance report can't see. A line that was counted and
+    came back zero/different is a variance; an item that was simply never
+    scanned looks identical to "everything's fine" without this, whether
+    that's an honest miss (a skipped rack) or a deliberate one (an item
+    someone doesn't want found short)."""
+    session = await _get_session(ctx, session_id)
+    store_id = session.get("store_id")
+    is_hq = not store_id
+    stock_collection = store_stock_collection if store_id else inventory_collection
+
+    query: Dict[str, Any] = {"tenant_id": ctx["tenant_id"], "stockQty": {"$gt": 0}}
+    if store_id:
+        query["store_id"] = store_id
+    # Respect the session's own scope filter (if it has one) -- otherwise
+    # every item OUTSIDE a deliberately scoped count's division/section/
+    # department would show up as "missing" even though it was never meant
+    # to be counted in this session.
+    for field in ("division", "section", "department"):
+        wanted = (session.get(field) or "").strip()
+        if wanted:
+            query[field] = wanted
+
+    counted_barcodes = set(await stock_take_lines_collection.distinct("barcode", {"session_id": session_id}))
+
+    projection = {"barcode": 1, "description": 1, "sku": 1, "division": 1, "section": 1, "department": 1}
+    if is_hq:
+        projection["stockQty"] = 1
+
+    missing = []
+    async for doc in stock_collection.find(query, projection):
+        bc = (doc.get("barcode") or "").strip()
+        if not bc or bc in counted_barcodes:
+            continue
+        row = {
+            "barcode": bc, "product": doc.get("description", "") or bc, "sku": doc.get("sku", ""),
+            "division": doc.get("division", ""), "section": doc.get("section", ""), "department": doc.get("department", ""),
+        }
+        # system_qty omitted for a store-scoped caller -- same reasoning as
+        # _serialize_line: this report is "go count this item", not another
+        # door into the same baseline numbers the Variance column hides.
+        if is_hq:
+            row["system_qty"] = float(doc.get("stockQty", 0))
+        missing.append(row)
+
+    return {"data": missing, "count": len(missing)}
 
 
 class ScanPayload(BaseModel):
@@ -279,7 +350,7 @@ async def scan_item(
         doc = await stock_take_lines_collection.find_one({"_id": result.upserted_id})
     else:
         doc = await stock_take_lines_collection.find_one({"session_id": session_id, "barcode": barcode})
-    return _serialize_line(doc)
+    return _serialize_line(doc, is_hq=not active_store_id(ctx))
 
 
 class ImportRow(BaseModel):
@@ -391,7 +462,7 @@ async def update_line(
     if not result.matched_count:
         raise HTTPException(status_code=404, detail="Line not found in this session.")
     doc = await stock_take_lines_collection.find_one({"_id": oid})
-    return _serialize_line(doc)
+    return _serialize_line(doc, is_hq=not active_store_id(ctx))
 
 
 @router.delete("/sessions/{session_id}/lines/{line_id}")
@@ -456,7 +527,13 @@ async def post_session(
             "variance_count": len(variance_lines),
         }},
     )
-    return {"message": "Stock take posted.", "variance_count": len(variance_lines), "adjustment_id": adjustment_id}
+    # variance_count omitted from the response for a store-scoped caller --
+    # same reasoning as _serialize_line/_serialize_session: this login
+    # should never learn the shrinkage count, even via the post confirmation.
+    resp = {"message": "Stock take posted.", "adjustment_id": adjustment_id}
+    if not active_store_id(ctx):
+        resp["variance_count"] = len(variance_lines)
+    return resp
 
 
 @router.get("/variance-report")
