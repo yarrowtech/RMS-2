@@ -93,6 +93,8 @@ async def get_tenant(token: str = Depends(oauth2_scheme)) -> Dict[str, Any]:
                 detail="No tenant assigned to this staff login. Contact your admin.",
             )
 
+        secondary_department = staff.get("secondary_department") or ""
+        primary_department = staff.get("department") or ""
         return {
             "tenant_id":   tenant_id,
             "scope":       payload.get("scope") or staff.get("scope", "store"),
@@ -102,9 +104,9 @@ async def get_tenant(token: str = Depends(oauth2_scheme)) -> Dict[str, Any]:
             "admin_id":    user_id,
             "admin_name":  staff.get("name") or staff.get("username", ""),
             "admin_email": "",
-            "department":  payload.get("department") or staff.get("department", ""),
+            "department":  payload.get("department") or primary_department,
             "_permissions": staff.get("permissions", []),
-            "_managed_departments": [staff.get("department")] if staff.get("department") else [],
+            "_managed_departments": [d for d in (primary_department, secondary_department) if d],
             "_is_staff": True,
         }
 
@@ -333,7 +335,20 @@ def require_staff_tab(tab_id: str):
     async def checker(ctx: Dict[str, Any] = Depends(get_tenant)) -> Dict[str, Any]:
         if not ctx.get("_is_staff"):
             return ctx
-        granted_tabs = set(ctx.get("_permissions") or []) & INVENTORY_TAB_PERMISSION_IDS
+        # Inventory may be this login's PRIMARY department (bare tab ids,
+        # unchanged since before secondary departments existed) or its
+        # SECONDARY one (tab ids namespaced "sec::..." -- see
+        # staffTabAccess.js for why). ctx["department"] is always the
+        # primary department (the JWT's own department claim never changes
+        # when a login later switches to a secondary department from
+        # DepartmentSelector -- that's a frontend-only routing concept).
+        is_secondary = ctx.get("department") != "Inventory"
+        prefix = "sec::" if is_secondary else ""
+        raw = set(ctx.get("_permissions") or [])
+        granted_tabs = {
+            p[len(prefix):] for p in raw
+            if (p.startswith(prefix) if prefix else not p.startswith("sec::"))
+        } & INVENTORY_TAB_PERMISSION_IDS
         if granted_tabs and tab_id not in granted_tabs:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

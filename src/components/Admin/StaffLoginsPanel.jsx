@@ -233,22 +233,40 @@ const DEPARTMENT_TAB_PERMISSIONS = {
   ],
 };
 
+// Only ever at most one secondary department per login (see "Secondary
+// department" picker below), so this prefix never needs to encode WHICH
+// department it is -- it just marks "this tab id belongs to the secondary
+// department, not the primary one". Keeps a primary department's tab ids
+// exactly as they've always been stored (no migration for existing staff
+// logins) while still letting the SAME flat `permissions` array hold a
+// second department's tabs without id collisions (e.g. "dashboard" is used
+// by HR, Finance, Design & Pattern AND Forecast & Analytics). Must match
+// src/utils/staffTabAccess.js's SECONDARY_PREFIX and the backend's own
+// "sec::" convention (deps.py's require_staff_tab, customer_crm_routes.py's
+// admin_crm_tabs) exactly.
+const SECONDARY_PREFIX = "sec::";
+
 // Flat checklist, deliberately simpler than PermissionPicker's grouped/toned
 // layout above -- these are sub-tabs of one already-chosen department, not a
-// department picker, so they don't need the same visual weight.
-function DepartmentTabPicker({ department, permissions, onToggle }) {
+// department picker, so they don't need the same visual weight. `secondary`
+// renders the SAME picker for a login's secondary department -- ticks/reads
+// "sec::"-prefixed ids instead of bare ones so they can't collide with the
+// primary department's own tab ids in the shared `permissions` array.
+function DepartmentTabPicker({ department, permissions, onToggle, secondary = false }) {
   const tabs = DEPARTMENT_TAB_PERMISSIONS[department];
   if (!tabs) return null;
+  const prefix = secondary ? SECONDARY_PREFIX : "";
   return (
     <div className="mt-1.5">
       <div className="grid grid-cols-2 gap-2">
         {tabs.map((t) => {
-          const active = permissions.includes(t.id);
+          const key = prefix + t.id;
+          const active = permissions.includes(key);
           return (
             <button
-              key={t.id}
+              key={key}
               type="button"
-              onClick={() => onToggle(t.id)}
+              onClick={() => onToggle(key)}
               title={t.desc}
               className={`relative flex items-center gap-2 text-left px-3 py-2.5 rounded-xl text-xs font-semibold border transition ${
                 active
@@ -281,7 +299,7 @@ const initials = (name) => (name || "?").trim().split(/\s+/).slice(0, 2).map((w)
 const INP = "w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 outline-none focus:ring-2 focus:ring-emerald-400/40 focus:border-emerald-400 transition bg-white";
 const LBL = "block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5";
 
-const EMPTY_FORM = { name: "", username: "", password: "", store_id: "", department: "", permissions: [] };
+const EMPTY_FORM = { name: "", username: "", password: "", store_id: "", department: "", secondary_department: "", permissions: [] };
 
 // Shared by AddStaffModal (new login) and EditAccessModal (changing an
 // existing one) -- same grouped, iconed tab picker either way.
@@ -334,6 +352,7 @@ function PermissionPicker({ permissions, onToggle, allowedPermissions }) {
 
 function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
   const [permissions, setPermissions] = useState(staff.permissions || []);
+  const [secondaryDept, setSecondaryDept] = useState(staff.secondary_department || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -341,11 +360,16 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
     setPermissions((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
   };
 
+  const secondaryOptions = STAFF_DEPARTMENTS.filter((d) => d !== staff.department);
+
   const handleSave = async () => {
     setError("");
     setSaving(true);
     try {
-      await api(`/staff-users/${staff.id}/permissions`, { method: "PATCH", body: JSON.stringify({ permissions }) });
+      await api(`/staff-users/${staff.id}/permissions`, {
+        method: "PATCH",
+        body: JSON.stringify({ permissions, secondary_department: secondaryDept }),
+      });
       toast.success(`Access updated for @${staff.username}`);
       onSaved();
       onClose();
@@ -387,6 +411,22 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
               <DepartmentTabPicker department={staff.department} permissions={permissions} onToggle={togglePerm} />
             </>
           )}
+
+          <label className={`${LBL} mt-4`}>Secondary department (optional)</label>
+          <select className={INP} value={secondaryDept} onChange={(e) => setSecondaryDept(e.target.value)}>
+            <option value="">None — only {staff.department}</option>
+            {secondaryOptions.map((d) => (
+              <option key={d} value={d}>{d}</option>
+            ))}
+          </select>
+          <p className="mt-1 text-[11px] text-slate-400">Lets this login ALSO sign into a second department's dashboard, picked from the department switcher after login, on top of {staff.department}.</p>
+          {secondaryDept && DEPARTMENT_TAB_PERMISSIONS[secondaryDept] && (
+            <>
+              <label className={`${LBL} mt-3`}>{secondaryDept} tabs (optional — narrows which {secondaryDept} pages this login sees)</label>
+              <DepartmentTabPicker department={secondaryDept} permissions={permissions} onToggle={togglePerm} secondary />
+            </>
+          )}
+
           {error && <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{error}</p>}
         </div>
 
@@ -430,6 +470,10 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
     }
     if (form.permissions.length === 0) {
       setError("Tick at least one tab -- a login with no tabs can sign in but won't be able to do anything.");
+      return;
+    }
+    if (form.secondary_department && form.secondary_department === form.department) {
+      setError("Secondary department must be different from the primary department.");
       return;
     }
     setSaving(true);
@@ -511,12 +555,35 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
 
           <div>
             <label className={LBL}>Department (decides which dashboard this login lands on)</label>
-            <select className={INP} value={form.department} onChange={(e) => setForm((f) => ({ ...f, department: e.target.value }))}>
+            <select
+              className={INP}
+              value={form.department}
+              onChange={(e) => setForm((f) => ({
+                ...f,
+                department: e.target.value,
+                secondary_department: f.secondary_department === e.target.value ? "" : f.secondary_department,
+              }))}
+            >
               <option value="">Select a department…</option>
               {STAFF_DEPARTMENTS.map((d) => (
                 <option key={d} value={d}>{d}</option>
               ))}
             </select>
+          </div>
+
+          <div>
+            <label className={LBL}>Secondary department (optional)</label>
+            <select
+              className={INP}
+              value={form.secondary_department}
+              onChange={(e) => setForm((f) => ({ ...f, secondary_department: e.target.value }))}
+            >
+              <option value="">None</option>
+              {STAFF_DEPARTMENTS.filter((d) => d !== form.department).map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-[11px] text-slate-400">Lets this login ALSO sign into a second department's dashboard, picked from the department switcher after login, on top of the primary one above.</p>
           </div>
 
           <div>
@@ -535,6 +602,13 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
             <div>
               <label className={LBL}>{form.department} tabs (optional — narrows which {form.department} pages this login sees)</label>
               <DepartmentTabPicker department={form.department} permissions={form.permissions} onToggle={togglePerm} />
+            </div>
+          )}
+
+          {form.secondary_department && DEPARTMENT_TAB_PERMISSIONS[form.secondary_department] && (
+            <div>
+              <label className={LBL}>{form.secondary_department} tabs (optional — narrows which {form.secondary_department} pages this login sees)</label>
+              <DepartmentTabPicker department={form.secondary_department} permissions={form.permissions} onToggle={togglePerm} secondary />
             </div>
           )}
 
@@ -686,7 +760,7 @@ export default function StaffLoginsPanel({ stores = [], fixedStoreId, fixedStore
                       <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1 flex-wrap">
                         <StoreIcon className="w-3 h-3" /> {s.store_name || s.store_id}
                         <span className="text-slate-300">·</span>
-                        {s.department || "—"}
+                        {s.department || "—"}{s.secondary_department ? ` + ${s.secondary_department}` : ""}
                         <span className="text-slate-300">·</span>
                         {(s.permissions || []).length} tab{(s.permissions || []).length !== 1 ? "s" : ""}
                       </p>

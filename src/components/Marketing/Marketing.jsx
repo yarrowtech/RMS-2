@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { API_BASE_URL } from "../../config/api.js";
 import { getAdminName, logoutOrReturnToDepartmentSelector } from "../../utils/authRedirect.js";
+import { makeStaffTabChecker, getStaffTabsFor } from "../../utils/staffTabAccess";
 import InternalNotificationBell from "../InternalNotificationBell.jsx";
 import InternalChatPanel from "../InternalChatPanel.jsx";
 import AdminSettings from "../Admin/AdminSettings.jsx";
@@ -135,17 +136,6 @@ function StatCard({ label, value, helper, icon: Icon, emphasis = false }) {
 // convention as Inventory/Cashier's always-on support/settings.
 const MARKETING_TAB_IDS = ["campaigns", "imc", "calendar", "roi"];
 
-function getStaffMarketingTabs() {
-  if (localStorage.getItem("auth_kind") !== "staff") return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
-    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
-    return perms.filter((p) => MARKETING_TAB_IDS.includes(p));
-  } catch {
-    return [];
-  }
-}
-
 function StaffNoAccess({ label }) {
   return (
     <section className="marketing-panel mt-6 p-8 text-center">
@@ -156,11 +146,7 @@ function StaffNoAccess({ label }) {
 }
 
 export default function Marketing() {
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const staffMarketingTabs = isStaffLogin ? getStaffMarketingTabs() : [];
-  // Empty staffMarketingTabs means "every tab" (unnarrowed) -- same
-  // convention as InventoryManagement.jsx's hasInventoryTab.
-  const hasMarketingTab = (tabId) => !isStaffLogin || staffMarketingTabs.length === 0 || staffMarketingTabs.includes(tabId);
+  const hasMarketingTab = makeStaffTabChecker("Marketing", MARKETING_TAB_IDS);
 
   const [overview, setOverview] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
@@ -179,6 +165,7 @@ export default function Marketing() {
     // A narrowed staff login that doesn't have "campaigns" would otherwise
     // land on it and immediately see the "not available" page -- start them
     // on the first tab they actually have instead.
+    const staffMarketingTabs = getStaffTabsFor("Marketing", MARKETING_TAB_IDS);
     if (staffMarketingTabs.length > 0 && !staffMarketingTabs.includes("campaigns")) {
       return staffMarketingTabs[0];
     }

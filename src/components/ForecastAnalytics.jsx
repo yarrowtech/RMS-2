@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { getAdminName, getAdminScope, getStoreName, getTenantId, logoutOrReturnToDepartmentSelector } from "../utils/authRedirect";
+import { makeStaffTabChecker, getStaffTabsFor } from "../utils/staffTabAccess";
 import { useNavigate } from "react-router-dom";
 import { API_BASE_URL } from "../config/api.js";
 import {
@@ -103,17 +104,6 @@ const FORECAST_TAB_LABELS = {
   "store-value": "Store Stock Value", import: "Data Import",
   "citimart-data-hub": "Citimart Data Hub", "citimart-inventory": "Store-wise Inventory",
 };
-
-function getStaffForecastTabs() {
-  if (localStorage.getItem("auth_kind") !== "staff") return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
-    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
-    return perms.filter((p) => FORECAST_TAB_IDS.includes(p));
-  } catch {
-    return [];
-  }
-}
 
 function StaffNoAccess({ label }) {
   return (
@@ -3143,16 +3133,13 @@ function DataImportView({ enrichmentEnabled = false, unstitchedEnabled = false }
 }
 
 export default function ForecastAnalytics() {
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const staffForecastTabs = isStaffLogin ? getStaffForecastTabs() : [];
-  // Empty staffForecastTabs means "every tab" (unnarrowed) -- same
-  // convention as InventoryManagement.jsx's hasInventoryTab.
-  const hasForecastTab = (tabId) => !isStaffLogin || staffForecastTabs.length === 0 || staffForecastTabs.includes(tabId);
+  const hasForecastTab = makeStaffTabChecker("Forecast & Analytics", FORECAST_TAB_IDS);
 
   const [activeSection, setActiveSection] = useState(() => {
     // A narrowed staff login that doesn't have "dashboard" would otherwise
     // land on it and immediately see the "not available" page -- start them
     // on the first tab they actually have instead.
+    const staffForecastTabs = getStaffTabsFor("Forecast & Analytics", FORECAST_TAB_IDS);
     if (staffForecastTabs.length > 0 && !staffForecastTabs.includes("dashboard")) {
       return staffForecastTabs[0];
     }

@@ -402,12 +402,13 @@ async def get_admin_me(authorization: str = Header(None)):
         if not staff:
             raise HTTPException(status_code=404, detail="Staff login not found")
         department = staff.get("department", "")
+        secondary_department = staff.get("secondary_department", "")
         return {
             "id":                 str(staff["_id"]),
             "name":               staff.get("name", ""),
             "email":              "",
             "department":         department,
-            "managedDepartments": [department] if department else [],
+            "managedDepartments": [d for d in (department, secondary_department) if d],
             "permissions":        staff.get("permissions", []),
             "store_id":           staff.get("store_id"),
             "store_name":         staff.get("store_name"),

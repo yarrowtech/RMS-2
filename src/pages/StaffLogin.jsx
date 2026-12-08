@@ -53,7 +53,6 @@ export default function StaffLogin() {
       localStorage.setItem("auth_kind", "staff");
       localStorage.setItem("admin_name", data.name || "");
       localStorage.setItem("admin_scope", "store");
-      localStorage.setItem("admin_active_department", data.department || "");
       localStorage.setItem("scope", "store");
       if (data.store_id) {
         localStorage.setItem("store_id", data.store_id);
@@ -64,6 +63,21 @@ export default function StaffLogin() {
         localStorage.setItem("admin_store_name", data.store_name);
       }
 
+      // A login with a secondary department goes through the SAME
+      // department selector a multi-department full admin already uses
+      // (authRedirect.js, DepartmentSelector.jsx) instead of landing
+      // straight on the primary one -- otherwise this login would never
+      // discover the secondary department exists without someone manually
+      // typing /dashboard/select.
+      const departments = [data.department, data.secondary_department].filter(Boolean);
+      if (departments.length > 1) {
+        localStorage.removeItem("admin_active_department");
+        localStorage.setItem("admin_login_data", JSON.stringify({ name: data.name || "", departments, permissions: data.permissions || [] }));
+        navigate("/dashboard/select", { replace: true });
+        return;
+      }
+
+      localStorage.setItem("admin_active_department", data.department || "");
       const path = DEPT_PATH_MAP[data.department] || "/cashier";
       navigate(path, { replace: true });
     } catch {

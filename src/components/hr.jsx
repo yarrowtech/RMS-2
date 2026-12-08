@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { getAdminName, getAdminScope, getStoreId, getStoreName, logoutOrReturnToDepartmentSelector } from "../utils/authRedirect";
+import { makeStaffTabChecker, getStaffTabsFor } from "../utils/staffTabAccess";
 import { API_BASE_URL } from "../config/api.js";
 import {
   Users, Calendar, DollarSign, Clock, Plane, LogOut, Bell, X, Plus,
@@ -47,16 +48,6 @@ const MENU = [
 // "settings" is never gated, same convention as Inventory/Cashier/Marketing.
 const HR_TAB_IDS = MENU.map((m) => m.id);
 
-function getStaffHrTabs() {
-  if (localStorage.getItem("auth_kind") !== "staff") return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
-    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
-    return perms.filter((p) => HR_TAB_IDS.includes(p));
-  } catch {
-    return [];
-  }
-}
 
 function StaffNoAccess({ label }) {
   return (
@@ -1524,16 +1515,13 @@ function HolidaysView({ canManageHolidays }) {
 }
 
 export default function HR() {
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const staffHrTabs = isStaffLogin ? getStaffHrTabs() : [];
-  // Empty staffHrTabs means "every tab" (unnarrowed) -- same convention as
-  // InventoryManagement.jsx's hasInventoryTab.
-  const hasHrTab = (tabId) => !isStaffLogin || staffHrTabs.length === 0 || staffHrTabs.includes(tabId);
+  const hasHrTab = makeStaffTabChecker("HR", HR_TAB_IDS);
 
   const [activeSection, setActiveSection] = useState(() => {
     // A narrowed staff login that doesn't have "dashboard" would otherwise
     // land on it and immediately see the "not available" page -- start them
     // on the first tab they actually have instead.
+    const staffHrTabs = getStaffTabsFor("HR", HR_TAB_IDS);
     if (staffHrTabs.length > 0 && !staffHrTabs.includes("dashboard")) {
       return staffHrTabs[0];
     }

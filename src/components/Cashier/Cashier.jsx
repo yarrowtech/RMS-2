@@ -1,5 +1,6 @@
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { logoutOrReturnToDepartmentSelector } from "../../utils/authRedirect";
+import { makeStaffTabChecker, getStaffTabsFor } from "../../utils/staffTabAccess";
 import { FaBars } from "react-icons/fa";
 import { AlertTriangle, CircleHelp, Settings as SettingsIcon } from "lucide-react";
 import InternalNotificationBell from "../InternalNotificationBell.jsx";
@@ -136,30 +137,14 @@ function MinimalPlaceholder({ title, subtitle }) {
   );
 }
 
-// Read once per render, not cached — admin_login_data is written fresh by
-// DepartmentRouteGuard on every route verify.
-function getStaffCashierTabs() {
-  if (localStorage.getItem("auth_kind") !== "staff") return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
-    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
-    return perms.filter((p) => CASHIER_TAB_IDS.includes(p));
-  } catch {
-    return [];
-  }
-}
-
 export default function Cashier() {
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const staffCashierTabs = isStaffLogin ? getStaffCashierTabs() : [];
-  // Empty staffCashierTabs means "every tab" (unnarrowed) -- same convention
-  // as InventoryManagement.jsx's hasInventoryTab.
-  const hasCashierTab = (tabId) => !isStaffLogin || staffCashierTabs.length === 0 || staffCashierTabs.includes(tabId);
+  const hasCashierTab = makeStaffTabChecker("Cashier", CASHIER_TAB_IDS);
 
   const [active, setActive] = useState(() => {
     // A narrowed staff login that doesn't have "dashboard" would otherwise
     // land on it and immediately see the "not available" page -- start them
     // on the first tab they actually have instead.
+    const staffCashierTabs = getStaffTabsFor("Cashier", CASHIER_TAB_IDS);
     if (staffCashierTabs.length > 0 && !staffCashierTabs.includes("dashboard")) {
       return staffCashierTabs[0];
     }

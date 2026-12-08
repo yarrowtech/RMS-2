@@ -2,6 +2,7 @@
 
 import React, { Suspense, useMemo, useState, useEffect, useRef } from "react";
 import { logoutOrReturnToDepartmentSelector } from "../../utils/authRedirect";
+import { makeStaffTabChecker } from "../../utils/staffTabAccess";
 import { FaBars, FaCog, FaQuestionCircle } from "react-icons/fa";
 import InternalNotificationBell from "../InternalNotificationBell.jsx";
 import InternalChatPanel from "../InternalChatPanel.jsx";
@@ -159,13 +160,10 @@ export default function InventoryManagement() {
   // admin account (HQ or store) is never narrowed this way — only a STAFF
   // JWT role gets this treatment, and only when they actually ticked
   // specific tabs; leaving all unticked means "every tab," same as today.
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const INVENTORY_TAB_IDS = [
+  const hasInventoryTab = makeStaffTabChecker("Inventory", [
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
     "grn.grc", "grn.grn", "grn.supplierReturn",
-  ];
-  const staffInventoryTabs = isStaffLogin ? cachedPermissions.filter((p) => INVENTORY_TAB_IDS.includes(p)) : [];
-  const hasInventoryTab = (tabId) => !isStaffLogin || staffInventoryTabs.length === 0 || staffInventoryTabs.includes(tabId);
+  ]);
   // Store admin lands on Store Stock. HQ admin lands on Dashboard Summary —
   // unless sessionStorage has a tab saved for THIS identity (same store/HQ
   // login), in which case a refresh stays on that tab instead of bouncing

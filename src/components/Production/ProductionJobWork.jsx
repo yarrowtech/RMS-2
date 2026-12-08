@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Settings, ArrowLeft } from "lucide-react";
 import { API_BASE_URL, FRONTEND_BASE_URL } from "../../config/api.js";
 import { logoutOrReturnToDepartmentSelector } from "../../utils/authRedirect.js";
+import { makeStaffTabChecker, getStaffTabsFor } from "../../utils/staffTabAccess";
 import { downloadFabricSheetCsv, downloadFabricSheetExcel, downloadFabricSheetPdf } from "../../utils/fabricSheetExport.js";
 import { Modal, Field, CreateFabricPOModal } from "../shared/FabricBuyingCart.jsx";
 import FabricThemesSection from "../Mbuyer/FabricThemes.jsx";
@@ -130,16 +131,6 @@ const WORKFLOW_STEPS = [
 // gated, same convention as every other department.
 const PRODUCTION_TAB_IDS = WORKFLOW_STEPS.map((s) => s.key);
 
-function getStaffProductionTabs() {
-  if (localStorage.getItem("auth_kind") !== "staff") return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
-    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
-    return perms.filter((p) => PRODUCTION_TAB_IDS.includes(p));
-  } catch {
-    return [];
-  }
-}
 
 function StaffNoAccess({ label }) {
   return (
@@ -335,16 +326,13 @@ export default function ProductionJobWork() {
   const [sheetDownload, setSheetDownload] = useState(null); // { meta, items } once a Fabric PO is created
   const [addonStatus, setAddonStatus] = useState(null); // { enabled, request } — null while checking
   const [addonChecking, setAddonChecking] = useState(true);
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const staffProductionTabs = isStaffLogin ? getStaffProductionTabs() : [];
-  // Empty staffProductionTabs means "every step" (unnarrowed) -- same
-  // convention as InventoryManagement.jsx's hasInventoryTab.
-  const hasProductionTab = (stepKey) => !isStaffLogin || staffProductionTabs.length === 0 || staffProductionTabs.includes(stepKey);
+  const hasProductionTab = makeStaffTabChecker("Production & Job Work", PRODUCTION_TAB_IDS);
 
   const [activeStep, setActiveStep] = useState(() => {
     // A narrowed staff login that doesn't have "overview" would otherwise
     // land on it and immediately see the "not available" page -- start them
     // on the first step they actually have instead.
+    const staffProductionTabs = getStaffTabsFor("Production & Job Work", PRODUCTION_TAB_IDS);
     if (staffProductionTabs.length > 0 && !staffProductionTabs.includes("overview")) {
       return staffProductionTabs[0];
     }

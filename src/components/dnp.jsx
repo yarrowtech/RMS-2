@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, BookOpen, CheckCircle2, ClipboardCheck, Factory, FileText, Gauge, Image as ImageIcon, LayoutDashboard, LayoutGrid, List, LogOut, Menu, MessageSquare, Package, Palette, Plus, RefreshCw, Ruler, Search, Send, Settings, TrendingUp, X } from "lucide-react";
 import { API_BASE_URL } from "../config/api.js";
 import { logoutOrReturnToDepartmentSelector, getAdminName, getAdminScope, getStoreName } from "../utils/authRedirect.js";
+import { makeStaffTabChecker, getStaffTabsFor } from "../utils/staffTabAccess";
 import TechPackLibrary from "./Production/TechPackLibrary.jsx";
 import AdminSettings from "./Admin/AdminSettings.jsx";
 import InternalNotificationBell from "./InternalNotificationBell.jsx";
@@ -22,16 +23,6 @@ const TABS = [
 // gated, same convention as every other department.
 const DESIGN_TAB_IDS = TABS.map(([id]) => id);
 
-function getStaffDesignTabs() {
-  if (localStorage.getItem("auth_kind") !== "staff") return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
-    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
-    return perms.filter((p) => DESIGN_TAB_IDS.includes(p));
-  } catch {
-    return [];
-  }
-}
 
 function StaffNoAccess({ label }) {
   return (
@@ -369,16 +360,13 @@ function PromptDialog({spec,onClose}){
 }
 
 export default function DesignPattern(){
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const staffDesignTabs = isStaffLogin ? getStaffDesignTabs() : [];
-  // Empty staffDesignTabs means "every tab" (unnarrowed) -- same convention
-  // as InventoryManagement.jsx's hasInventoryTab.
-  const hasDesignTab = (tabId) => !isStaffLogin || staffDesignTabs.length === 0 || staffDesignTabs.includes(tabId);
+  const hasDesignTab = makeStaffTabChecker("Design & Pattern", DESIGN_TAB_IDS);
 
   const [active,setActive]=useState(() => {
     // A narrowed staff login that doesn't have "dashboard" would otherwise
     // land on it and immediately see the "not available" page -- start them
     // on the first tab they actually have instead.
+    const staffDesignTabs = getStaffTabsFor("Design & Pattern", DESIGN_TAB_IDS);
     if (staffDesignTabs.length > 0 && !staffDesignTabs.includes("dashboard")) {
       return staffDesignTabs[0];
     }

@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { apiUrl } from "../../config/api.js";
 import { logoutOrReturnToDepartmentSelector } from "../../utils/authRedirect";
+import { makeStaffTabChecker, getStaffTabsFor } from "../../utils/staffTabAccess";
 import FinancePaymentReconciliation from "./FinancePaymentReconciliation.jsx";
 import FinanceCreditorAccounts from "./FinanceCreditorAccounts.jsx";
 import FinanceCashBankOpenings from "./FinanceCashBankOpenings.jsx";
@@ -46,16 +47,6 @@ const navItems = [
 // convention as every other department.
 const FINANCE_TAB_IDS = navItems.map((item) => item.id);
 
-function getStaffFinanceTabs() {
-  if (localStorage.getItem("auth_kind") !== "staff") return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
-    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
-    return perms.filter((p) => FINANCE_TAB_IDS.includes(p));
-  } catch {
-    return [];
-  }
-}
 
 function StaffNoAccess({ label }) {
   return <div className="m-6 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
@@ -146,16 +137,13 @@ function PaymentForm({ invoice, onClose, onSaved }) {
 }
 
 export default function FinanceWorkspace() {
-  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
-  const staffFinanceTabs = isStaffLogin ? getStaffFinanceTabs() : [];
-  // Empty staffFinanceTabs means "every tab" (unnarrowed) -- same
-  // convention as InventoryManagement.jsx's hasInventoryTab.
-  const hasFinanceTab = (tabId) => !isStaffLogin || staffFinanceTabs.length === 0 || staffFinanceTabs.includes(tabId);
+  const hasFinanceTab = makeStaffTabChecker("Finance", FINANCE_TAB_IDS);
 
   const [active, setActive] = useState(() => {
     // A narrowed staff login that doesn't have "dashboard" would otherwise
     // land on it and immediately see the "not available" page -- start them
     // on the first tab they actually have instead.
+    const staffFinanceTabs = getStaffTabsFor("Finance", FINANCE_TAB_IDS);
     if (staffFinanceTabs.length > 0 && !staffFinanceTabs.includes("dashboard")) {
       return staffFinanceTabs[0];
     }

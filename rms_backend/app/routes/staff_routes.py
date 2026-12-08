@@ -77,13 +77,14 @@ async def staff_login(request: Request, req: StaffLoginRequest):
     await staff_users_collection.update_one({"_id": staff["_id"]}, {"$set": {"last_login": datetime.utcnow()}})
 
     return {
-        "access_token": token,
-        "role":         "STAFF",
-        "department":   staff.get("department", ""),
-        "name":         staff.get("name") or staff.get("username", ""),
-        "store_id":     staff.get("store_id", ""),
-        "store_name":   staff.get("store_name", ""),
-        "permissions":  staff.get("permissions", []),
+        "access_token":         token,
+        "role":                 "STAFF",
+        "department":           staff.get("department", ""),
+        "secondary_department": staff.get("secondary_department", ""),
+        "name":                 staff.get("name") or staff.get("username", ""),
+        "store_id":             staff.get("store_id", ""),
+        "store_name":           staff.get("store_name", ""),
+        "permissions":          staff.get("permissions", []),
     }
 
 
@@ -97,16 +98,24 @@ class StaffCreateRequest(BaseModel):
     password: str
     store_id: str
     department: str = ""
+    secondary_department: str = ""
     permissions: List[str] = Field(default_factory=list)
 
 
-def _assert_can_manage_staff(ctx: Dict[str, Any], target_store_id: str, requested_permissions: List[str], target_department: str) -> None:
+def _assert_can_manage_staff(
+    ctx: Dict[str, Any],
+    target_store_id: str,
+    requested_permissions: List[str],
+    target_departments: List[str],
+) -> None:
     """HQ admins may create a staff login for any store in their tenant and
     grant any permission (HQ is unrestricted by design in this codebase --
     see get_hq_tenant's own docstring). A store/department admin may only
     create one for their OWN store, and only grant permissions that are a
     subset of permissions they themselves hold -- never more than they
-    have."""
+    have. `target_departments` covers both the primary and (if any) the
+    secondary department -- a scoped admin can't grant either one outside
+    their own managed departments."""
     if ctx["scope"] == "hq":
         return
     if ctx["scope"] not in ("store", "branch") or not ctx.get("store_id"):
@@ -121,8 +130,11 @@ def _assert_can_manage_staff(ctx: Dict[str, Any], target_store_id: str, requeste
             detail=f"You cannot grant permissions you do not hold yourself: {', '.join(sorted(extra))}",
         )
     own_departments = set(ctx.get("_managed_departments") or [])
-    if target_department and own_departments and target_department not in own_departments:
-        raise HTTPException(status_code=403, detail="You can only create staff logins within your own department.")
+    target_departments = [d for d in target_departments if d]
+    if target_departments and own_departments:
+        extra_depts = [d for d in target_departments if d not in own_departments]
+        if extra_depts:
+            raise HTTPException(status_code=403, detail="You can only create staff logins within your own department.")
 
 
 def _staff_scope_filter(ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -147,38 +159,43 @@ async def create_staff_user(payload: StaffCreateRequest, ctx: Dict[str, Any] = D
     if not store:
         raise HTTPException(status_code=404, detail="Store not found for this tenant.")
 
-    _assert_can_manage_staff(ctx, payload.store_id, payload.permissions, payload.department)
+    if payload.secondary_department and payload.secondary_department == payload.department:
+        raise HTTPException(status_code=400, detail="Secondary department must be different from the primary department.")
+
+    _assert_can_manage_staff(ctx, payload.store_id, payload.permissions, [payload.department, payload.secondary_department])
 
     existing = await staff_users_collection.find_one({"username": username})
     if existing:
         raise HTTPException(status_code=409, detail="That username is already taken -- try adding your store initials.")
 
     doc = {
-        "tenant_id":       ctx["tenant_id"],
-        "store_id":        payload.store_id,
-        "store_name":      store.get("name", ""),
-        "store_type":      store.get("type", ""),
-        "scope":           "store",
-        "department":      payload.department or ctx.get("department", ""),
-        "name":            payload.name.strip(),
-        "username":        username,
-        "hashed_password": hash_password(payload.password),
-        "permissions":      payload.permissions,
-        "status":          "ACTIVE",
-        "created_by":      ctx.get("admin_id"),
-        "created_at":      datetime.utcnow(),
-        "updated_at":      datetime.utcnow(),
+        "tenant_id":            ctx["tenant_id"],
+        "store_id":             payload.store_id,
+        "store_name":           store.get("name", ""),
+        "store_type":           store.get("type", ""),
+        "scope":                "store",
+        "department":           payload.department or ctx.get("department", ""),
+        "secondary_department": payload.secondary_department or "",
+        "name":                 payload.name.strip(),
+        "username":             username,
+        "hashed_password":      hash_password(payload.password),
+        "permissions":          payload.permissions,
+        "status":               "ACTIVE",
+        "created_by":           ctx.get("admin_id"),
+        "created_at":           datetime.utcnow(),
+        "updated_at":           datetime.utcnow(),
     }
     result = await staff_users_collection.insert_one(doc)
     return {
-        "id":          str(result.inserted_id),
-        "name":        doc["name"],
-        "username":    doc["username"],
-        "store_id":    doc["store_id"],
-        "store_name":  doc["store_name"],
-        "department":  doc["department"],
-        "permissions": doc["permissions"],
-        "status":      doc["status"],
+        "id":                   str(result.inserted_id),
+        "name":                 doc["name"],
+        "username":             doc["username"],
+        "store_id":             doc["store_id"],
+        "store_name":           doc["store_name"],
+        "department":           doc["department"],
+        "secondary_department": doc["secondary_department"],
+        "permissions":          doc["permissions"],
+        "status":               doc["status"],
     }
 
 
@@ -188,21 +205,24 @@ async def list_staff_users(ctx: Dict[str, Any] = Depends(get_tenant)):
     out = []
     async for s in cursor:
         out.append({
-            "id":          str(s["_id"]),
-            "name":        s.get("name", ""),
-            "username":    s.get("username", ""),
-            "store_id":    s.get("store_id", ""),
-            "store_name":  s.get("store_name", ""),
-            "department":  s.get("department", ""),
-            "permissions": s.get("permissions", []),
-            "status":      s.get("status", "ACTIVE"),
-            "last_login":  s.get("last_login"),
+            "id":                   str(s["_id"]),
+            "name":                 s.get("name", ""),
+            "username":             s.get("username", ""),
+            "store_id":             s.get("store_id", ""),
+            "store_name":           s.get("store_name", ""),
+            "department":           s.get("department", ""),
+            "secondary_department": s.get("secondary_department", ""),
+            "permissions":          s.get("permissions", []),
+            "status":               s.get("status", "ACTIVE"),
+            "last_login":           s.get("last_login"),
         })
     return out
 
 
 class StaffPermissionsUpdate(BaseModel):
     permissions: List[str]
+    # None = leave the secondary department unchanged; "" = clear it.
+    secondary_department: Optional[str] = None
 
 
 @router.patch("/staff-users/{staff_id}/permissions")
@@ -210,12 +230,17 @@ async def update_staff_permissions(staff_id: str, payload: StaffPermissionsUpdat
     staff = await staff_users_collection.find_one({"_id": ObjectId(staff_id), **_staff_scope_filter(ctx)})
     if not staff:
         raise HTTPException(status_code=404, detail="Staff login not found.")
-    _assert_can_manage_staff(ctx, staff["store_id"], payload.permissions, staff.get("department", ""))
+
+    secondary_department = staff.get("secondary_department", "") if payload.secondary_department is None else payload.secondary_department
+    if secondary_department and secondary_department == staff.get("department", ""):
+        raise HTTPException(status_code=400, detail="Secondary department must be different from the primary department.")
+
+    _assert_can_manage_staff(ctx, staff["store_id"], payload.permissions, [staff.get("department", ""), secondary_department])
     await staff_users_collection.update_one(
         {"_id": staff["_id"]},
-        {"$set": {"permissions": payload.permissions, "updated_at": datetime.utcnow()}},
+        {"$set": {"permissions": payload.permissions, "secondary_department": secondary_department, "updated_at": datetime.utcnow()}},
     )
-    return {"message": "Permissions updated", "permissions": payload.permissions}
+    return {"message": "Permissions updated", "permissions": payload.permissions, "secondary_department": secondary_department}
 
 
 class StaffStatusUpdate(BaseModel):

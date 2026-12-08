@@ -87,10 +87,22 @@ CRM_TAB_PERMISSIONS = {
 
 
 def admin_crm_tabs(ctx: Dict[str, Any]) -> Optional[set]:
-    """None means unrestricted (every tab). A set means only those tabs."""
+    """None means unrestricted (every tab). A set means only those tabs.
+
+    Customer CRM may be a staff login's PRIMARY department (bare permission
+    ids, unchanged since before secondary departments existed) or its
+    SECONDARY one, where tab ids are namespaced "sec::..." -- see
+    staffTabAccess.js for why. ctx["department"] is always the primary
+    department regardless of which one the frontend is currently showing."""
     if ctx.get("scope") == "hq":
         return None
-    permissions = set(ctx.get("_permissions") or [])
+    is_secondary = bool(ctx.get("_is_staff")) and ctx.get("department") != "Customer CRM"
+    prefix = "sec::" if is_secondary else ""
+    raw = set(ctx.get("_permissions") or [])
+    permissions = {
+        p[len(prefix):] for p in raw
+        if (p.startswith(prefix) if prefix else not p.startswith("sec::"))
+    }
     granted = {tab for tab, perm in CRM_TAB_PERMISSIONS.items() if perm in permissions}
     return granted or None
 
