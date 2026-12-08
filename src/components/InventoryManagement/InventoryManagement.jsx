@@ -166,10 +166,22 @@ export default function InventoryManagement() {
   ];
   const staffInventoryTabs = isStaffLogin ? cachedPermissions.filter((p) => INVENTORY_TAB_IDS.includes(p)) : [];
   const hasInventoryTab = (tabId) => !isStaffLogin || staffInventoryTabs.length === 0 || staffInventoryTabs.includes(tabId);
-  // Store admin lands on Store Stock. HQ admin lands on Dashboard Summary.
-  const [active, setActive] = useState(
-    isStore ? "stock.storeStock" : "dashboard.summary"
-  );
+  // Store admin lands on Store Stock. HQ admin lands on Dashboard Summary —
+  // unless sessionStorage has a tab saved for THIS identity (same store/HQ
+  // login), in which case a refresh stays on that tab instead of bouncing
+  // back to the default. sessionStorage (not localStorage) so a closed tab
+  // doesn't leak a stale page into a future, possibly different, login.
+  const ACTIVE_TAB_KEY = "inv_active_tab";
+  const [active, setActive] = useState(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(ACTIVE_TAB_KEY) || "null");
+      const key = `${storeId || ""}|${isHQ ? "hq" : "store"}`;
+      if (saved && saved.identityKey === key && saved.tab) return saved.tab;
+    } catch {
+      // ignore malformed/unavailable sessionStorage
+    }
+    return isStore ? "stock.storeStock" : "dashboard.summary";
+  });
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [drawerOpen, setDrawerOpen]                 = useState(false);
 
@@ -193,6 +205,16 @@ export default function InventoryManagement() {
       setActive(isStore ? "stock.storeStock" : "dashboard.summary");
     }
   }, [identityKey, isStore]);
+
+  // Persist the current tab per-identity so a page refresh (or hot-reload)
+  // reopens the same tab instead of falling back to the dashboard.
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(ACTIVE_TAB_KEY, JSON.stringify({ identityKey, tab: active }));
+    } catch {
+      // ignore unavailable sessionStorage (e.g. private browsing limits)
+    }
+  }, [active, identityKey]);
 
   const pageTitle = useMemo(() => labelFromKey(active, storeName), [active, storeName]);
   const handleLogout = () => logoutOrReturnToDepartmentSelector();
