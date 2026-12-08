@@ -236,6 +236,19 @@ async def scan_item(
         raise HTTPException(status_code=400, detail="Barcode is required.")
 
     info = await _lookup_product(ctx["tenant_id"], barcode)
+    if not info:
+        # Blocked here rather than let through as an "unlisted" line and
+        # caught later at posting -- a barcode with no Product Master match
+        # is almost always a mis-scan/damaged barcode or a product that was
+        # never set up, not real stock. Catching it the instant it's
+        # scanned means the counter fixes it (rescan, or check the barcode)
+        # while they're still standing in front of the item, instead of
+        # discovering a nameless, SKU-less adjustment line only once the
+        # whole session is posted.
+        raise HTTPException(
+            status_code=404,
+            detail=f"Barcode '{barcode}' was not found in the Product Master. Add it to the catalogue first, or rescan -- it may be mis-scanned/damaged.",
+        )
     _check_scope(session, info)
     system_qty = await _system_qty(ctx["tenant_id"], session.get("store_id"), barcode)
 
@@ -324,7 +337,13 @@ async def import_counts(
             continue
 
         if not info:
+            # Same rule as a live scan (see scan_item) -- a barcode with no
+            # Product Master match never becomes a new line, listed or not.
+            # Unlike the live scan it can't raise and stop the whole sheet
+            # mid-upload, so it's skipped and reported back instead, same
+            # convention as skipped_out_of_scope above.
             unlisted_barcodes.append(bc)
+            continue
         system_qty = await _system_qty(ctx["tenant_id"], session.get("store_id"), bc)
         doc = {
             "session_id": session_id, "tenant_id": ctx["tenant_id"], "barcode": bc,
@@ -332,7 +351,7 @@ async def import_counts(
             "division": info.get("division", ""), "section": info.get("section", ""), "department": info.get("department", ""),
             "system_qty": system_qty, "counted_qty": row.counted_qty,
             "counted_by": ctx.get("admin_name", ""), "counted_at": datetime.utcnow(),
-            "unlisted": not bool(info),
+            "unlisted": False,
         }
         await stock_take_lines_collection.insert_one(doc)
         imported += 1
