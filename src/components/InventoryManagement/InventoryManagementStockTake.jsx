@@ -1,6 +1,7 @@
 import { API_BASE_URL as APP_API_URL } from "../../config/api.js";
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
   FaBarcode, FaPlus, FaCheckCircle, FaTimesCircle, FaBan,
   FaClipboardCheck, FaSyncAlt, FaTrash, FaHistory, FaSearch, FaFileUpload,
@@ -669,7 +670,7 @@ export default function InventoryManagementStockTake() {
         />
       )}
 
-      {showNotCounted && (
+      {showNotCounted && createPortal(
         <div className="fixed inset-0 z-[300] bg-black/50 flex items-center justify-center p-4" onClick={() => setShowNotCounted(false)}>
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-sm font-bold text-slate-800 mb-1">Not counted yet</h3>
@@ -715,7 +716,8 @@ export default function InventoryManagementStockTake() {
               <button onClick={() => setShowNotCounted(false)} className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition">Close</button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
