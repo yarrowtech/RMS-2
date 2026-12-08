@@ -5,9 +5,14 @@ import { ReportHeader, StatTile, SectionCard, EmptyState, LoadingState, ErrorSta
 import { fetchReport, fmtNum, SERIES, STATUS, GRID, MUTED } from "./reportUtils.js";
 
 const STATUS_COLOR = { "In Stock": STATUS.good, "Low Stock": STATUS.warning, "Out of Stock": STATUS.critical };
+const STATUS_OPTIONS = ["In Stock", "Low Stock", "Out of Stock"];
 
-export default function InventoryManagementWareHouseWizeStock() {
-  const [warehouse, setWarehouse] = useState("");
+// initialWarehouse/initialStatus let a caller (e.g. the dashboard's "Stock by
+// Store" cards or Low/Out-of-Stock panels) drill straight into a pre-filtered
+// view of this report instead of landing on the unfiltered "All" state.
+export default function InventoryManagementWareHouseWizeStock({ initialWarehouse = "", initialStatus = "" } = {}) {
+  const [warehouse, setWarehouse] = useState(initialWarehouse);
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [search, setSearch] = useState("");
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -32,7 +37,11 @@ export default function InventoryManagementWareHouseWizeStock() {
     return () => { cancelled = true; };
   }, [warehouse, search]);
 
-  const rows = useMemo(() => payload?.data || [], [payload]);
+  const allRows = useMemo(() => payload?.data || [], [payload]);
+  const rows = useMemo(
+    () => (statusFilter ? allRows.filter((r) => r.status === statusFilter) : allRows),
+    [allRows, statusFilter]
+  );
   const summary = payload?.summary || { warehouses: [], by_warehouse: [] };
 
   const totalQty = useMemo(() => summary.by_warehouse.reduce((s, w) => s + w.qty, 0), [summary.by_warehouse]);
@@ -52,6 +61,7 @@ export default function InventoryManagementWareHouseWizeStock() {
 
       <div className="mb-5 flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-3">
         <FilterSelect label="Warehouse" value={warehouse} onChange={setWarehouse} options={summary.warehouses} />
+        <FilterSelect label="Status" value={statusFilter} onChange={setStatusFilter} options={STATUS_OPTIONS} />
         <label className="text-xs">
           <span className="mb-1 block font-bold text-slate-500">Search</span>
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Item, SKU, barcode…" className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs" />

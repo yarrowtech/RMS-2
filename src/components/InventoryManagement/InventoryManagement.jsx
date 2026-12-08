@@ -219,13 +219,31 @@ export default function InventoryManagement() {
   const pageTitle = useMemo(() => labelFromKey(active, storeName), [active, storeName]);
   const handleLogout = () => logoutOrReturnToDepartmentSelector();
 
+  // Drill-down context carried alongside `active` — e.g. clicking a store
+  // card or a "Low Stock" row on the dashboard jumps to a report tab
+  // *pre-filtered* to that store/status instead of landing on it blank.
+  // Cleared automatically whenever the user picks a DIFFERENT tab from the
+  // sidebar so a stale filter never lingers on an unrelated visit.
+  const [navContext, setNavContext] = useState(null);
+  const navigateTo = (tab, context = null) => {
+    setNavContext(context);
+    setActive(tab);
+  };
+  // Sidebar picks always clear any drill-down context from a dashboard click —
+  // otherwise a filter from an earlier drill-down could silently leak into an
+  // unrelated tab the user opens next.
+  const setActiveFromSidebar = (tab) => {
+    setNavContext(null);
+    setActive(tab);
+  };
+
   // ── Page renderer ──────────────────────────────────────────────────────────
   const renderPage = () => {
     switch (active) {
 
       // ── DASHBOARD (HQ only) ───────────────────────────────────────────────
       case "dashboard.summary":
-        return isHQ ? <InventoryManagementStockSummeryOverview /> : <HQOnly />;
+        return isHQ ? <InventoryManagementStockSummeryOverview onNavigate={navigateTo} /> : <HQOnly />;
       case "dashboard.aging":
         return isHQ ? <InventoryManagemntExpiryAgingItems /> : <HQOnly />;
 
@@ -290,7 +308,16 @@ export default function InventoryManagement() {
       case "reports.dailyMovement":
         return <InventoryManagementDailyStockMovement />;
       case "reports.warehouseWise":
-        return <InventoryManagementWareHouseWizeStock />;
+        // Keyed on the drill-down context so clicking a DIFFERENT store/status
+        // card while already on this tab remounts it with the new filter —
+        // initialWarehouse/initialStatus only seed state on first mount.
+        return (
+          <InventoryManagementWareHouseWizeStock
+            key={`${navContext?.warehouse || ""}|${navContext?.status || ""}`}
+            initialWarehouse={navContext?.warehouse || ""}
+            initialStatus={navContext?.status || ""}
+          />
+        );
       case "reports.poGrnVariance":
         return <InventoryManagementPoGrnVariance />;
       case "reports.stockVarianceTrend":
@@ -349,7 +376,7 @@ export default function InventoryManagement() {
           <InventoryManagementSidebar
             mode="desktop"
             active={active}
-            setActive={setActive}
+            setActive={setActiveFromSidebar}
             onLogout={handleLogout}
             title="RMS"
             subtitle={isStore ? `Store: ${storeName}` : "Inventory Department"}
@@ -376,7 +403,7 @@ export default function InventoryManagement() {
               <InventoryManagementSidebar
                 mode="drawer"
                 active={active}
-                setActive={(k) => { setActive(k); setDrawerOpen(false); }}
+                setActive={(k) => { setActiveFromSidebar(k); setDrawerOpen(false); }}
                 onLogout={handleLogout}
                 title="RMS"
                 subtitle={isStore ? `Store: ${storeName}` : "Inventory Department"}

@@ -25,21 +25,27 @@ function MiniBar({ value, max, color }) {
 }
 
 /* ─── KPI Card ─── */
-function KpiCard({ label, value, sub, icon, accent, delay = 0 }) {
+function KpiCard({ label, value, sub, icon, accent, delay = 0, onClick }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => { const t = setTimeout(() => setVisible(true), delay); return () => clearTimeout(t); }, [delay]);
   return (
-    <div style={{
-      background: "linear-gradient(135deg, #0F1923 0%, #111D28 100%)",
-      border: `1px solid ${accent}30`,
-      borderRadius: 16,
-      padding: "20px 22px",
-      position: "relative",
-      overflow: "hidden",
-      opacity: visible ? 1 : 0,
-      transform: visible ? "translateY(0)" : "translateY(12px)",
-      transition: "opacity 0.5s ease, transform 0.5s ease",
-    }}>
+    <div
+      onClick={onClick}
+      style={{
+        background: "linear-gradient(135deg, #0F1923 0%, #111D28 100%)",
+        border: `1px solid ${accent}30`,
+        borderRadius: 16,
+        padding: "20px 22px",
+        position: "relative",
+        overflow: "hidden",
+        opacity: visible ? 1 : 0,
+        transform: visible ? "translateY(0)" : "translateY(12px)",
+        transition: "opacity 0.5s ease, transform 0.5s ease",
+        cursor: onClick ? "pointer" : "default",
+      }}
+      onMouseEnter={onClick ? (e) => { e.currentTarget.style.borderColor = `${accent}80`; } : undefined}
+      onMouseLeave={onClick ? (e) => { e.currentTarget.style.borderColor = `${accent}30`; } : undefined}
+    >
       {/* Accent glow */}
       <div style={{ position: "absolute", top: 0, right: 0, width: 80, height: 80, borderRadius: "0 16px 0 80px", background: `${accent}12` }} />
 
@@ -207,7 +213,7 @@ function TopValueRow({ item, rank, max }) {
 }
 
 /* ─── Panel wrapper ─── */
-function Panel({ title, sub, icon, children, accent = "#00D4FF", delay = 0 }) {
+function Panel({ title, sub, icon, children, accent = "#00D4FF", delay = 0, onViewAll }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => { const t = setTimeout(() => setVisible(true), delay); return () => clearTimeout(t); }, [delay]);
   return (
@@ -223,10 +229,22 @@ function Panel({ title, sub, icon, children, accent = "#00D4FF", delay = 0 }) {
         <div style={{ width: 28, height: 28, borderRadius: 8, background: `${accent}20`, border: `1px solid ${accent}40`, display: "flex", alignItems: "center", justifyContent: "center", color: accent, fontSize: 12, flexShrink: 0 }}>
           {icon}
         </div>
-        <div>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: "#C8D8E4", letterSpacing: "0.3px" }}>{title}</div>
           {sub && <div style={{ fontSize: 10, color: "#4A6070", marginTop: 1 }}>{sub}</div>}
         </div>
+        {onViewAll && (
+          <button
+            onClick={onViewAll}
+            style={{
+              flexShrink: 0, background: `${accent}15`, border: `1px solid ${accent}40`,
+              color: accent, fontSize: 10, fontWeight: 700, borderRadius: 8,
+              padding: "5px 10px", cursor: "pointer",
+            }}
+          >
+            View all →
+          </button>
+        )}
       </div>
       <div style={{ padding: "16px 20px" }}>{children}</div>
     </div>
@@ -234,7 +252,10 @@ function Panel({ title, sub, icon, children, accent = "#00D4FF", delay = 0 }) {
 }
 
 /* ═══════════════════════════════════════════════════════════════ */
-export default function InventoryDashboard() {
+export default function InventoryDashboard({ onNavigate } = {}) {
+  // Falls back to a no-op so this dashboard still renders fine standalone
+  // (e.g. in isolation/tests) when no onNavigate prop is passed in.
+  const go = (tab, context) => { if (typeof onNavigate === "function") onNavigate(tab, context); };
   const [data,      setData]      = useState(null);
   const [loading,   setLoading]   = useState(true);
   const [error,     setError]     = useState(null);
@@ -334,14 +355,14 @@ export default function InventoryDashboard() {
         <>
           {/* ── KPI Grid ── */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 20 }}>
-            <KpiCard label="Total SKUs"        value={fmt(kpis.total_skus)}     sub="across all divisions"              icon={<FaBoxes />}             accent="#00D4FF" delay={0} />
-            <KpiCard label="Stock Value"        value={fmtV(kpis.total_value)}   sub="at cost price"                     icon={<FaChartBar />}           accent="#7C3AED" delay={60} />
-            <KpiCard label="In Stock"           value={fmt(kpis.in_stock)}       sub={`${fmt(kpis.low_stock)} low stock`} icon={<FaArrowUp />}           accent="#10B981" delay={120} />
-            <KpiCard label="Out of Stock"       value={fmt(kpis.out_of_stock)}   sub="need restocking"                   icon={<FaSnowflake />}          accent="#EF4444" delay={180} />
-            <KpiCard label="GRNs This Month"    value={fmt(kpis.grn_this_month)} sub="posted inward"                     icon={<FaTruck />}              accent="#F59E0B" delay={240} />
-            <KpiCard label="Adjustments"        value={fmt(kpis.adj_this_month)} sub="this month"                        icon={<FaExchangeAlt />}         accent="#EC4899" delay={300} />
-            <KpiCard label="Damage / Returns"   value={fmt(kpis.dmg_this_month)} sub="this month"                        icon={<FaExclamationTriangle />} accent="#F97316" delay={360} />
-            <KpiCard label="Low Stock Alerts"   value={fmt(kpis.low_stock)}      sub="action required"                   icon={<FaFire />}               accent="#EAB308" delay={420} />
+            <KpiCard label="Total SKUs"        value={fmt(kpis.total_skus)}     sub="across all divisions"              icon={<FaBoxes />}             accent="#00D4FF" delay={0}   onClick={() => go("stock.currentList")} />
+            <KpiCard label="Stock Value"        value={fmtV(kpis.total_value)}   sub="at cost price"                     icon={<FaChartBar />}           accent="#7C3AED" delay={60}  onClick={() => go("reports.valuation")} />
+            <KpiCard label="In Stock"           value={fmt(kpis.in_stock)}       sub={`${fmt(kpis.low_stock)} low stock`} icon={<FaArrowUp />}           accent="#10B981" delay={120} onClick={() => go("reports.warehouseWise", { status: "In Stock" })} />
+            <KpiCard label="Out of Stock"       value={fmt(kpis.out_of_stock)}   sub="need restocking"                   icon={<FaSnowflake />}          accent="#EF4444" delay={180} onClick={() => go("reports.warehouseWise", { status: "Out of Stock" })} />
+            <KpiCard label="GRNs This Month"    value={fmt(kpis.grn_this_month)} sub="posted inward"                     icon={<FaTruck />}              accent="#F59E0B" delay={240} onClick={() => go("grn.grn")} />
+            <KpiCard label="Adjustments"        value={fmt(kpis.adj_this_month)} sub="this month"                        icon={<FaExchangeAlt />}         accent="#EC4899" delay={300} onClick={() => go("stock.adjustment")} />
+            <KpiCard label="Damage / Returns"   value={fmt(kpis.dmg_this_month)} sub="this month"                        icon={<FaExclamationTriangle />} accent="#F97316" delay={360} onClick={() => go("stock.damagedReturned")} />
+            <KpiCard label="Low Stock Alerts"   value={fmt(kpis.low_stock)}      sub="action required"                   icon={<FaFire />}               accent="#EAB308" delay={420} onClick={() => go("reports.warehouseWise", { status: "Low Stock" })} />
           </div>
 
           {/* ── Row 2: Charts ── */}
@@ -381,7 +402,14 @@ export default function InventoryDashboard() {
               <Panel title="Stock by Store" sub={`On-hand across ${data.store_stock.length} store${data.store_stock.length > 1 ? "s" : ""} · central warehouse shown in the cards above`} icon={<FaWarehouse />} accent="#10B981" delay={280}>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12 }}>
                   {data.store_stock.map((st) => (
-                    <div key={st.store_id || st.store} style={{ background: "#0F1923", border: "1px solid #1E2D3A", borderRadius: 12, padding: "14px 16px" }}>
+                    <div
+                      key={st.store_id || st.store}
+                      onClick={() => go("reports.warehouseWise", { warehouse: st.store })}
+                      title={`View ${st.store}'s stock in detail`}
+                      style={{ background: "#0F1923", border: "1px solid #1E2D3A", borderRadius: 12, padding: "14px 16px", cursor: "pointer", transition: "border-color 0.2s ease" }}
+                      onMouseEnter={(e) => { e.currentTarget.style.borderColor = "#10B98180"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.borderColor = "#1E2D3A"; }}
+                    >
                       <div style={{ fontSize: 13, fontWeight: 700, color: "#F0F4F8", marginBottom: 8 }}>{st.store}</div>
                       <div style={{ display: "flex", gap: 14, marginBottom: 10, flexWrap: "wrap" }}>
                         <div>
@@ -420,7 +448,7 @@ export default function InventoryDashboard() {
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 16 }}>
 
             {/* Low stock alerts */}
-            <Panel title="Low Stock Alerts" sub={`${data.low_stock_items?.length || 0} items need attention`} icon={<FaFire />} accent="#F59E0B" delay={300}>
+            <Panel title="Low Stock Alerts" sub={`${data.low_stock_items?.length || 0} items need attention`} icon={<FaFire />} accent="#F59E0B" delay={300} onViewAll={() => go("reports.warehouseWise", { status: "Low Stock" })}>
               {data.low_stock_items?.length > 0 ? (
                 <div>
                   {data.low_stock_items.map((item, i) => (
@@ -437,7 +465,12 @@ export default function InventoryDashboard() {
               {/* Out of stock section */}
               {data.out_stock_items?.length > 0 && (
                 <>
-                  <div style={{ fontSize: 10, fontWeight: 700, color: "#EF4444", textTransform: "uppercase", letterSpacing: "1px", margin: "16px 0 8px" }}>Out of Stock</div>
+                  <div
+                    onClick={() => go("reports.warehouseWise", { status: "Out of Stock" })}
+                    style={{ cursor: "pointer", fontSize: 10, fontWeight: 700, color: "#EF4444", textTransform: "uppercase", letterSpacing: "1px", margin: "16px 0 8px" }}
+                  >
+                    Out of Stock →
+                  </div>
                   {data.out_stock_items.slice(0, 5).map((item, i) => (
                     <AlertRow key={i} item={item} type="out" />
                   ))}
@@ -446,7 +479,7 @@ export default function InventoryDashboard() {
             </Panel>
 
             {/* Recent movements */}
-            <Panel title="Recent Movements" sub="GRN · Adjustments · Damage" icon={<FaExchangeAlt />} accent="#EC4899" delay={350}>
+            <Panel title="Recent Movements" sub="GRN · Adjustments · Damage" icon={<FaExchangeAlt />} accent="#EC4899" delay={350} onViewAll={() => go("stock.ledger")}>
               {data.recent_movements?.length > 0 ? (
                 data.recent_movements.map((item, i) => <MovementRow key={i} item={item} />)
               ) : (
@@ -457,7 +490,7 @@ export default function InventoryDashboard() {
             </Panel>
 
             {/* Top value SKUs */}
-            <Panel title="Top Value SKUs" sub="Highest inventory value" icon={<FaChartBar />} accent="#00D4FF" delay={400}>
+            <Panel title="Top Value SKUs" sub="Highest inventory value" icon={<FaChartBar />} accent="#00D4FF" delay={400} onViewAll={() => go("reports.valuation")}>
               {data.top_value_items?.length > 0 ? (
                 data.top_value_items.map((item, i) => (
                   <TopValueRow key={i} item={item} rank={i} max={topMax} />
