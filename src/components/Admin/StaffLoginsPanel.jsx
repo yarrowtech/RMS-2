@@ -280,7 +280,7 @@ function DepartmentTabPicker({ department, permissions, onToggle, secondary = fa
           );
         })}
       </div>
-      <p className="mt-1.5 text-[11px] text-slate-400">💡 Hover any tab for what it unlocks. Leave all unticked to allow every {department} tab for this store. Ticking even one narrows this login to only the ticked tabs.</p>
+      <p className="mt-1.5 text-[11px] text-slate-400">💡 Hover any tab for what it unlocks. Ticking a tab limits access to the selected tabs. {department === "Inventory" ? "Discount Manager and Promotions grants also limit access to those tools and any tabs selected here. With none of these selected, every Inventory tab is allowed." : `Leave all unticked to allow every ${department} tab for this store.`}</p>
     </div>
   );
 }

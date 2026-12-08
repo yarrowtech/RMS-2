@@ -2,7 +2,7 @@
 
 import React, { Suspense, useMemo, useState, useEffect, useRef } from "react";
 import { logoutOrReturnToDepartmentSelector } from "../../utils/authRedirect";
-import { makeStaffTabChecker } from "../../utils/staffTabAccess";
+import { getStaffTabsFor } from "../../utils/staffTabAccess";
 import { FaBars, FaCog, FaQuestionCircle } from "react-icons/fa";
 import InternalNotificationBell from "../InternalNotificationBell.jsx";
 import InternalChatPanel from "../InternalChatPanel.jsx";
@@ -160,10 +160,20 @@ export default function InventoryManagement() {
   // admin account (HQ or store) is never narrowed this way — only a STAFF
   // JWT role gets this treatment, and only when they actually ticked
   // specific tabs; leaving all unticked means "every tab," same as today.
-  const hasInventoryTab = makeStaffTabChecker("Inventory", [
+  const inventoryTabIds = [
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
     "grn.grc", "grn.grn", "grn.supplierReturn",
-  ]);
+  ];
+  const selectedInventoryTabs = getStaffTabsFor("Inventory", inventoryTabIds);
+  const isStaff = localStorage.getItem("auth_kind") === "staff";
+  const hasSpecialInventoryGrant = cachedPermissions.includes("discount_manager") || cachedPermissions.includes("promotions_manager");
+  const hasInventoryTab = (tab) => !isStaff ||
+    (selectedInventoryTabs.length === 0 && !hasSpecialInventoryGrant) || selectedInventoryTabs.includes(tab);
+  const defaultTab = isStore
+    ? (hasInventoryTab("stock.storeStock") ? "stock.storeStock"
+      : selectedInventoryTabs.find((tab) => !tab.startsWith("grn.") || canReceiveAtStore)
+        || (canManageDiscounts ? "stock.discounts" : canManagePromotions ? "stock.promotions" : "settings"))
+    : "dashboard.summary";
   // Store admin lands on Store Stock. HQ admin lands on Dashboard Summary —
   // unless sessionStorage has a tab saved for THIS identity (same store/HQ
   // login), in which case a refresh stays on that tab instead of bouncing
@@ -174,11 +184,14 @@ export default function InventoryManagement() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(ACTIVE_TAB_KEY) || "null");
       const key = `${storeId || ""}|${isHQ ? "hq" : "store"}`;
-      if (saved && saved.identityKey === key && saved.tab) return saved.tab;
+      if (saved && saved.identityKey === key && saved.tab &&
+          (!inventoryTabIds.includes(saved.tab) || hasInventoryTab(saved.tab)) &&
+          (saved.tab !== "stock.discounts" || canManageDiscounts) &&
+          (saved.tab !== "stock.promotions" || canManagePromotions)) return saved.tab;
     } catch {
       // ignore malformed/unavailable sessionStorage
     }
-    return isStore ? "stock.storeStock" : "dashboard.summary";
+    return defaultTab;
   });
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [drawerOpen, setDrawerOpen]                 = useState(false);
