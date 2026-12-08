@@ -72,7 +72,13 @@ function SearchableSelect({ value, onChange, options, placeholder, disabled }) {
   );
 }
 
+// A store-scoped login has a store_id cached locally; HQ never does (its
+// sessions run against the central warehouse, store_id blank). Same check
+// InventoryManagement.jsx's own getStoreContext() uses.
+const isHQAdmin = () => !(localStorage.getItem("admin_store_id") || localStorage.getItem("store_id"));
+
 export default function InventoryManagementStockTake() {
+  const isHQ = isHQAdmin();
   const [sessions, setSessions] = useState([]);
   const [activeSession, setActiveSession] = useState(null);
   const [lines, setLines] = useState([]);
@@ -459,7 +465,7 @@ export default function InventoryManagementStockTake() {
                   disabled={posting || lines.length === 0}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition disabled:opacity-60"
                 >
-                  <FaCheckCircle /> {posting ? "Posting…" : `Post (${varianceCount} variance${varianceCount !== 1 ? "s" : ""})`}
+                  <FaCheckCircle /> {posting ? "Posting…" : isHQ ? `Post (${varianceCount} variance${varianceCount !== 1 ? "s" : ""})` : "Post count"}
                 </button>
               </div>
             </div>
@@ -524,15 +530,15 @@ export default function InventoryManagementStockTake() {
                   <th className="text-left px-4 py-3">Product</th>
                   <th className="text-right px-4 py-3">System Qty</th>
                   <th className="text-right px-4 py-3">Counted Qty</th>
-                  <th className="text-right px-4 py-3">Variance</th>
+                  {isHQ && <th className="text-right px-4 py-3">Variance</th>}
                   <th className="px-4 py-3"></th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan={6} className="text-center py-8 text-slate-400">Loading…</td></tr>
+                  <tr><td colSpan={isHQ ? 6 : 5} className="text-center py-8 text-slate-400">Loading…</td></tr>
                 ) : lines.length === 0 ? (
-                  <tr><td colSpan={6} className="text-center py-8 text-slate-400">Scan the first item to begin counting.</td></tr>
+                  <tr><td colSpan={isHQ ? 6 : 5} className="text-center py-8 text-slate-400">Scan the first item to begin counting.</td></tr>
                 ) : lines.map((l) => (
                   <tr key={l.id} className="border-t border-slate-100">
                     <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{l.barcode}</td>
@@ -545,9 +551,11 @@ export default function InventoryManagementStockTake() {
                         className="w-20 text-right rounded-lg border border-slate-200 px-2 py-1 text-sm outline-none focus:border-blue-500"
                       />
                     </td>
-                    <td className={cn("px-4 py-2.5 text-right font-bold", l.variance > 0 ? "text-emerald-600" : l.variance < 0 ? "text-rose-600" : "text-slate-400")}>
-                      {l.variance > 0 ? `+${l.variance}` : l.variance}
-                    </td>
+                    {isHQ && (
+                      <td className={cn("px-4 py-2.5 text-right font-bold", l.variance > 0 ? "text-emerald-600" : l.variance < 0 ? "text-rose-600" : "text-slate-400")}>
+                        {l.variance > 0 ? `+${l.variance}` : l.variance}
+                      </td>
+                    )}
                     <td className="px-4 py-2.5 text-right">
                       <button onClick={() => removeLine(l)} className="text-slate-300 hover:text-rose-500 transition"><FaTrash /></button>
                     </td>
