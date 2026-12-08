@@ -42,6 +42,32 @@ const MENU = [
   { id: "holidays", label: "Holiday Calendar", icon: Plane },
 ];
 
+// Every id a HR staff login's permissions array can hold to narrow which HR
+// tabs it sees -- see StaffLoginsPanel.jsx's DEPARTMENT_TAB_PERMISSIONS.HR.
+// "settings" is never gated, same convention as Inventory/Cashier/Marketing.
+const HR_TAB_IDS = MENU.map((m) => m.id);
+
+function getStaffHrTabs() {
+  if (localStorage.getItem("auth_kind") !== "staff") return [];
+  try {
+    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
+    return perms.filter((p) => HR_TAB_IDS.includes(p));
+  } catch {
+    return [];
+  }
+}
+
+function StaffNoAccess({ label }) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+      <AlertCircle className="mx-auto h-8 w-8 text-rose-500" />
+      <p className="mt-3 font-bold text-slate-800">Not available on this login</p>
+      <p className="mt-1 text-sm text-slate-500">This staff login doesn't have access to {label}. Ask your admin to grant it under Staff Logins.</p>
+    </div>
+  );
+}
+
 const HR_UI_STYLES = `
   .hr-workspace {
     min-height: 100vh;
@@ -1498,7 +1524,21 @@ function HolidaysView({ canManageHolidays }) {
 }
 
 export default function HR() {
-  const [activeSection, setActiveSection] = useState("dashboard");
+  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
+  const staffHrTabs = isStaffLogin ? getStaffHrTabs() : [];
+  // Empty staffHrTabs means "every tab" (unnarrowed) -- same convention as
+  // InventoryManagement.jsx's hasInventoryTab.
+  const hasHrTab = (tabId) => !isStaffLogin || staffHrTabs.length === 0 || staffHrTabs.includes(tabId);
+
+  const [activeSection, setActiveSection] = useState(() => {
+    // A narrowed staff login that doesn't have "dashboard" would otherwise
+    // land on it and immediately see the "not available" page -- start them
+    // on the first tab they actually have instead.
+    if (staffHrTabs.length > 0 && !staffHrTabs.includes("dashboard")) {
+      return staffHrTabs[0];
+    }
+    return "dashboard";
+  });
   const canManageHolidays = getAdminScope() === "hq";
   const isStoreWorkspace = !canManageHolidays;
   const workspaceName = isStoreWorkspace ? (getStoreName() || "Store workspace") : "Head office workspace";
@@ -1508,14 +1548,14 @@ export default function HR() {
 
   const renderContent = () => {
     switch (activeSection) {
-      case "dashboard": return <DashboardView />;
-      case "employees": return <EmployeesView />;
-      case "floor-staff": return <FloorStaffView />;
-      case "tasks": return <TasksView />;
-      case "attendance": return <AttendanceView />;
-      case "leaves": return <LeavesView />;
-      case "salary": return <SalaryView />;
-      case "holidays": return <HolidaysView canManageHolidays={canManageHolidays} />;
+      case "dashboard": return hasHrTab("dashboard") ? <DashboardView /> : <StaffNoAccess label="Overview" />;
+      case "employees": return hasHrTab("employees") ? <EmployeesView /> : <StaffNoAccess label="People" />;
+      case "floor-staff": return hasHrTab("floor-staff") ? <FloorStaffView /> : <StaffNoAccess label="Floor Staff" />;
+      case "tasks": return hasHrTab("tasks") ? <TasksView /> : <StaffNoAccess label="Tasks" />;
+      case "attendance": return hasHrTab("attendance") ? <AttendanceView /> : <StaffNoAccess label="Attendance" />;
+      case "leaves": return hasHrTab("leaves") ? <LeavesView /> : <StaffNoAccess label="Leave Centre" />;
+      case "salary": return hasHrTab("salary") ? <SalaryView /> : <StaffNoAccess label="Payroll" />;
+      case "holidays": return hasHrTab("holidays") ? <HolidaysView canManageHolidays={canManageHolidays} /> : <StaffNoAccess label="Holiday Calendar" />;
       case "settings": return <AdminSettings departmentMode />;
       default: return <DashboardView />;
     }
@@ -1542,7 +1582,7 @@ export default function HR() {
 
         <nav className="mt-6 flex-1 space-y-1.5 overflow-y-auto pr-1">
           <p className="hr-sidebar-note px-3 pb-2 text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">Workspace</p>
-          {MENU.map(({ id, label, icon: Icon }) => (
+          {MENU.filter(({ id }) => hasHrTab(id)).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               onClick={() => setActiveSection(id)}

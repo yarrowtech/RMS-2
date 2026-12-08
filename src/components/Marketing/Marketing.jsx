@@ -129,7 +129,39 @@ function StatCard({ label, value, helper, icon: Icon, emphasis = false }) {
   );
 }
 
+// Every id a Marketing staff login's permissions array can hold to narrow
+// which Marketing tabs it sees -- see StaffLoginsPanel.jsx's
+// DEPARTMENT_TAB_PERMISSIONS.Marketing. "settings" is never gated, same
+// convention as Inventory/Cashier's always-on support/settings.
+const MARKETING_TAB_IDS = ["campaigns", "imc", "calendar", "roi"];
+
+function getStaffMarketingTabs() {
+  if (localStorage.getItem("auth_kind") !== "staff") return [];
+  try {
+    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
+    return perms.filter((p) => MARKETING_TAB_IDS.includes(p));
+  } catch {
+    return [];
+  }
+}
+
+function StaffNoAccess({ label }) {
+  return (
+    <section className="marketing-panel mt-6 p-8 text-center">
+      <p className="font-black text-slate-800">Not available on this login</p>
+      <p className="mt-1 text-sm text-slate-500">This staff login doesn't have access to {label}. Ask your admin to grant it under Staff Logins.</p>
+    </section>
+  );
+}
+
 export default function Marketing() {
+  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
+  const staffMarketingTabs = isStaffLogin ? getStaffMarketingTabs() : [];
+  // Empty staffMarketingTabs means "every tab" (unnarrowed) -- same
+  // convention as InventoryManagement.jsx's hasInventoryTab.
+  const hasMarketingTab = (tabId) => !isStaffLogin || staffMarketingTabs.length === 0 || staffMarketingTabs.includes(tabId);
+
   const [overview, setOverview] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
   const [statusFilter, setStatusFilter] = useState("All");
@@ -143,7 +175,15 @@ export default function Marketing() {
   const [engagementDraft, setEngagementDraft] = useState({ impressions: "", clicks: "", shares: "", source: "" });
   const [feedbackDraft, setFeedbackDraft] = useState({ sentiment: "Positive", source: "", comment: "" });
   const [loggingId, setLoggingId] = useState("");
-  const [activeTab, setActiveTab] = useState("campaigns");
+  const [activeTab, setActiveTab] = useState(() => {
+    // A narrowed staff login that doesn't have "campaigns" would otherwise
+    // land on it and immediately see the "not available" page -- start them
+    // on the first tab they actually have instead.
+    if (staffMarketingTabs.length > 0 && !staffMarketingTabs.includes("campaigns")) {
+      return staffMarketingTabs[0];
+    }
+    return "campaigns";
+  });
   const [redemptionFormFor, setRedemptionFormFor] = useState(null);
   const [redemptionDraft, setRedemptionDraft] = useState({ store_name: "", bill_no: "", customer_ref: "", amount: "", note: "" });
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -176,7 +216,7 @@ export default function Marketing() {
     { id: "imc", label: "IMC Planner", icon: Target, helper: "Integrated campaign plan" },
     { id: "calendar", label: "Offer calendar", icon: CalendarDays, helper: "See upcoming launches" },
     { id: "roi", label: "ROI tracker", icon: BarChart3, helper: "Log sales impact" },
-  ];
+  ].filter((item) => hasMarketingTab(item.id));
 
   const updateForm = (field, value) => setForm((prev) => ({ ...prev, [field]: value }));
 
@@ -395,7 +435,8 @@ export default function Marketing() {
           <StatCard label="Feedback" value={(overview?.feedback?.Positive ?? 0) + (overview?.feedback?.Negative ?? 0) + (overview?.feedback?.Neutral ?? 0)} helper={`${overview?.feedback?.Positive ?? 0} positive · ${overview?.feedback?.Negative ?? 0} negative`} icon={ThumbsUp} />
         </section>
 
-        {activeTab === "campaigns" && <section className="mt-6 grid gap-6 xl:grid-cols-[1.2fr_.8fr]">
+        {activeTab === "campaigns" && !hasMarketingTab("campaigns") && <StaffNoAccess label="Campaigns" />}
+        {activeTab === "campaigns" && hasMarketingTab("campaigns") && <section className="mt-6 grid gap-6 xl:grid-cols-[1.2fr_.8fr]">
           <div className="marketing-panel overflow-hidden">
             <div className="flex flex-col justify-between gap-4 border-b border-slate-200 p-5 md:flex-row md:items-center">
               <div>
@@ -576,7 +617,8 @@ export default function Marketing() {
           </div>
         </section>}
 
-        {activeTab === "imc" && (
+        {activeTab === "imc" && !hasMarketingTab("imc") && <StaffNoAccess label="IMC Planner" />}
+        {activeTab === "imc" && hasMarketingTab("imc") && (
           <section className="marketing-panel mt-6 overflow-hidden">
             <div className="border-b border-slate-200 p-5">
               <h2 className="text-lg font-black text-slate-900">IMC Planner</h2>
@@ -632,7 +674,8 @@ export default function Marketing() {
           </section>
         )}
 
-        {activeTab === "calendar" && (
+        {activeTab === "calendar" && !hasMarketingTab("calendar") && <StaffNoAccess label="Offer calendar" />}
+        {activeTab === "calendar" && hasMarketingTab("calendar") && (
           <section className="marketing-panel mt-6 p-5">
             <div className="mb-5 flex items-center gap-3">
               <div className="grid h-10 w-10 place-items-center rounded-xl bg-teal-50 text-teal-700"><CalendarDays size={19} /></div>
@@ -660,7 +703,8 @@ export default function Marketing() {
           </section>
         )}
 
-        {activeTab === "roi" && (
+        {activeTab === "roi" && !hasMarketingTab("roi") && <StaffNoAccess label="ROI tracker" />}
+        {activeTab === "roi" && hasMarketingTab("roi") && (
           <section className="marketing-panel mt-6 overflow-hidden">
             <div className="border-b border-slate-200 p-5">
               <h2 className="text-lg font-black text-slate-900">ROI and redemption tracker</h2>

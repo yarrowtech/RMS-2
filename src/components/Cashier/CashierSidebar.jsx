@@ -80,6 +80,7 @@ export default function CashierSidebar({
   sidebarOpen = true,
   setSidebarOpen = () => {},
   terminalRole = "cashier",
+  hasCashierTab = () => true, // narrows tabs for a staff login scoped to specific Cashier tabs (StaffLoginsPanel.jsx); always true for admins
 }) {
   const isDrawer = mode === "drawer";
   const showText = sidebarOpen;
@@ -126,7 +127,9 @@ export default function CashierSidebar({
     { key: "customer", icon: <FaUserShield />, label: "Customer" },
     { key: "finance", icon: <FaReceipt />, label: "Finance" },
     { key: "reports", icon: <FaChartLine />, label: "Reports" },
-  ].filter((item) => terminalRole === "supervisor" || !RESTRICTED_TABS.has(item.key));
+  ]
+    .filter((item) => terminalRole === "supervisor" || !RESTRICTED_TABS.has(item.key))
+    .filter((item) => hasCashierTab(item.key));
 
   return (
     <aside

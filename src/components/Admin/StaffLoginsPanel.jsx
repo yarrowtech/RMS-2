@@ -96,33 +96,153 @@ const PERMISSION_GROUPS = [
 ];
 const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((g) => g.items);
 
-// Finer-grained than the single "Inventory" flag above, which only grants
-// (or withholds) the whole department. These ids are the exact sidebar
-// keys InventoryManagementSidebar.jsx already uses for each tab (e.g.
-// "stock.storeStock"), so no translation layer is needed between picking a
-// tab here and InventoryManagement.jsx reading it back. Shown only when
-// the login's department is Inventory; leaving all unticked means "every
-// Inventory tab" (today's behaviour, unchanged) -- same convention as the
-// Customer CRM tab checklist on the full Admin form.
-const INVENTORY_TAB_PERMISSIONS = [
-  { id: "stock.storeStock", label: "Store Stock", desc: "View/adjust the stock quantities physically held at this staff's store." },
-  { id: "stock.ledger", label: "Stock Ledger / Movement", desc: "View stock movement history. Read-only — there's no write action to gate here." },
-  { id: "stock.adjustment", label: "Stock Adjustment", desc: "Create manual stock adjustments (damage, correction, write-off, etc.)." },
-  { id: "stock.stockTake", label: "Stock Take", desc: "Run physical stock-count sessions — start, scan items, import counts, post or cancel." },
-  { id: "stock.transfer", label: "Return Stock to Central", desc: "Dispatch, receive, and edit stock transfers back to the central warehouse." },
-  { id: "grn.grc", label: "Goods Return Challan (GRC)", desc: "Create, approve, or reject Goods Return Challans for stock sent back to a vendor." },
-  { id: "grn.grn", label: "Goods Receipt Note (GRN)", desc: "Create, post, or cancel Goods Receipt Notes when stock arrives from a vendor." },
-  { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
-];
+// Finer-grained than the single department-wide flag in PERMISSION_GROUPS
+// above, which only grants (or withholds) the WHOLE department. Each entry
+// here is a department name whose own dashboard can be narrowed down to
+// specific sub-tabs -- shown only once that department is selected; leaving
+// all of a department's own tabs unticked means "every tab" (today's
+// behaviour, unchanged). A department with no entry in this map (e.g.
+// Logistics, Third Party) has nothing to narrow -- its single PERMISSION_GROUPS
+// flag already is the whole dashboard.
+//
+// Inventory ids are the exact sidebar keys InventoryManagementSidebar.jsx
+// already uses (e.g. "stock.storeStock") -- see InventoryManagement.jsx's
+// hasInventoryTab(). Customer CRM ids match Hqadminmanagement.jsx's own
+// CRM_TAB_PERMISSIONS array and customer_crm_routes.py's CRM_TAB_PERMISSIONS
+// dict -- same convention, same enforcement point, just reused here so a
+// staff login's department is also narrowable, not only a full admin's.
+const DEPARTMENT_TAB_PERMISSIONS = {
+  "Inventory": [
+    { id: "stock.storeStock", label: "Store Stock", desc: "View/adjust the stock quantities physically held at this staff's store." },
+    { id: "stock.ledger", label: "Stock Ledger / Movement", desc: "View stock movement history. Read-only — there's no write action to gate here." },
+    { id: "stock.adjustment", label: "Stock Adjustment", desc: "Create manual stock adjustments (damage, correction, write-off, etc.)." },
+    { id: "stock.stockTake", label: "Stock Take", desc: "Run physical stock-count sessions — start, scan items, import counts, post or cancel." },
+    { id: "stock.transfer", label: "Return Stock to Central", desc: "Dispatch, receive, and edit stock transfers back to the central warehouse." },
+    { id: "grn.grc", label: "Goods Return Challan (GRC)", desc: "Create, approve, or reject Goods Return Challans for stock sent back to a vendor." },
+    { id: "grn.grn", label: "Goods Receipt Note (GRN)", desc: "Create, post, or cancel Goods Receipt Notes when stock arrives from a vendor." },
+    { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
+  ],
+  "Customer CRM": [
+    { id: "crm_customers", label: "Customers", desc: "View and edit customer profiles." },
+    { id: "crm_followups", label: "Follow-ups", desc: "Create and track customer follow-up tasks." },
+    { id: "crm_feedback", label: "Feedback", desc: "Log and review customer feedback." },
+    { id: "crm_segments", label: "Segments", desc: "Manage customer segments for targeting." },
+    { id: "crm_lucky_draw", label: "Lucky Draw", desc: "Run and manage lucky draw campaigns." },
+    { id: "crm_coupons", label: "Coupons", desc: "Create and manage customer coupons." },
+  ],
+  // Matches CASHIER_TAB_IDS in Cashier.jsx exactly. __support/__settings are
+  // never gated there, same convention as Inventory's non-gated support/settings.
+  "Cashier": [
+    { id: "dashboard", label: "Dashboard", desc: "Store-wide sales numbers and KPIs." },
+    { id: "pointOfSale", label: "Point of Sale", desc: "Ring up sales at the counter." },
+    { id: "customer", label: "Customer", desc: "Look up and manage customer profiles from the counter." },
+    { id: "finance", label: "Finance", desc: "Cash drawer, settlements, and finance records for this store." },
+    { id: "reports", label: "Reports", desc: "Sales and shift reports for this store." },
+  ],
+  // Matches MARKETING_TAB_IDS in Marketing.jsx exactly. "settings" is never
+  // gated there, same convention as Inventory/Cashier's always-on settings.
+  "Marketing": [
+    { id: "campaigns", label: "Campaigns", desc: "Create and manage offers/campaigns." },
+    { id: "imc", label: "IMC Planner", desc: "Integrated campaign plan across channels." },
+    { id: "calendar", label: "Offer calendar", desc: "See upcoming campaign launches." },
+    { id: "roi", label: "ROI tracker", desc: "Log sales impact and redemptions." },
+  ],
+  // Matches HR_TAB_IDS in hr.jsx exactly (MENU.map(m => m.id)). "settings" is
+  // never gated there, same convention as every other department above.
+  "HR": [
+    { id: "dashboard", label: "Overview", desc: "HR dashboard summary." },
+    { id: "employees", label: "People", desc: "View and manage employee records." },
+    { id: "floor-staff", label: "Floor Staff", desc: "Manage store floor staff records." },
+    { id: "tasks", label: "Tasks", desc: "Assign and track internal tasks." },
+    { id: "attendance", label: "Attendance", desc: "View and mark attendance." },
+    { id: "leaves", label: "Leave Centre", desc: "Approve/reject leave requests." },
+    { id: "salary", label: "Payroll", desc: "View/manage payroll records." },
+    { id: "holidays", label: "Holiday Calendar", desc: "Manage the holiday calendar (HQ only regardless of this tick)." },
+  ],
+  // Matches PRODUCTION_TAB_IDS in ProductionJobWork.jsx exactly
+  // (WORKFLOW_STEPS.map(s => s.key)). "settings" is never gated there.
+  "Production & Job Work": [
+    { id: "overview", label: "Overview", desc: "Production dashboard summary." },
+    { id: "techpack", label: "1 · Tech Pack", desc: "View released design instructions." },
+    { id: "bom", label: "2 · Style BOM & Fabric Plan", desc: "Calculate fabric/material requirements." },
+    { id: "fabric", label: "3 · Fabric Buying", desc: "Raise fabric purchase orders." },
+    { id: "hybrid", label: "4 · Hybrid Production", desc: "Run in-house production batches." },
+    { id: "workstation", label: "5 · Workstation Display", desc: "Floor display for active batches." },
+    { id: "orders", label: "6 · Standalone Job Work", desc: "Send material to an external job worker." },
+    { id: "vendors", label: "7 · Vendors", desc: "Manage fabric/job-work vendors." },
+    { id: "po-list", label: "8 · Purchase Orders", desc: "View tenant purchase orders." },
+    { id: "design-collab", label: "Design Queries", desc: "Raise/answer queries with Design & Pattern." },
+  ],
+  // Matches DESIGN_TAB_IDS in dnp.jsx exactly (TABS.map(([id]) => id)).
+  // "settings" is never gated there.
+  "Design & Pattern": [
+    { id: "dashboard", label: "Dashboard", desc: "Design readiness summary." },
+    { id: "research", label: "Research & Mood Boards", desc: "Season, market and trend references." },
+    { id: "themes", label: "Collections & Themes", desc: "Season/collection creative direction." },
+    { id: "projects", label: "Design Projects", desc: "One record per style, idea to release." },
+    { id: "patterns", label: "Patterns", desc: "Controlled pattern, grading and consumption." },
+    { id: "artwork", label: "Print & Artwork", desc: "Versioned print/embroidery references." },
+    { id: "samples", label: "Samples & Approval", desc: "Sample rounds and approval decisions." },
+    { id: "techpacks", label: "Tech Packs", desc: "Tech pack library shared with Production." },
+    { id: "handoff", label: "Production Handoff", desc: "Release approved designs to Production." },
+    { id: "floorops", label: "Daily Floor Log", desc: "Floor worker production entries and KPIs." },
+    { id: "fabric", label: "Fabric & Production", desc: "Fabric lot receive/issue/consume tracking." },
+    { id: "queries", label: "Queries", desc: "Technical clarifications with Production." },
+    { id: "changes", label: "Change Control", desc: "Post-release specification changes." },
+    { id: "reports", label: "Reports", desc: "Design & Pattern reporting." },
+  ],
+  // Matches FINANCE_TAB_IDS in FinanceWorkspace.jsx exactly (navItems.map(i
+  // => i.id)) -- NOT FinanceSidebar.jsx, which is dead/unused code with a
+  // different, stale id set. "settings" is never gated here.
+  "Finance": [
+    { id: "dashboard", label: "Finance dashboard", desc: "Finance KPIs and recent vouchers." },
+    { id: "payables", label: "Accounts payable", desc: "Approved purchase-invoice balances; record vendor payments." },
+    { id: "receivables", label: "Accounts receivable", desc: "Credit/Udhar/Invoice POS bills and receipts." },
+    { id: "vendorMaster", label: "Vendor master", desc: "Manage finance vendor records." },
+    { id: "accountMaster", label: "Cash & bank accounts", desc: "Manage cash/bank account records." },
+    { id: "balancedVouchers", label: "Journal & contra", desc: "Balanced journal/contra vouchers." },
+    { id: "invoiceVendorLinks", label: "Link payable vendors", desc: "Link purchase invoices to finance vendors; pay." },
+    { id: "cashBankOpening", label: "Cash & bank openings", desc: "Opening balances for cash/bank accounts." },
+    { id: "vendorOpening", label: "Vendor opening balances", desc: "Opening balances for vendors." },
+    { id: "creditorAccounts", label: "Vendor creditor accounts", desc: "Vendor creditor account records." },
+    { id: "paymentReconciliation", label: "Payment reconciliation", desc: "Reconcile recorded payments." },
+    { id: "vendorLedger", label: "Vendor ledger", desc: "Per-vendor ledger history." },
+    { id: "vouchers", label: "Vouchers & notes", desc: "Post cash/bank/journal/expense vouchers and notes." },
+    { id: "aging", label: "Outstanding aging", desc: "Accounts payable aging buckets." },
+    { id: "reports", label: "GST & reports", desc: "GST summary and voucher reports." },
+  ],
+  // Matches FORECAST_TAB_IDS in ForecastAnalytics.jsx exactly -- includes
+  // ids gated behind feature flags (Data Hub / product enrichment /
+  // Citimart) so a tick still works whether or not that flag is on for
+  // this tenant. "settings" is never gated here.
+  "Forecast & Analytics": [
+    { id: "dashboard", label: "Overview", desc: "Forecast & analytics dashboard." },
+    { id: "demand", label: "Demand Forecast", desc: "Demand forecasting by SKU." },
+    { id: "vendors", label: "Vendor Ranking", desc: "Vendor performance ranking." },
+    { id: "purchase", label: "Purchase Plan", desc: "Suggested purchase planning." },
+    { id: "alerts", label: "Low Stock Alerts", desc: "Low-stock alert feed." },
+    { id: "stockgap", label: "Stock Gap Report", desc: "Stock gap analysis report." },
+    { id: "stockgap-upload", label: "Stock Gap Data Upload", desc: "Upload stock gap source data." },
+    { id: "vendor-sales", label: "Vendor Sales Ranking", desc: "Vendor sales performance ranking (Data Hub tenants)." },
+    { id: "design-performance", label: "Design Performance", desc: "Design-level sales performance (Data Hub tenants)." },
+    { id: "design-themes", label: "Theme Planning", desc: "Season/theme planning (Data Hub tenants)." },
+    { id: "store-value", label: "Store Stock Value", desc: "Per-store stock value (Data Hub tenants)." },
+    { id: "import", label: "Data Import", desc: "Bulk data import (Data Hub tenants)." },
+    { id: "citimart-data-hub", label: "Citimart Data Hub", desc: "Citimart-specific data hub." },
+    { id: "citimart-inventory", label: "Store-wise Inventory", desc: "Citimart store-wise inventory." },
+  ],
+};
 
 // Flat checklist, deliberately simpler than PermissionPicker's grouped/toned
 // layout above -- these are sub-tabs of one already-chosen department, not a
 // department picker, so they don't need the same visual weight.
-function InventoryTabPicker({ permissions, onToggle }) {
+function DepartmentTabPicker({ department, permissions, onToggle }) {
+  const tabs = DEPARTMENT_TAB_PERMISSIONS[department];
+  if (!tabs) return null;
   return (
     <div className="mt-1.5">
       <div className="grid grid-cols-2 gap-2">
-        {INVENTORY_TAB_PERMISSIONS.map((t) => {
+        {tabs.map((t) => {
           const active = permissions.includes(t.id);
           return (
             <button
@@ -142,7 +262,7 @@ function InventoryTabPicker({ permissions, onToggle }) {
           );
         })}
       </div>
-      <p className="mt-1.5 text-[11px] text-slate-400">💡 Hover any tab for what it unlocks. Leave all unticked to allow every Inventory tab for this store — same convention as the Customer CRM tab checklist above. Ticking even one narrows this login to only the ticked tabs.</p>
+      <p className="mt-1.5 text-[11px] text-slate-400">💡 Hover any tab for what it unlocks. Leave all unticked to allow every {department} tab for this store. Ticking even one narrows this login to only the ticked tabs.</p>
     </div>
   );
 }
@@ -261,10 +381,10 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
                 : permissions.includes("discount_manager") ? "Discount Manager is" : "Promotions is"} tenant-wide — anything this login sets goes live at every store in the tenant, not just its own.
             </p>
           )}
-          {staff.department === "Inventory" && (
+          {DEPARTMENT_TAB_PERMISSIONS[staff.department] && (
             <>
-              <label className={`${LBL} mt-4`}>Inventory tabs (optional — narrows which Inventory pages this login sees)</label>
-              <InventoryTabPicker permissions={permissions} onToggle={togglePerm} />
+              <label className={`${LBL} mt-4`}>{staff.department} tabs (optional — narrows which {staff.department} pages this login sees)</label>
+              <DepartmentTabPicker department={staff.department} permissions={permissions} onToggle={togglePerm} />
             </>
           )}
           {error && <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{error}</p>}
@@ -411,10 +531,10 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
             )}
           </div>
 
-          {form.department === "Inventory" && (
+          {DEPARTMENT_TAB_PERMISSIONS[form.department] && (
             <div>
-              <label className={LBL}>Inventory tabs (optional — narrows which Inventory pages this login sees)</label>
-              <InventoryTabPicker permissions={form.permissions} onToggle={togglePerm} />
+              <label className={LBL}>{form.department} tabs (optional — narrows which {form.department} pages this login sees)</label>
+              <DepartmentTabPicker department={form.department} permissions={form.permissions} onToggle={togglePerm} />
             </div>
           )}
 

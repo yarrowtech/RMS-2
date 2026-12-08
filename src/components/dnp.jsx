@@ -15,6 +15,32 @@ const TABS = [
   ["fabric", "Fabric & Production", Package],
   ["queries", "Queries", MessageSquare], ["changes", "Change Control", AlertCircle], ["reports", "Reports", CheckCircle2],
 ];
+
+// Every id a Design & Pattern staff login's permissions array can hold to
+// narrow which tabs it sees -- see StaffLoginsPanel.jsx's
+// DEPARTMENT_TAB_PERMISSIONS["Design & Pattern"]. "settings" is never
+// gated, same convention as every other department.
+const DESIGN_TAB_IDS = TABS.map(([id]) => id);
+
+function getStaffDesignTabs() {
+  if (localStorage.getItem("auth_kind") !== "staff") return [];
+  try {
+    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
+    return perms.filter((p) => DESIGN_TAB_IDS.includes(p));
+  } catch {
+    return [];
+  }
+}
+
+function StaffNoAccess({ label }) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+      <p className="font-black text-slate-800">Not available on this login</p>
+      <p className="mt-1 text-sm text-slate-500">This staff login doesn't have access to {label}. Ask your admin to grant it under Staff Logins.</p>
+    </div>
+  );
+}
 const GUIDES={
 dashboard:["Review live counts and Production Readiness.","Open the tab connected to any missing item.","Next: start Research or create a Design Project."],
 research:["Add season, market, department, tags and findings.","Attach source, image and document links.","Next: turn the approved direction into a Design Project."],
@@ -343,7 +369,21 @@ function PromptDialog({spec,onClose}){
 }
 
 export default function DesignPattern(){
-  const [active,setActive]=useState("dashboard"), [navOpen,setNavOpen]=useState(false), [data,setData]=useState({themes:[],projects:[],patterns:[],samples:[],queries:[],research:[],artworks:[],change_requests:[],tech_packs:[],material_plans:[]});
+  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
+  const staffDesignTabs = isStaffLogin ? getStaffDesignTabs() : [];
+  // Empty staffDesignTabs means "every tab" (unnarrowed) -- same convention
+  // as InventoryManagement.jsx's hasInventoryTab.
+  const hasDesignTab = (tabId) => !isStaffLogin || staffDesignTabs.length === 0 || staffDesignTabs.includes(tabId);
+
+  const [active,setActive]=useState(() => {
+    // A narrowed staff login that doesn't have "dashboard" would otherwise
+    // land on it and immediately see the "not available" page -- start them
+    // on the first tab they actually have instead.
+    if (staffDesignTabs.length > 0 && !staffDesignTabs.includes("dashboard")) {
+      return staffDesignTabs[0];
+    }
+    return "dashboard";
+  }), [navOpen,setNavOpen]=useState(false), [data,setData]=useState({themes:[],projects:[],patterns:[],samples:[],queries:[],research:[],artworks:[],change_requests:[],tech_packs:[],material_plans:[]});
   const [loading,setLoading]=useState(true), [error,setError]=useState(""), [notice,setNotice]=useState(""), [modal,setModal]=useState(""), [search,setSearch]=useState("");
   const [settings,setSettings]=useState(null);
   const [patternVocabulary,setPatternVocabulary]=useState(DEFAULT_PATTERN_VOCABULARY);
@@ -529,7 +569,7 @@ export default function DesignPattern(){
       </div>
       <nav className="dp-nav mt-5 flex-1 space-y-0.5 overflow-y-auto pr-1">
         <p className="dp-sidebar-note px-3 pb-2 text-[10px] font-bold uppercase tracking-[.18em] text-violet-300/60">Workflow</p>
-        {TABS.map(([id,label,TabIcon])=><button key={id} onClick={()=>{setError("");setActive(id);setNavOpen(false);}} title={label} className={`dp-nav-item flex w-full items-center px-3.5 py-2 text-left text-sm font-semibold transition ${active===id?"dp-nav-item-active":""}`}>{React.createElement(TabIcon,{className:"mr-3 h-[17px] w-[17px] shrink-0"})}<span className="dp-nav-label truncate">{label}</span></button>)}
+        {TABS.filter(([id])=>hasDesignTab(id)).map(([id,label,TabIcon])=><button key={id} onClick={()=>{setError("");setActive(id);setNavOpen(false);}} title={label} className={`dp-nav-item flex w-full items-center px-3.5 py-2 text-left text-sm font-semibold transition ${active===id?"dp-nav-item-active":""}`}>{React.createElement(TabIcon,{className:"mr-3 h-[17px] w-[17px] shrink-0"})}<span className="dp-nav-label truncate">{label}</span></button>)}
       </nav>
     </aside>
     <main className="dp-content min-h-screen flex-1">
@@ -555,7 +595,8 @@ export default function DesignPattern(){
       {BUTTON_GUIDES[active]&&<ButtonGuide tab={active}/>}
       {active==="settings"&&<SettingsPanel key={settings?"ready":"loading"} settings={settings} onSaved={(d,m)=>{setSettings(d);setNotice(m||"Settings saved.");setError("");}} onError={setError}/>}
       {active!=="settings"&&(loading?<div className="p-20 text-center text-slate-400">Loading Design & Pattern workspace…</div>:<>
-        {active==="dashboard"&&<div className="space-y-5">
+        {active==="dashboard"&&!hasDesignTab("dashboard")&&<StaffNoAccess label="Dashboard"/>}
+        {active==="dashboard"&&hasDesignTab("dashboard")&&<div className="space-y-5">
           <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <StatCard label="Active designs" value={stats.active} accent="violet"/>
             <StatCard label="Pattern versions" value={stats.patterns} accent="cyan"/>
@@ -575,7 +616,8 @@ export default function DesignPattern(){
             {key:"status",label:"Status",render:r=><Badge value={r.status}/>},
           ]} rows={data.projects.filter(p=>!["RELEASED_TO_PRODUCTION","ARCHIVED"].includes(p.status)).slice(0,8)} empty="Nothing waiting — create a design project to begin." onRow={()=>setActive("projects")}/>
         </div>}
-        {active==="research"&&<><PageHead title="Research & Mood Boards" subtitle="Season, market and trend references." count={data.research.length}><button onClick={()=>{setResearchForm(emptyResearch);setModal("research");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Add research</button></PageHead>
+        {active==="research"&&!hasDesignTab("research")&&<StaffNoAccess label="Research & Mood Boards"/>}
+        {active==="research"&&hasDesignTab("research")&&<><PageHead title="Research & Mood Boards" subtitle="Season, market and trend references." count={data.research.length}><button onClick={()=>{setResearchForm(emptyResearch);setModal("research");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Add research</button></PageHead>
           <DataTable columns={[
             {key:"title",label:"Title",strong:true},
             {key:"category",label:"Category"},{key:"season",label:"Season"},{key:"department",label:"Department"},
@@ -584,7 +626,8 @@ export default function DesignPattern(){
             {key:"act",label:"",align:"right",render:r=><button onClick={()=>{setResearchForm({...emptyResearch,...r,tags:(r.tags||[]).join(", "),reference_urls:(r.reference_urls||[]).join("\n")});setModal("research");}} className={`${BTN_SUBTLE} !px-2 !py-1 text-xs`}>Edit</button>},
           ]} rows={data.research} empty="No research references yet."/>
         </>}
-        {active==="themes"&&<><PageHead title="Collections & Themes" subtitle="Design-owned creative direction; approved records become read-only references for Tech Packs and Production." count={(data.themes||[]).length}><button onClick={()=>{setThemeForm(emptyTheme);setModal("theme");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>New theme</button></PageHead>
+        {active==="themes"&&!hasDesignTab("themes")&&<StaffNoAccess label="Collections & Themes"/>}
+        {active==="themes"&&hasDesignTab("themes")&&<><PageHead title="Collections & Themes" subtitle="Design-owned creative direction; approved records become read-only references for Tech Packs and Production." count={(data.themes||[]).length}><button onClick={()=>{setThemeForm(emptyTheme);setModal("theme");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>New theme</button></PageHead>
           <div className="mb-4 rounded-2xl border border-indigo-100 bg-indigo-50 p-4 text-sm leading-6 text-indigo-950"><b>Ownership rule:</b> Design defines and approves the direction here. Production can then add supplier fabric/swatches and create purchase orders, but cannot change the approved palette, mood board or customer direction.</div>
           {(data.themes||[]).length?<div className="grid gap-4 lg:grid-cols-2">{data.themes.map(theme=>{const draft=(theme.design_status||"DRAFT")==="DRAFT";return <article key={theme.id} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             {(theme.moodboard_urls||[])[0]&&<img src={theme.moodboard_urls[0]} alt={`${theme.theme_name} mood board`} className="h-36 w-full bg-slate-100 object-cover"/>}
@@ -593,7 +636,8 @@ export default function DesignPattern(){
             {(theme.palette||[]).length>0&&<div className="mt-3 flex flex-wrap items-center gap-2">{theme.palette.map((colour,index)=><span key={`${colour}-${index}`} title={colour} className="h-7 w-7 rounded-full border-2 border-white shadow ring-1 ring-slate-200" style={{backgroundColor:colour}}/>)}<span className="text-xs text-slate-400">{theme.palette.join(", ")}</span></div>}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4"><p className="text-xs text-slate-500">{theme.linked_projects||0} project(s) · {theme.linked_tech_packs||0} Tech Pack(s)</p><div className="flex gap-2">{draft&&<><button onClick={()=>{setThemeForm({...emptyTheme,...theme,palette:(theme.palette||[]).join(", "),moodboard_urls:(theme.moodboard_urls||[]).join("\n"),document_urls:(theme.document_urls||[]).join("\n")});setModal("theme");}} className={`${BTN_SUBTLE} !px-2.5 !py-1.5 text-xs`}>Edit</button><button onClick={()=>approveTheme(theme)} className={`${BTN_PRIMARY} !px-2.5 !py-1.5 text-xs`}>Approve</button><button onClick={()=>deleteTheme(theme)} className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700">Delete</button></>}</div></div></div>
           </article>;})}</div>:<Empty>No collection or theme yet. Create the creative direction before starting related Design Projects.</Empty>}
-        </>}        {active==="projects"&&<><PageHead title="Design Projects" subtitle="One record per style, idea to release." count={projects.length}>
+        </>}        {active==="projects"&&!hasDesignTab("projects")&&<StaffNoAccess label="Design Projects"/>}
+        {active==="projects"&&hasDesignTab("projects")&&<><PageHead title="Design Projects" subtitle="One record per style, idea to release." count={projects.length}>
           <div className="flex rounded-xl border border-slate-200 bg-white p-0.5">
             <button onClick={()=>setProjView("table")} className={`rounded-lg p-1.5 ${projView==="table"?"bg-slate-100 text-slate-900":"text-slate-400"}`}><List className="h-4 w-4"/></button>
             <button onClick={()=>setProjView("board")} className={`rounded-lg p-1.5 ${projView==="board"?"bg-slate-100 text-slate-900":"text-slate-400"}`}><LayoutGrid className="h-4 w-4"/></button>
@@ -616,7 +660,8 @@ export default function DesignPattern(){
           <div className="space-y-2">{items.map(p=><div key={p.id} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm"><p className="text-sm font-bold text-slate-900">{p.design_no}</p><p className="truncate text-xs text-slate-500">{p.style_name}</p><div className="mt-2 flex items-center justify-between"><span className={CHIP}>{p.priority}</span><span className={`text-[11px] font-bold ${approvedSamples.has(p.id)?"text-emerald-600":"text-amber-600"}`}>{approvedSamples.has(p.id)?"Sample ✓":"Sample …"}</span></div></div>)}{!items.length&&<p className="py-3 text-center text-xs text-slate-300">—</p>}</div>
         </div>;})}</div>}
         </>}
-        {active==="patterns"&&<><PageHead title="Pattern Versions" subtitle="Controlled pattern, grading and consumption." count={data.patterns.length}>
+        {active==="patterns"&&!hasDesignTab("patterns")&&<StaffNoAccess label="Pattern Versions"/>}
+        {active==="patterns"&&hasDesignTab("patterns")&&<><PageHead title="Pattern Versions" subtitle="Controlled pattern, grading and consumption." count={data.patterns.length}>
             <button onClick={()=>{setModal("library");browseLibrary(libraryFamily||patternFamilies[0]?.family_name||"");}} className={BTN_GHOST}>Reuse from library</button>
             <button onClick={()=>startPattern()} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Add pattern</button>
           </PageHead>
@@ -633,17 +678,21 @@ export default function DesignPattern(){
           ]} rows={data.patterns} empty="No pattern versions yet."/>
           <PatternPieceRegister patterns={data.patterns} projects={data.projects} onChanged={load}/>
         </>}
-        {active==="artwork"&&<><PageHead title="Print & Artwork Library" subtitle="Versioned print, embroidery and placement references." count={data.artworks.length}><button onClick={()=>{setArtworkForm(emptyArtwork);setModal("artwork");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Add artwork</button></PageHead>
+        {active==="artwork"&&!hasDesignTab("artwork")&&<StaffNoAccess label="Print & Artwork Library"/>}
+        {active==="artwork"&&hasDesignTab("artwork")&&<><PageHead title="Print & Artwork Library" subtitle="Versioned print, embroidery and placement references." count={data.artworks.length}><button onClick={()=>{setArtworkForm(emptyArtwork);setModal("artwork");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Add artwork</button></PageHead>
           <MediaGrid items={data.artworks.map(a=>({id:a.id,image:(a.file_urls||[])[0],title:`${a.name} · ${a.version}`,subtitle:projectName(a.project_id),meta:[a.kind,a.placement,a.technique].filter(Boolean).join(" · "),badge:<Badge value={a.status}/>,actions:<button onClick={()=>{setArtworkForm({...emptyArtwork,...a,file_urls:(a.file_urls||[]).join("\n")});setModal("artwork");}} className={`${BTN_SUBTLE} !px-2 !py-1 text-xs`}>Edit</button>}))} empty="No print or artwork records yet."/>
         </>}
-        {active==="samples"&&<><PageHead title="Samples & Approval" subtitle="Every sample round and the decision that gates Production." count={data.samples.length}>
+        {active==="samples"&&!hasDesignTab("samples")&&<StaffNoAccess label="Samples & Approval"/>}
+        {active==="samples"&&hasDesignTab("samples")&&<><PageHead title="Samples & Approval" subtitle="Every sample round and the decision that gates Production." count={data.samples.length}>
           <select value={sampleFilter} onChange={e=>setSampleFilter(e.target.value)} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-600"><option value="ALL">All decisions</option>{DECISIONS.map(d=><option key={d} value={d}>{pretty(d)}</option>)}</select>
           <button onClick={()=>{setSampleForm({...emptySample,sample_type:sampleTypeOptions[1]||sampleTypeOptions[0]});setModal("sample");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Review sample</button>
         </PageHead>
           <MediaGrid items={data.samples.filter(s=>sampleFilter==="ALL"||s.decision===sampleFilter).map(s=>({id:s.id,image:(s.image_urls||[])[0],title:`${s.sample_no} · ${s.sample_type}`,subtitle:projectName(s.project_id),meta:`Qty ${s.quantity}${s.assigned_to?` · ${s.assigned_to}`:""}`,badge:<Badge value={s.decision}/>,actions:<button onClick={()=>{setSampleForm({...emptySample,...s,image_urls:(s.image_urls||[]).join("\n")});setModal("sample");}} className={`${BTN_SUBTLE} !px-2 !py-1 text-xs`}>Edit / decision</button>}))} empty="No sample reviews yet."/>
         </>}
-        {active==="techpacks"&&<><div className="mb-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600"><b className="text-slate-800">Shared with Production.</b> Use the exact design number, approve a sample, then release it from Production Handoff.</div><TechPackLibrary plans={data.material_plans||[]} themes={(data.themes||[]).filter(theme=>theme.design_status==="APPROVED")} onSelectForOrder={()=>{setActive("handoff");setNotice("Tech pack ready — release it below.");}}/></>}
-        {active==="handoff"&&<><PageHead title="Production Handoff" subtitle={`Needs a Tech Pack${cfg.require_sample_approval!==false?" + approved sample":""}${cfg.require_design_head_approval!==false?" + Design Head":""}${cfg.require_production_feasibility!==false?" + feasibility":""}. Gates configurable in Settings.`} count={data.projects.length}/>
+        {active==="techpacks"&&!hasDesignTab("techpacks")&&<StaffNoAccess label="Tech Packs"/>}
+        {active==="techpacks"&&hasDesignTab("techpacks")&&<><div className="mb-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600"><b className="text-slate-800">Shared with Production.</b> Use the exact design number, approve a sample, then release it from Production Handoff.</div><TechPackLibrary plans={data.material_plans||[]} themes={(data.themes||[]).filter(theme=>theme.design_status==="APPROVED")} onSelectForOrder={()=>{setActive("handoff");setNotice("Tech pack ready — release it below.");}}/></>}
+        {active==="handoff"&&!hasDesignTab("handoff")&&<StaffNoAccess label="Production Handoff"/>}
+        {active==="handoff"&&hasDesignTab("handoff")&&<><PageHead title="Production Handoff" subtitle={`Needs a Tech Pack${cfg.require_sample_approval!==false?" + approved sample":""}${cfg.require_design_head_approval!==false?" + Design Head":""}${cfg.require_production_feasibility!==false?" + feasibility":""}. Gates configurable in Settings.`} count={data.projects.length}/>
           <DataTable columns={[
             {key:"design_no",label:"Design",strong:true,nowrap:true,render:r=>`${r.design_no} · ${r.style_name}`},
             {key:"pack",label:"Tech pack",render:r=>{const n=data.tech_packs.filter(t=>t.design_no===r.design_no).length;return n?<span className="font-bold text-emerald-600">✓ {n}</span>:<span className="font-bold text-rose-500">missing</span>;}},
@@ -658,9 +707,11 @@ export default function DesignPattern(){
             </div>;}},
           ]} rows={data.projects} empty="Create a design project first."/>
         </>}
-        {active==="floorops"&&<>{floorError&&<div className="mb-4 flex gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-800"><AlertCircle className="h-5 w-5 shrink-0"/><span>{floorError === "Not Found" ? "Daily Floor Log API is not available on the running backend. Restart or redeploy the backend, then refresh this tab." : floorError}</span></div>}<FloorOpsView section={floorSection} setSection={setFloorSection} depts={floorDepts} workers={floorWorkers} logs={floorLogs} kpis={floorKpis} filters={floorFilters} setFilters={setFloorFilters} onApplyFilters={applyFloorFilters} onAddLog={()=>{setFloorLogForm(emptyFloorLog());setFloorSizeRows([]);setFloorWasteRows([]);setFloorWasteCatOptions([]);setModal("floorlog");}} onAddWorker={()=>{setFloorWorkerForm(emptyFloorWorker);setModal("floorworker");}} onToggleWorker={toggleFloorWorker} onUpload={openFloorBulk} onTemplate={()=>apiDownload("/floor-logs/template","daily-floor-log-template.csv").catch(e=>setFloorError(e.message))} onDeleteLog={deleteFloorLog}
+        {active==="floorops"&&!hasDesignTab("floorops")&&<StaffNoAccess label="Daily Floor Log"/>}
+        {active==="floorops"&&hasDesignTab("floorops")&&<>{floorError&&<div className="mb-4 flex gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-800"><AlertCircle className="h-5 w-5 shrink-0"/><span>{floorError === "Not Found" ? "Daily Floor Log API is not available on the running backend. Restart or redeploy the backend, then refresh this tab." : floorError}</span></div>}<FloorOpsView section={floorSection} setSection={setFloorSection} depts={floorDepts} workers={floorWorkers} logs={floorLogs} kpis={floorKpis} filters={floorFilters} setFilters={setFloorFilters} onApplyFilters={applyFloorFilters} onAddLog={()=>{setFloorLogForm(emptyFloorLog());setFloorSizeRows([]);setFloorWasteRows([]);setFloorWasteCatOptions([]);setModal("floorlog");}} onAddWorker={()=>{setFloorWorkerForm(emptyFloorWorker);setModal("floorworker");}} onToggleWorker={toggleFloorWorker} onUpload={openFloorBulk} onTemplate={()=>apiDownload("/floor-logs/template","daily-floor-log-template.csv").catch(e=>setFloorError(e.message))} onDeleteLog={deleteFloorLog}
           kioskUrl={kioskUrl} kioskBusy={kioskBusy} kioskCopied={kioskCopied} onGenerateKiosk={generateKioskLink} onCopyKiosk={copyKioskLink}/></>}
-        {active==="fabric"&&<>{fabricError&&<div className="mb-4 flex gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-800"><AlertCircle className="h-5 w-5 shrink-0"/><span>{fabricError}</span></div>}<FabricProductionView
+        {active==="fabric"&&!hasDesignTab("fabric")&&<StaffNoAccess label="Fabric & Production"/>}
+        {active==="fabric"&&hasDesignTab("fabric")&&<>{fabricError&&<div className="mb-4 flex gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-800"><AlertCircle className="h-5 w-5 shrink-0"/><span>{fabricError}</span></div>}<FabricProductionView
           section={fabricSection} setSection={setFabricSection}
           lots={fabricLots} onAddLot={()=>{setFabricLotForm(emptyFabricLot());setFabricLotFile(null);setModal("fabriclot");}}
           onAddInvoice={()=>{setFabricInvoiceForm(emptyFabricInvoice());setModal("fabricinvoice");}}
@@ -673,7 +724,8 @@ export default function DesignPattern(){
           reuseTarget={fabricReuseTarget} reuseData={fabricReuseData}
           fyDays={fyDays} setFyDays={setFyDays} fyData={fyData} fyLoading={fyLoading} onLoadFy={loadFyPlanning}
         /></>}
-        {active==="queries"&&<><PageHead title="Design & Production Queries" subtitle="Technical clarifications shared with Production." count={data.queries.length}><button onClick={()=>setModal("query")} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Raise query</button></PageHead>
+        {active==="queries"&&!hasDesignTab("queries")&&<StaffNoAccess label="Queries"/>}
+        {active==="queries"&&hasDesignTab("queries")&&<><PageHead title="Design & Production Queries" subtitle="Technical clarifications shared with Production." count={data.queries.length}><button onClick={()=>setModal("query")} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Raise query</button></PageHead>
           <DataTable columns={[
             {key:"query_no",label:"Query no.",strong:true,nowrap:true},
             {key:"style",label:"Design",render:r=>projectName(r.project_id)},
@@ -684,7 +736,8 @@ export default function DesignPattern(){
             {key:"act",label:"",align:"right",render:r=>!["RESOLVED","CLOSED"].includes(r.status)?<button onClick={()=>setPrompt({title:`Resolve ${r.query_no}`,message:r.description,fields:[{key:"response",label:"Resolution / clarification",multiline:true,required:true}],confirmText:"Resolve",onSubmit:async v=>{await api(`/queries/${r.id}`,{method:"PATCH",body:JSON.stringify({status:"RESOLVED",response:v.response})});setPrompt(null);setNotice("Query resolved.");await load();}})} className={`${BTN_SUBTLE} !px-2 !py-1 text-xs`}>Resolve</button>:(r.response?<span className="text-[11px] font-bold text-emerald-600">answered</span>:"—")},
           ]} rows={data.queries} empty="No open design or production queries."/>
         </>}
-        {active==="changes"&&<><PageHead title="Post-release Change Control" subtitle="Specification changes and their material, cost and delivery impact." count={data.change_requests.length}><button onClick={()=>{setChangeForm(emptyChange);setModal("change");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Change request</button></PageHead>
+        {active==="changes"&&!hasDesignTab("changes")&&<StaffNoAccess label="Change Control"/>}
+        {active==="changes"&&hasDesignTab("changes")&&<><PageHead title="Post-release Change Control" subtitle="Specification changes and their material, cost and delivery impact." count={data.change_requests.length}><button onClick={()=>{setChangeForm(emptyChange);setModal("change");}} className={BTN_PRIMARY}><Plus className="h-4 w-4"/>Change request</button></PageHead>
           <DataTable columns={[
             {key:"change_no",label:"Change no.",strong:true,nowrap:true},
             {key:"style",label:"Design",render:r=>projectName(r.project_id)},
@@ -694,7 +747,8 @@ export default function DesignPattern(){
             {key:"status",label:"Status",render:r=><Badge value={r.status}/>},
           ]} rows={data.change_requests} empty="No formal change requests." onRow={r=>setViewChange(r)}/>
         </>}
-        {active==="reports"&&<Reports data={data} projectName={projectName}/>}
+        {active==="reports"&&!hasDesignTab("reports")&&<StaffNoAccess label="Reports"/>}
+        {active==="reports"&&hasDesignTab("reports")&&<Reports data={data} projectName={projectName}/>}
       </>)}
       </div>
     </main>

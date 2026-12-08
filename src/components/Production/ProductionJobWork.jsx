@@ -124,6 +124,32 @@ const WORKFLOW_STEPS = [
   { key: "design-collab", label: "Design Queries", icon: "💬" },
 ];
 
+// Every id a Production staff login's permissions array can hold to narrow
+// which steps it sees -- see StaffLoginsPanel.jsx's
+// DEPARTMENT_TAB_PERMISSIONS["Production & Job Work"]. "settings" is never
+// gated, same convention as every other department.
+const PRODUCTION_TAB_IDS = WORKFLOW_STEPS.map((s) => s.key);
+
+function getStaffProductionTabs() {
+  if (localStorage.getItem("auth_kind") !== "staff") return [];
+  try {
+    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
+    return perms.filter((p) => PRODUCTION_TAB_IDS.includes(p));
+  } catch {
+    return [];
+  }
+}
+
+function StaffNoAccess({ label }) {
+  return (
+    <div className="rounded-3xl border border-white bg-white/90 p-8 text-center shadow-xl shadow-indigo-100/40">
+      <p className="font-black text-slate-800">Not available on this login</p>
+      <p className="mt-1 text-sm text-slate-500">This staff login doesn't have access to {label}. Ask your admin to grant it under Staff Logins.</p>
+    </div>
+  );
+}
+
 // Every Tailwind class below is written out in full (never built from a
 // template literal) so the JIT scanner picks all of them up regardless of
 // which step is active at runtime.
@@ -204,10 +230,10 @@ function ButtonGuide({ activeStep }) {
   if (!rows) return null;
   return <details className="mb-4 overflow-hidden rounded-2xl border border-slate-200 bg-white"><summary className="cursor-pointer list-none px-5 py-3 text-xs font-bold uppercase tracking-wide text-slate-500 hover:bg-slate-50">What each button does</summary><div className="divide-y divide-slate-100 border-t border-slate-100">{rows.map(([name, what, use, avoid]) => <div key={name} className="grid gap-2 p-4 sm:grid-cols-[200px_1fr] sm:gap-4"><p className="text-sm font-black text-slate-900">{name}</p><div className="space-y-1 text-sm leading-6 text-slate-600"><p>{what}</p><p><span className="font-bold text-emerald-700">Use when:</span> {use}</p>{avoid && <p><span className="font-bold text-rose-700">Don't:</span> {avoid}</p>}</div></div>)}</div></details>;
 }
-function StepSidebar({ activeStep, setActiveStep, counts }) {
+function StepSidebar({ activeStep, setActiveStep, counts, hasStepTab = () => true }) {
   return (
     <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:gap-2">
-      {WORKFLOW_STEPS.map((step) => {
+      {WORKFLOW_STEPS.filter((step) => hasStepTab(step.key)).map((step) => {
         const isActive = activeStep === step.key;
         const style = STEP_STYLES[step.key];
         const count = counts[step.key];
@@ -226,10 +252,10 @@ function StepSidebar({ activeStep, setActiveStep, counts }) {
   );
 }
 
-function StepChips({ activeStep, setActiveStep }) {
+function StepChips({ activeStep, setActiveStep, hasStepTab = () => true }) {
   return (
     <div className="mb-4 flex gap-2 overflow-x-auto pb-1 lg:hidden">
-      {WORKFLOW_STEPS.map((step) => {
+      {WORKFLOW_STEPS.filter((step) => hasStepTab(step.key)).map((step) => {
         const isActive = activeStep === step.key;
         const style = STEP_STYLES[step.key];
         return (
@@ -309,7 +335,21 @@ export default function ProductionJobWork() {
   const [sheetDownload, setSheetDownload] = useState(null); // { meta, items } once a Fabric PO is created
   const [addonStatus, setAddonStatus] = useState(null); // { enabled, request } — null while checking
   const [addonChecking, setAddonChecking] = useState(true);
-  const [activeStep, setActiveStep] = useState("overview");
+  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
+  const staffProductionTabs = isStaffLogin ? getStaffProductionTabs() : [];
+  // Empty staffProductionTabs means "every step" (unnarrowed) -- same
+  // convention as InventoryManagement.jsx's hasInventoryTab.
+  const hasProductionTab = (stepKey) => !isStaffLogin || staffProductionTabs.length === 0 || staffProductionTabs.includes(stepKey);
+
+  const [activeStep, setActiveStep] = useState(() => {
+    // A narrowed staff login that doesn't have "overview" would otherwise
+    // land on it and immediately see the "not available" page -- start them
+    // on the first step they actually have instead.
+    if (staffProductionTabs.length > 0 && !staffProductionTabs.includes("overview")) {
+      return staffProductionTabs[0];
+    }
+    return "overview";
+  });
   const [showSettings, setShowSettings] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -484,23 +524,26 @@ export default function ProductionJobWork() {
         {warning && <div className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">⚠ {warning}</div>}
         {error && <div className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">{error}</div>}
 
-        <StepChips activeStep={activeStep} setActiveStep={setActiveStep} />
+        <StepChips activeStep={activeStep} setActiveStep={setActiveStep} hasStepTab={hasProductionTab} />
 
         <div className="flex gap-6">
-          <StepSidebar activeStep={activeStep} setActiveStep={setActiveStep} counts={{ techpack: techPacks.length, bom: plans.length, orders: orders.length }} />
+          <StepSidebar activeStep={activeStep} setActiveStep={setActiveStep} counts={{ techpack: techPacks.length, bom: plans.length, orders: orders.length }} hasStepTab={hasProductionTab} />
 
           <div className="min-w-0 flex-1">
             <TabGuide activeStep={activeStep} />
             <ButtonGuide activeStep={activeStep} />
-            {activeStep === "overview" && (
+            {activeStep === "overview" && !hasProductionTab("overview") && <StaffNoAccess label="Overview" />}
+            {activeStep === "overview" && hasProductionTab("overview") && (
               <OverviewPanel dashboard={dashboard} plans={plans} techPacks={techPacks} orders={orders} stock={stock} materialSummary={materialSummary} setActiveStep={setActiveStep} />
             )}
 
-            {activeStep === "techpack" && (
+            {activeStep === "techpack" && !hasProductionTab("techpack") && <StaffNoAccess label="Tech Pack" />}
+            {activeStep === "techpack" && hasProductionTab("techpack") && (
               <TechPackLibrary plans={plans} onSelectForOrder={(pack) => { setOrderForm({ ...emptyOrder, finished_product: pack.style_name || "", design_lines: [{ ...emptyDesignLine(), tech_pack_id: pack.id, design_no: pack.design_no || "", department: pack.department || "Men", product_type: pack.style_name || "" }] }); setModal({ type: "create" }); }} />
             )}
 
-            {activeStep === "bom" && (
+            {activeStep === "bom" && !hasProductionTab("bom") && <StaffNoAccess label="Style BOM & Fabric Plan" />}
+            {activeStep === "bom" && hasProductionTab("bom") && (
               <section className="mb-6 overflow-hidden rounded-3xl border border-white bg-white/90 shadow-xl shadow-indigo-100/40 backdrop-blur">
                 <div className="flex flex-col justify-between gap-3 border-b border-indigo-100/80 bg-gradient-to-r from-white via-indigo-50/60 to-cyan-50/70 px-6 py-5 sm:flex-row sm:items-center">
                   <div><p className="text-xs font-bold uppercase tracking-[0.15em] text-indigo-600">Step 2</p><h2 className="mt-0.5 font-black text-slate-900">Style BOM & Fabric Plan</h2><p className="mt-1 text-sm text-slate-500">Calculate metres from garment consumption, planned quantity and wastage.</p></div>
@@ -512,7 +555,8 @@ export default function ProductionJobWork() {
               </section>
             )}
 
-            {activeStep === "fabric" && (
+            {activeStep === "fabric" && !hasProductionTab("fabric") && <StaffNoAccess label="Fabric Buying" />}
+            {activeStep === "fabric" && hasProductionTab("fabric") && (
               <>
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-100 bg-cyan-50/60 px-5 py-4">
                   <div><p className="text-xs font-bold uppercase tracking-[0.15em] text-cyan-700">Step 3</p><h2 className="mt-0.5 font-black text-slate-900">Fabric Buying</h2><p className="mt-1 text-sm text-slate-500">Pool fabric across themes, see what's already in stock, and raise POs with fabric suppliers.</p></div>
@@ -527,11 +571,14 @@ export default function ProductionJobWork() {
               </>
             )}
 
-            {activeStep === "hybrid" && <HybridProduction vendors={vendors} />}
+            {activeStep === "hybrid" && !hasProductionTab("hybrid") && <StaffNoAccess label="Hybrid Production" />}
+            {activeStep === "hybrid" && hasProductionTab("hybrid") && <HybridProduction vendors={vendors} />}
 
-            {activeStep === "workstation" && <WorkstationDisplay />}
+            {activeStep === "workstation" && !hasProductionTab("workstation") && <StaffNoAccess label="Workstation Display" />}
+            {activeStep === "workstation" && hasProductionTab("workstation") && <WorkstationDisplay />}
 
-            {activeStep === "orders" && (
+            {activeStep === "orders" && !hasProductionTab("orders") && <StaffNoAccess label="Standalone Job Work" />}
+            {activeStep === "orders" && hasProductionTab("orders") && (
               <section className="overflow-hidden rounded-3xl border border-white bg-white/90 shadow-xl shadow-indigo-100/40 backdrop-blur">
                 <div className="flex flex-col justify-between gap-3 border-b border-indigo-100/80 bg-gradient-to-r from-white via-amber-50/60 to-orange-50/60 px-6 py-5 sm:flex-row sm:items-center">
                   <div><p className="text-xs font-bold uppercase tracking-[0.15em] text-amber-700">Step 4</p><h2 className="mt-0.5 font-black text-slate-900">Job work orders</h2><p className="mt-1 text-sm text-slate-500">{orders.length} orders · {stock.length} issue-ready material SKUs · {materialSummary.toLocaleString()} available units</p></div>
@@ -554,15 +601,18 @@ export default function ProductionJobWork() {
               </section>
             )}
 
-            {activeStep === "vendors" && (
+            {activeStep === "vendors" && !hasProductionTab("vendors") && <StaffNoAccess label="Vendors" />}
+            {activeStep === "vendors" && hasProductionTab("vendors") && (
               <VendorsPanel vendors={vendors} fabricSuppliers={fabricSuppliers} onInvited={refresh} />
             )}
 
-            {activeStep === "po-list" && (
+            {activeStep === "po-list" && !hasProductionTab("po-list") && <StaffNoAccess label="Purchase Orders" />}
+            {activeStep === "po-list" && hasProductionTab("po-list") && (
               <FabricPOListPanel onCreatePO={() => setModal({ type: "fabric-cart" })} />
             )}
 
-            {activeStep === "design-collab" && <ProductionDesignCollaboration />}
+            {activeStep === "design-collab" && !hasProductionTab("design-collab") && <StaffNoAccess label="Design Queries" />}
+            {activeStep === "design-collab" && hasProductionTab("design-collab") && <ProductionDesignCollaboration />}
           </div>
         </div>
         </>

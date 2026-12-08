@@ -59,6 +59,12 @@ const TERMINAL_ACCESS_GUIDE_NOTES = [
 // across every POS machine at a store.
 const RESTRICTED_TABS = new Set(["dashboard", "finance", "reports"]);
 
+// Every id a Cashier staff login's permissions array can hold to narrow
+// which Cashier tabs it sees -- see StaffLoginsPanel.jsx's
+// DEPARTMENT_TAB_PERMISSIONS.Cashier. __support/__settings are never gated,
+// same convention as Inventory's hasInventoryTab.
+const CASHIER_TAB_IDS = ["dashboard", "pointOfSale", "customer", "finance", "reports"];
+
 const COMPANY_NAME = "RMS";
 
 function labelFromKey(key) {
@@ -90,6 +96,26 @@ function PageLoader() {
   );
 }
 
+function StaffNoAccess({ tab }) {
+  return (
+    <div className="h-full w-full overflow-y-auto p-6">
+      <div className="rounded-3xl bg-white/90 p-6 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-rose-50 text-rose-600">
+            <Lock size={18} />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">Not available on this login</h2>
+            <p className="mt-1 text-sm text-slate-700">
+              This staff login doesn't have access to {labelFromKey(tab)}. Ask your store admin to grant it under Staff Logins.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function MinimalPlaceholder({ title, subtitle }) {
   return (
     <div className="h-full w-full overflow-y-auto p-6">
@@ -110,8 +136,35 @@ function MinimalPlaceholder({ title, subtitle }) {
   );
 }
 
+// Read once per render, not cached — admin_login_data is written fresh by
+// DepartmentRouteGuard on every route verify.
+function getStaffCashierTabs() {
+  if (localStorage.getItem("auth_kind") !== "staff") return [];
+  try {
+    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
+    return perms.filter((p) => CASHIER_TAB_IDS.includes(p));
+  } catch {
+    return [];
+  }
+}
+
 export default function Cashier() {
-  const [active, setActive] = useState("dashboard");
+  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
+  const staffCashierTabs = isStaffLogin ? getStaffCashierTabs() : [];
+  // Empty staffCashierTabs means "every tab" (unnarrowed) -- same convention
+  // as InventoryManagement.jsx's hasInventoryTab.
+  const hasCashierTab = (tabId) => !isStaffLogin || staffCashierTabs.length === 0 || staffCashierTabs.includes(tabId);
+
+  const [active, setActive] = useState(() => {
+    // A narrowed staff login that doesn't have "dashboard" would otherwise
+    // land on it and immediately see the "not available" page -- start them
+    // on the first tab they actually have instead.
+    if (staffCashierTabs.length > 0 && !staffCashierTabs.includes("dashboard")) {
+      return staffCashierTabs[0];
+    }
+    return "dashboard";
+  });
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [terminalRole, setTerminalRole] = useState(getCachedTerminalRole());
@@ -230,27 +283,19 @@ export default function Cashier() {
     }
     switch (active) {
       case "dashboard":
-        return (
-          <CashierDashboard />
-        );
+        return hasCashierTab("dashboard") ? <CashierDashboard /> : <StaffNoAccess tab="dashboard" />;
 
       case "pointOfSale":
-        return <CashierPOS />;
+        return hasCashierTab("pointOfSale") ? <CashierPOS /> : <StaffNoAccess tab="pointOfSale" />;
 
       case "customer":
-        return (
-          <CashierCustomer  />
-        );
+        return hasCashierTab("customer") ? <CashierCustomer /> : <StaffNoAccess tab="customer" />;
 
       case "finance":
-        return (
-          <CashierFinance />
-        );
+        return hasCashierTab("finance") ? <CashierFinance /> : <StaffNoAccess tab="finance" />;
 
       case "reports":
-        return (
-          <CashierReport  />
-        );
+        return hasCashierTab("reports") ? <CashierReport /> : <StaffNoAccess tab="reports" />;
 
       case "__support":
         return <RetailerHelpSupport />;
@@ -334,6 +379,7 @@ export default function Cashier() {
             sidebarOpen={desktopSidebarOpen}
             setSidebarOpen={setDesktopSidebarOpen}
             terminalRole={terminalRole}
+            hasCashierTab={hasCashierTab}
           />
         </aside>
 
@@ -359,6 +405,7 @@ export default function Cashier() {
                 sidebarOpen={true}
                 setSidebarOpen={() => setDrawerOpen(false)}
                 terminalRole={terminalRole}
+                hasCashierTab={hasCashierTab}
               />
             </div>
           </>

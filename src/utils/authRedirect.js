@@ -18,6 +18,16 @@ export const DEPT_PATH_MAP = {
   "Merchandiser Buyer":             "/merchandiser-buyer",
   "Vendor":                         "/merchandiser-seller",
   "Store Owner":                    "/dashboard/store-owner",
+  // Added so a STAFF login (StaffLogin.jsx's own DEPT_PATH_MAP[department]
+  // lookup) can actually land on these three instead of falling back to
+  // /cashier -- these routes already existed in App.jsx (gated by
+  // DepartmentRouteGuard accepting these exact department strings), they
+  // just weren't reachable from a staff account before. Full admin accounts
+  // are unaffected -- their redirect comes from the backend's own
+  // redirect_url, never from this map.
+  "Marketing":                      "/dashboard/marketing",
+  "Customer CRM":                   "/dashboard/customer-crm",
+  "Visual Merchandising":           "/dashboard/visual-merchandising",
 };
 
 /**

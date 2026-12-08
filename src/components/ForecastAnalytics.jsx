@@ -84,6 +84,46 @@ const MENU = [
   { id: "stockgap-upload", label: "Stock Gap Data Upload", icon: UploadCloud },
 ];
 
+// Every id a Forecast & Analytics staff login's permissions array can hold
+// to narrow which tabs it sees -- see StaffLoginsPanel.jsx's
+// DEPARTMENT_TAB_PERMISSIONS["Forecast & Analytics"]. Includes the
+// feature-flag-gated ids too (vendor-sales, design-performance, etc.) so a
+// tick made before/after those flags are enabled for a tenant still works.
+// "settings" is never gated, same convention as every other department.
+const FORECAST_TAB_IDS = [
+  "dashboard", "demand", "vendors", "purchase", "alerts", "stockgap", "stockgap-upload",
+  "vendor-sales", "design-performance", "design-themes", "store-value", "import",
+  "citimart-data-hub", "citimart-inventory",
+];
+
+const FORECAST_TAB_LABELS = {
+  dashboard: "Overview", demand: "Demand Forecast", vendors: "Vendor Ranking", purchase: "Purchase Plan",
+  alerts: "Low Stock Alerts", stockgap: "Stock Gap Report", "stockgap-upload": "Stock Gap Data Upload",
+  "vendor-sales": "Vendor Sales Ranking", "design-performance": "Design Performance", "design-themes": "Theme Planning",
+  "store-value": "Store Stock Value", import: "Data Import",
+  "citimart-data-hub": "Citimart Data Hub", "citimart-inventory": "Store-wise Inventory",
+};
+
+function getStaffForecastTabs() {
+  if (localStorage.getItem("auth_kind") !== "staff") return [];
+  try {
+    const cached = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+    const perms = Array.isArray(cached.permissions) ? cached.permissions : [];
+    return perms.filter((p) => FORECAST_TAB_IDS.includes(p));
+  } catch {
+    return [];
+  }
+}
+
+function StaffNoAccess({ label }) {
+  return (
+    <div className="fa-panel p-8 text-center">
+      <p className="font-black text-slate-800">Not available on this login</p>
+      <p className="mt-1 text-sm text-slate-500">This staff login doesn't have access to {label}. Ask your admin to grant it under Staff Logins.</p>
+    </div>
+  );
+}
+
 const SEVERITY_STYLE = {
   critical: "bg-rose-50 text-rose-700 border-rose-200",
   warning: "bg-amber-50 text-amber-700 border-amber-200",
@@ -3103,7 +3143,21 @@ function DataImportView({ enrichmentEnabled = false, unstitchedEnabled = false }
 }
 
 export default function ForecastAnalytics() {
-  const [activeSection, setActiveSection] = useState("dashboard");
+  const isStaffLogin = localStorage.getItem("auth_kind") === "staff";
+  const staffForecastTabs = isStaffLogin ? getStaffForecastTabs() : [];
+  // Empty staffForecastTabs means "every tab" (unnarrowed) -- same
+  // convention as InventoryManagement.jsx's hasInventoryTab.
+  const hasForecastTab = (tabId) => !isStaffLogin || staffForecastTabs.length === 0 || staffForecastTabs.includes(tabId);
+
+  const [activeSection, setActiveSection] = useState(() => {
+    // A narrowed staff login that doesn't have "dashboard" would otherwise
+    // land on it and immediately see the "not available" page -- start them
+    // on the first tab they actually have instead.
+    if (staffForecastTabs.length > 0 && !staffForecastTabs.includes("dashboard")) {
+      return staffForecastTabs[0];
+    }
+    return "dashboard";
+  });
   const [dataHubEnabled, setDataHubEnabled] = useState(false);
   const [productEnrichmentEnabled, setProductEnrichmentEnabled] = useState(false);
   const [unstitchedImportEnabled, setUnstitchedImportEnabled] = useState(false);
@@ -3145,9 +3199,13 @@ export default function ForecastAnalytics() {
   if (isCitimart) {
     menu = [...menu, { id: "citimart-data-hub", label: "Citimart Data Hub", icon: UploadCloud }, { id: "citimart-inventory", label: "Store-wise Inventory", icon: Warehouse }];
   }
+  menu = menu.filter((item) => hasForecastTab(item.id));
   const activeLabel = activeSection === "settings" ? "Settings" : (menu.find((item) => item.id === activeSection)?.label || "Overview");
 
   const renderContent = () => {
+    if (activeSection !== "settings" && !hasForecastTab(activeSection)) {
+      return <StaffNoAccess label={FORECAST_TAB_LABELS[activeSection] || activeSection} />;
+    }
     switch (activeSection) {
       case "dashboard": return <DashboardView onNavigate={setActiveSection} raphaaaMode={productEnrichmentEnabled} />;
       case "demand": return <DemandForecastView raphaaaMode={productEnrichmentEnabled} />;
