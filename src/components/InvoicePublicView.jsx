@@ -96,7 +96,37 @@ function buildPdf(invoice) {
   doc.setFontSize(12);
   doc.text(invoice.type === "return" ? "Credit note amount" : "Net payable", 380, y + 6);
   doc.text(money(summary.net_payable), 555, y + 6, { align: "right" });
-  y += 30;
+  y += 24;
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  if (invoice.type === "return") {
+    if (summary.exchange_credit_applied > 0) {
+      doc.text("Credit applied to new purchase", 380, y);
+      doc.text(money(summary.exchange_credit_applied), 555, y, { align: "right" });
+      y += 16;
+    }
+    if (summary.exchange_refund_due > 0) {
+      doc.text("Refunded to customer", 380, y);
+      doc.text(money(summary.exchange_refund_due), 555, y, { align: "right" });
+      y += 16;
+    }
+    if (!summary.exchange_credit_applied && !summary.exchange_refund_due) {
+      doc.text("Refunded to customer", 380, y);
+      doc.text(money(summary.net_payable), 555, y, { align: "right" });
+      y += 16;
+    }
+  } else {
+    doc.text("Amount paid", 380, y);
+    doc.text(money(summary.paid_amount), 555, y, { align: "right" });
+    y += 16;
+    if (summary.change_return > 0) {
+      doc.text("Change returned", 380, y);
+      doc.text(money(summary.change_return), 555, y, { align: "right" });
+      y += 16;
+    }
+  }
+  y += 6;
 
   // GST Summary -- rate-wise breakdown, same grouping as the web view/print receipt.
   const totalSale = invoice.items.reduce((a, i) => a + Math.abs(i.total), 0);
@@ -296,6 +326,26 @@ export default function InvoicePublicView() {
               <div style={{ marginTop: 8, paddingTop: 10, borderTop: "1.5px solid #E2E8F0", display: "flex", justifyContent: "space-between" }}>
                 <span style={{ fontSize: 15, fontWeight: 800, color: "#0F172A" }}>{isReturn ? "Credit note amount" : "Net payable"}</span>
                 <span style={{ fontSize: 15, fontWeight: 800, color: BRAND }}>{money(summary.net_payable)}</span>
+              </div>
+              <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px dashed #E2E8F0" }}>
+                {isReturn ? (
+                  <>
+                    {summary.exchange_credit_applied > 0 && (
+                      <SummaryRow label="Credit applied to new purchase" value={money(summary.exchange_credit_applied)} />
+                    )}
+                    {summary.exchange_refund_due > 0 && (
+                      <SummaryRow label="Refunded to customer" value={money(summary.exchange_refund_due)} />
+                    )}
+                    {!summary.exchange_credit_applied && !summary.exchange_refund_due && (
+                      <SummaryRow label="Refunded to customer" value={money(summary.net_payable)} />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <SummaryRow label="Amount paid" value={money(summary.paid_amount)} />
+                    {summary.change_return > 0 && <SummaryRow label="Change returned" value={money(summary.change_return)} />}
+                  </>
+                )}
               </div>
             </div>
           </div>

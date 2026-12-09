@@ -93,6 +93,7 @@ async def get_public_invoice(token: str):
             "customer_mobile": doc.get("mobile", ""),
             "customer_email": doc.get("customer_email", ""),
             "payment_method": doc.get("payment_method", "Cash"),
+            "payment_split": doc.get("payment_split", {}),
             "items": items,
             "summary": {
                 "total_sale": summary.get("total_sale", 0),
@@ -104,6 +105,10 @@ async def get_public_invoice(token: str):
                 "total_gst": summary.get("total_gst", 0),
                 "round_off": summary.get("round_off", 0),
                 "net_payable": summary.get("net_payable", 0),
+                "paid_amount": doc.get("paid_amount", 0),
+                "change_return": doc.get("change_return", 0),
+                "exchange_credit_applied": doc.get("exchange_credit_applied", 0),
+                "exchange_refund_due": doc.get("exchange_refund_due", 0),
             },
         },
     }
