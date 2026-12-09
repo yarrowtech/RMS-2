@@ -121,14 +121,18 @@ async def get_store_context(authorization: Optional[str] = None) -> dict:
     """
     payload = _decode_bearer(authorization)
 
-    store_id   = payload.get("store_id")   or None
-    store_name = payload.get("store_name") or None
-    store_type = payload.get("store_type") or None
-    scope      = "hq" if not store_id else "store"
-
-    # Load the live admin record on every request. Permissions can be edited
-    # after a JWT is issued, so reading them only from the token would leave
-    # permission changes stale until the next login.
+    # Load the live admin/staff record on every request. Permissions can be
+    # edited after a JWT is issued, so reading them only from the token would
+    # leave permission changes stale until the next login -- and the same is
+    # true of store assignment: an HQ admin can assign/reassign a staff
+    # login's store at any time (Staff Logins panel), and a session already
+    # logged in at that moment must not keep failing store-scoped checks
+    # (like Cashier POS's "store-assigned users only" gate) off a JWT that
+    # was minted before the store existed on the account. Only fall back to
+    # the JWT's own baked-in claims when the live record can't be loaded at
+    # all (e.g. a malformed/expired sub) -- never when it loads fine but
+    # simply has no store_id, which is a real "this account has no store"
+    # fact, not a reason to trust stale token data instead.
     admin = None
     user_id = payload.get("sub")
     is_staff = payload.get("role") == "STAFF"
@@ -140,6 +144,22 @@ async def get_store_context(authorization: Optional[str] = None) -> dict:
                 admin = await admins_collection.find_one({"_id": ObjectId(user_id)})
         except Exception:
             admin = None
+
+    if admin is not None:
+        store_id   = admin.get("store_id")   or None
+        store_name = admin.get("store_name") or None
+        store_type = admin.get("store_type") or None
+        # Staff logins are always store-scoped by design (never HQ); for a
+        # full admin, trust its own stored "scope" field (the authoritative
+        # Level choice made at creation -- see auth_routes.py's _store_info),
+        # falling back to the old store_id-based inference only for legacy
+        # admin records created before that field existed.
+        scope = "store" if is_staff else (admin.get("scope") or ("hq" if not store_id else "store"))
+    else:
+        store_id   = payload.get("store_id")   or None
+        store_name = payload.get("store_name") or None
+        store_type = payload.get("store_type") or None
+        scope      = "hq" if not store_id else "store"
 
     tenant_id = payload.get("tenant_id") or (admin or {}).get("tenant_id") or None
     permissions = (admin or {}).get("permissions", [])
