@@ -1056,6 +1056,17 @@ async def save_bill(
     if len(terminal_name) > 40:
         raise HTTPException(status_code=400, detail="Terminal name must be 40 characters or fewer.")
 
+    # A bill must not be billable with no shift open on this terminal --
+    # otherwise its cash never has an opening-cash baseline to reconcile
+    # against at close. Offline-queued sales are exempt: they already
+    # happened for real during the outage (whatever the shift state was
+    # on the device at that moment), so re-checking current shift state
+    # at sync time would reject a genuine sale after the fact.
+    if not (sync_source == "offline_pos" or created_offline_at):
+        open_shift_doc = await cashier_shift_collection.find_one(_shift_scope(store, terminal_id))
+        if not open_shift_doc:
+            raise HTTPException(status_code=400, detail="Open a shift on this terminal before billing.")
+
     cashier_name = (store.get("admin_name") or bill_meta.get("cashierName") or "POS").strip()
 
     if is_return:
@@ -1789,7 +1800,23 @@ async def get_bills(
 async def get_bill_by_invoice(invoice_no: str, authorization: str = Header(None)):
     ctx = await _require_store_context(authorization)
     invoice_no = invoice_no.strip()
-    doc = await sales_collection.find_one({"invoice_no": invoice_no, **_store_scope(ctx)})
+
+    # A cashier shouldn't have to retype the full "NM/INV/2601/00001" --
+    # the store code, type, and year-month are all implied by context (this
+    # store, looking up a sale to return against). Digits-only input is
+    # treated as just the running sequence number and resolved against
+    # this store's own invoices, sale-type first (the common "return
+    # against invoice" case) then credit notes, so "00001" or even "1"
+    # finds the right bill regardless of which month it was cut in.
+    doc = None
+    if invoice_no.isdigit():
+        seq_suffix = re.escape(invoice_no.zfill(5))
+        scope = _store_scope(ctx)
+        doc = await sales_collection.find_one({**scope, "type": "sale", "invoice_no": {"$regex": f"/{seq_suffix}$"}})
+        if not doc:
+            doc = await sales_collection.find_one({**scope, "invoice_no": {"$regex": f"/{seq_suffix}$"}})
+    else:
+        doc = await sales_collection.find_one({"invoice_no": invoice_no, **_store_scope(ctx)})
     if not doc:
         raise HTTPException(status_code=404, detail=f"Invoice '{invoice_no}' not found.")
 

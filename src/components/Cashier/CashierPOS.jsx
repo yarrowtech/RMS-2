@@ -488,7 +488,7 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
               value={invoiceNo}
               onChange={e => setInvoiceNo(e.target.value.toUpperCase())}
               onKeyDown={e => e.key === "Enter" && lookupInvoice()}
-              placeholder="e.g. NM/INV/2601/00001"
+              placeholder="e.g. 00001 or NM/INV/2601/00001"
               className="h-11 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm font-bold outline-none focus:border-rose-400 font-mono"
             />
             <button
@@ -500,6 +500,7 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
               {loading ? "Looking…" : "Find"}
             </button>
           </div>
+          <p className="-mt-3 mb-4 text-[11px] font-semibold text-slate-400">Just type the last number (e.g. 1 or 00001) — this store's invoice is found automatically, no need to type the full code.</p>
 
           {/* Error */}
           {error && (
@@ -2173,6 +2174,17 @@ export default function CashierPOS() {
     return false;
   }, []);
 
+  // A bill can't be billed to a drawer that was never opened -- without a
+  // shift there's no opening-cash baseline for close-of-shift reconciliation
+  // to check cash against. Backend enforces this too (POST /cashier/bill);
+  // this is just the fast, friendly front-door version of the same rule.
+  const requireShift = useCallback(() => {
+    if (currentShift) return true;
+    showToast("Open your shift before billing", "error");
+    setOpenShiftModalOpen(true);
+    return false;
+  }, [currentShift, showToast]);
+
   // The cashier name belongs to the authenticated session, never a generic
   // POS default. `admin_name` is written by authRedirect immediately after
   // login and is shared by store cashiers and store owners.
@@ -2791,6 +2803,7 @@ export default function CashierPOS() {
 
   const saveOfflineBill = useCallback((paidAmount = 0, changeReturn = 0, reason = "Backend unavailable", paymentMethodOverride = bill.paymentMethod, paymentSplitOverride = {}) => {
     if (!requireTerminal()) { setBillOpen(false); return; }
+    if (!requireShift()) { setBillOpen(false); return; }
     if (bill.mobile && bill.mobile.length !== 10) { showToast("Enter a 10-digit WhatsApp mobile number or leave it blank", "error"); return; }
     if (isReturn) {
       showToast("Returns need online invoice validation", "error");
@@ -2863,7 +2876,7 @@ export default function CashierPOS() {
     setReceiptOpen(true);
     clearAll();
     showToast("Bill saved offline. Sync when backend is back.", "success");
-  }, [isReturn, items, summary, bill, showToast, exchangeCredit, requireTerminal]); // eslint-disable-line
+  }, [isReturn, items, summary, bill, showToast, exchangeCredit, requireTerminal, requireShift]); // eslint-disable-line
 
   const syncOfflineBills = useCallback(async () => {
     const pending = readOfflineBills().filter(row => ["pending", "failed"].includes(row.status));
@@ -3045,10 +3058,10 @@ export default function CashierPOS() {
         else { if (items.length) holdCurrentBill(); setMode("return"); clearAll(); setInvoiceLookup(true); }
       } else if (event.key === "F8") {
         event.preventDefault();
-        if (items.length && requireTerminal()) setBillOpen(true);
+        if (items.length && requireTerminal() && requireShift()) setBillOpen(true);
       } else if (event.altKey && (event.key === "d" || event.key === "D")) {
         event.preventDefault();
-        if (items.length && !isReturn && requireTerminal()) { setBillOpen(true); setTimeout(() => generateBillRef.current?.focusDiscount(), 50); }
+        if (items.length && !isReturn && requireTerminal() && requireShift()) { setBillOpen(true); setTimeout(() => generateBillRef.current?.focusDiscount(), 50); }
       } else if (event.altKey && (event.key === "i" || event.key === "I")) {
         event.preventDefault();
         generateBillRef.current?.finalizeWithPrint();
@@ -3075,10 +3088,11 @@ export default function CashierPOS() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [items.length, isReturn, receipt, receiptOpen, billOpen, customerOpen, reprintOpen, drawerSummaryOpen, heldPanelOpen, invoiceLookup, terminalNamePrompt, creditNoteModalOpen, openShiftModalOpen, closeShiftModalOpen, shiftBusy, exchangeCredit, manualOfflineOpen, showGuide, holdCurrentBill, openDrawerSummary, showToast, requireTerminal]);
+  }, [items.length, isReturn, receipt, receiptOpen, billOpen, customerOpen, reprintOpen, drawerSummaryOpen, heldPanelOpen, invoiceLookup, terminalNamePrompt, creditNoteModalOpen, openShiftModalOpen, closeShiftModalOpen, shiftBusy, exchangeCredit, manualOfflineOpen, showGuide, holdCurrentBill, openDrawerSummary, showToast, requireTerminal, requireShift]);
 
   const finalizeBill = useCallback(async (paidAmount = 0, changeReturn = 0, paymentMethodOverride = bill.paymentMethod, paymentSplitOverride = {}, returnReason = "", managerName = "", autoPrint = false) => {
     if (!requireTerminal()) { setBillOpen(false); return; }
+    if (!requireShift()) { setBillOpen(false); return; }
     if (bill.mobile && bill.mobile.length !== 10) { showToast("Enter a 10-digit WhatsApp mobile number or leave it blank", "error"); return; }
     setSaving(true);
     try {
@@ -3176,7 +3190,7 @@ export default function CashierPOS() {
     } finally {
       setSaving(false);
     }
-  }, [isReturn, items, summary, bill, showToast, originalInvoice, saveOfflineBill, cartId, exchangeCredit, requireTerminal]); // eslint-disable-line
+  }, [isReturn, items, summary, bill, showToast, originalInvoice, saveOfflineBill, cartId, exchangeCredit, requireTerminal, requireShift]); // eslint-disable-line
 
   return (
     <div className="min-h-screen bg-[#f4f7fb] text-slate-900">
@@ -3450,7 +3464,7 @@ export default function CashierPOS() {
               <h2 className="text-base font-black text-slate-900">Apply credit note</h2>
               <button onClick={() => setCreditNoteModalOpen(false)} className="text-slate-400 hover:text-slate-700"><FaTimes /></button>
             </div>
-            <p className="mb-4 text-xs text-slate-500">Scan the credit note's barcode, or type its invoice number, then press Enter.</p>
+            <p className="mb-4 text-xs text-slate-500">Scan the credit note's barcode, or type its invoice number (just the last digits works too), then press Enter.</p>
             <div className="relative">
               <FaBarcode className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -3632,7 +3646,7 @@ export default function CashierPOS() {
 
             <div className="mx-1 h-7 w-px bg-slate-200" />
 
-            <button disabled={!items.length} onClick={() => { if (requireTerminal()) setBillOpen(true); }}
+            <button disabled={!items.length} onClick={() => { if (requireTerminal() && requireShift()) setBillOpen(true); }}
               className={`flex items-center gap-2 rounded-xl px-6 py-2.5 text-xs font-black uppercase tracking-widest shadow-sm ${
                 !items.length
                   ? "cursor-not-allowed bg-slate-100 text-slate-300 shadow-none"
