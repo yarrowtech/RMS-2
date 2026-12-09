@@ -62,6 +62,7 @@ async def get_public_invoice(token: str):
     items = [
         {
             "name": item.get("name") or item.get("barcode") or "Item",
+            "barcode": item.get("barcode", ""),
             "hsn": item.get("hsn", ""),
             "qty": item.get("qty", 0),
             "price": item.get("price", 0),

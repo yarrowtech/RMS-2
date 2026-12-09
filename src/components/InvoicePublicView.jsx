@@ -64,13 +64,13 @@ function buildPdf(invoice) {
 
   autoTable(doc, {
     startY: billedToY,
-    head: [["Item", "HSN", "Qty", "Rate", "GST %", "Amount"]],
+    head: [["Item", "Barcode", "HSN", "Qty", "Rate", "GST %", "Amount"]],
     body: invoice.items.map((it) => [
-      it.name, it.hsn || "-", it.qty, money(it.price), `${it.gst || 0}%`, money(Math.abs(it.total)),
+      it.name, it.barcode || "-", it.hsn || "-", it.qty, money(it.price), `${it.gst || 0}%`, money(Math.abs(it.total)),
     ]),
     styles: { font: "helvetica", fontSize: 9, cellPadding: 6 },
     headStyles: { fillColor: [238, 242, 255], textColor: [49, 46, 129] },
-    columnStyles: { 2: { halign: "right" }, 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" } },
+    columnStyles: { 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" } },
     margin: { left: 40, right: 40 },
   });
 
@@ -253,6 +253,7 @@ export default function InvoicePublicView() {
               <thead>
                 <tr style={{ background: "#EEF2FF" }}>
                   <th style={{ padding: "9px 10px", textAlign: "left", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Item</th>
+                  <th style={{ padding: "9px 10px", textAlign: "left", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Barcode</th>
                   <th style={{ padding: "9px 10px", textAlign: "left", fontSize: 11, fontWeight: 700, color: "#312E81" }}>HSN</th>
                   <th style={{ padding: "9px 10px", textAlign: "right", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Qty</th>
                   <th style={{ padding: "9px 10px", textAlign: "right", fontSize: 11, fontWeight: 700, color: "#312E81" }}>Rate</th>
@@ -264,6 +265,7 @@ export default function InvoicePublicView() {
                 {invoice.items.map((it, i) => (
                   <tr key={i} style={{ borderBottom: "1px solid #F1F5F9" }}>
                     <td style={{ padding: "9px 10px", color: "#334155" }}>{it.name}</td>
+                    <td style={{ padding: "9px 10px", color: "#64748B", fontFamily: "monospace", fontSize: 11 }}>{it.barcode || "-"}</td>
                     <td style={{ padding: "9px 10px", color: "#64748B" }}>{it.hsn || "-"}</td>
                     <td style={{ padding: "9px 10px", textAlign: "right", color: "#334155" }}>{it.qty}</td>
                     <td style={{ padding: "9px 10px", textAlign: "right", color: "#334155" }}>{money(it.price)}</td>
