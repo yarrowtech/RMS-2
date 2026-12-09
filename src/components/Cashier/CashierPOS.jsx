@@ -2174,16 +2174,6 @@ export default function CashierPOS() {
     return false;
   }, []);
 
-  // A bill can't be billed to a drawer that was never opened -- without a
-  // shift there's no opening-cash baseline for close-of-shift reconciliation
-  // to check cash against. Backend enforces this too (POST /cashier/bill);
-  // this is just the fast, friendly front-door version of the same rule.
-  const requireShift = useCallback(() => {
-    if (currentShift) return true;
-    showToast("Open your shift before billing", "error");
-    setOpenShiftModalOpen(true);
-    return false;
-  }, [currentShift, showToast]);
 
   // The cashier name belongs to the authenticated session, never a generic
   // POS default. `admin_name` is written by authRedirect immediately after
@@ -2252,6 +2242,17 @@ export default function CashierPOS() {
     setToast({ msg, type });
     setTimeout(() => setToast({ msg: "", type: "default" }), 1600);
   }, []);
+
+  // A bill can't be billed to a drawer that was never opened -- without a
+  // shift there's no opening-cash baseline for close-of-shift reconciliation
+  // to check cash against. Backend enforces this too (POST /cashier/bill);
+  // this is just the fast, friendly front-door version of the same rule.
+  const requireShift = useCallback(() => {
+    if (currentShift) return true;
+    showToast("Open your shift before billing", "error");
+    setOpenShiftModalOpen(true);
+    return false;
+  }, [currentShift, showToast]);
 
   const loadCurrentShift = useCallback(async () => {
     try {
