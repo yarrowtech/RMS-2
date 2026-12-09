@@ -2179,8 +2179,38 @@ export default function CashierPOS() {
   const [bill, setBill] = useState(() => ({
     cashierName: localStorage.getItem("admin_name") || "Cashier", salesmanCode: "", customerName: "", mobile: "", customerEmail: "",
     offer: "", appliedOffer: 0, discount: "", discountType: "percent", promotionName: "", promotionType: "",
-    paymentMethod: "Cash",
+    paymentMethod: "Cash", redeemPoints: 0,
   }));
+
+  // Loyalty (VIP tag + points balance) for whatever mobile number is
+  // currently on the bill -- re-fetched whenever it changes to a complete
+  // 10-digit number, cleared otherwise. Read-only display + the VIP
+  // toggle; actual points earn/redeem math is server-side only (see
+  // loyalty_routes.py), this is never trusted as the source of truth.
+  const [loyalty, setLoyalty] = useState(null);
+  const [loyaltyLoading, setLoyaltyLoading] = useState(false);
+  useEffect(() => {
+    if (!bill.mobile || bill.mobile.length !== 10) { setLoyalty(null); return; }
+    let cancelled = false;
+    setLoyaltyLoading(true);
+    cashierFetch(`${API_BASE}/api/loyalty/customer/${bill.mobile}`)
+      .then((res) => res.ok ? res.json() : null)
+      .then((json) => { if (!cancelled) setLoyalty(json?.data || null); })
+      .catch(() => { if (!cancelled) setLoyalty(null); })
+      .finally(() => { if (!cancelled) setLoyaltyLoading(false); });
+    return () => { cancelled = true; };
+  }, [bill.mobile]);
+
+  const toggleVip = async () => {
+    if (!bill.mobile || bill.mobile.length !== 10) return;
+    try {
+      const res = await cashierFetch(`${API_BASE}/api/loyalty/customer/${bill.mobile}/vip`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_vip: !loyalty?.is_vip }),
+      });
+      if (res.ok) { const json = await res.json(); setLoyalty(json.data); }
+    } catch { /* non-critical -- VIP tag can be retried */ }
+  };
 
   const isReturn = mode === "return";
   const pendingOfflineCount = useMemo(
@@ -2585,6 +2615,7 @@ export default function CashierPOS() {
         category5: i.category5 || "", category6: i.category6 || "", created_at: i.created_at || "",
       })),
       subtotal: summary.totalSale,
+      mobile: bill.mobile && bill.mobile.length === 10 ? bill.mobile : "",
     });
     // The host (Render) can spin down an idle backend, so the very first
     // request after a lull can take 20-50s to wake it up and may fail or
@@ -2620,12 +2651,12 @@ export default function CashierPOS() {
     };
     const handle = setTimeout(() => attempt(2), 250);
     return () => { cancelled = true; clearTimeout(handle); };
-  }, [items, summary.totalSale]);
+  }, [items, summary.totalSale, bill.mobile]);
 
   const clearAll = () => {
     setItems([]); setBarcode(""); setSearch(""); setSearchRes([]);
     setOriginalInvoice("");
-    setBill(prev => ({ ...prev, salesmanCode: "", customerName: "", mobile: "", customerEmail: "", offer: "", appliedOffer: 0, discount: "", discountType: "percent", promotionName: "", promotionType: "", paymentMethod: "Cash" }));
+    setBill(prev => ({ ...prev, salesmanCode: "", customerName: "", mobile: "", customerEmail: "", offer: "", appliedOffer: 0, discount: "", discountType: "percent", promotionName: "", promotionType: "", paymentMethod: "Cash", redeemPoints: 0 }));
     setCartId(makeOfflineId());
     clearDraftCart();
   };
@@ -3178,6 +3209,37 @@ export default function CashierPOS() {
           {bill.mobile && bill.mobile.length !== 10 && (
             <p className="-mt-2 text-xs font-bold text-amber-600">Mobile number must be exactly 10 digits — WhatsApp/SMS bill won't send otherwise.</p>
           )}
+          {bill.mobile && bill.mobile.length === 10 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+              {loyaltyLoading ? (
+                <p className="text-xs font-semibold text-slate-400">Checking loyalty…</p>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-600">
+                      {loyalty?.bill_count > 0 ? `Visited ${loyalty.bill_count} time(s) before` : "First-time customer"}
+                    </span>
+                    <button type="button" onClick={toggleVip}
+                      className={`rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wide ${loyalty?.is_vip ? "bg-amber-500 text-white" : "border border-slate-300 text-slate-500"}`}>
+                      {loyalty?.is_vip ? "★ VIP" : "Mark as VIP"}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-600">Points balance: <b>{loyalty?.points_balance || 0}</b></span>
+                    {(loyalty?.points_balance || 0) > 0 && (
+                      <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                        Redeem
+                        <input type="number" min={0} max={loyalty?.points_balance || 0} value={bill.redeemPoints || ""}
+                          onChange={(e) => setBill(b => ({ ...b, redeemPoints: Math.max(0, Math.min(Number(e.target.value) || 0, loyalty?.points_balance || 0)) }))}
+                          className="h-8 w-20 rounded-lg border border-slate-300 px-2" />
+                        pts
+                      </label>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           <button onClick={() => setCustomerOpen(false)} disabled={Boolean(bill.mobile) && bill.mobile.length !== 10} className="w-full rounded-xl bg-violet-600 p-3 font-bold text-white disabled:opacity-50">Done</button>
         </div>
       </div>}
@@ -3692,6 +3754,20 @@ export default function CashierPOS() {
             </div>
           </div>
 
+          {!isReturn && Number(promoPreview?.total_discount || 0) > 0 && promoPreview?.applied?.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-emerald-100 bg-emerald-50 px-4 py-2.5">
+              <span className="text-[11px] font-black uppercase tracking-widest text-emerald-700">Offers applied:</span>
+              {promoPreview.applied.map((p, idx) => (
+                <span key={p.promotion_id || idx} className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-700 shadow-sm">
+                  {p.name} <span className="text-emerald-500">− {money(p.discount_amount)}</span>
+                </span>
+              ))}
+              <span className="ml-auto text-[11px] font-black text-emerald-700">
+                Total savings: {money(promoPreview.total_discount)}
+              </span>
+            </div>
+          )}
+
           {!items.length ? (
             <div>
               <table className="w-full min-w-[820px] text-sm">
@@ -3739,6 +3815,11 @@ export default function CashierPOS() {
                               Stock: {item.stock}
                             </p>
                           )}
+                          {item.discount_applied && (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-emerald-600">
+                              {item.discount_type === "flat" ? `₹${item.discount_value} OFF` : `${item.discount_value}% OFF`} applied
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-center gap-2">
@@ -3753,7 +3834,14 @@ export default function CashierPOS() {
                             </button>
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-center font-bold text-slate-900">{money(item.price)}</td>
+                        <td className="px-4 py-3 text-center font-bold text-slate-900">
+                          {item.discount_applied && item.original_price > item.price ? (
+                            <>
+                              <p className="text-[11px] font-semibold text-slate-400 line-through">{money(item.original_price)}</p>
+                              <p className="text-emerald-600">{money(item.price)}</p>
+                            </>
+                          ) : money(item.price)}
+                        </td>
                         <td className="px-4 py-3 text-center">
                           <span className={`inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-black ${isReturn ? "bg-rose-50 text-rose-600" : "bg-violet-50 text-violet-600"}`}>
                             {item.gst || 0}%

@@ -12,7 +12,8 @@ import secrets
 import re
 
 from ..db import db, product_collection, inventory_collection, sales_collection, store_stock_collection, admins_collection, tenants_collection, grn_collection, stores_collection, promotions_collection
-from .promotions_routes import evaluate_promotions, _within_window as _promo_within_window
+from .promotions_routes import evaluate_promotions, _within_window as _promo_within_window, _promo_applies_to_store
+from .loyalty_routes import get_customer_loyalty_context, get_loyalty_settings, earn_points, redeem_points
 from ..retailer_plans import retailer_plan_config
 from .store_helper import get_store_context
 from ..error_log import log_error
@@ -532,6 +533,8 @@ def _product_to_pos(p: dict, inv_qty: float = 0.0, store_id: Optional[str] = Non
         "price":        price,
         "original_price": base_price if is_discounted else price,
         "discount_applied": is_discounted,
+        "discount_type":  discount_doc.get("discount_type") if is_discounted else None,
+        "discount_value": _float(discount_doc.get("discount_value")) if is_discounted else 0.0,
         "mrp":          _float(p.get("mrp")),
         "cost_price":   _float(p.get("cost_price")),
         "gst":          _float(p.get("gst_rate")),
@@ -584,6 +587,8 @@ def _variant_to_pos(p: dict, v: dict, inv_qty: float = 0.0, store_id: Optional[s
         "price":        price,
         "original_price": base_price if is_discounted else price,
         "discount_applied": is_discounted,
+        "discount_type":  discount_source.get("discount_type") if is_discounted else None,
+        "discount_value": _float(discount_source.get("discount_value")) if is_discounted else 0.0,
         "mrp":          _float(v.get("mrp") or p.get("mrp")),
         "cost_price":   _float(v.get("cost_price") or p.get("cost_price")),
         "gst":          _float(p.get("gst_rate")),
@@ -1167,12 +1172,14 @@ async def save_bill(
     # trusted from the client payload -- this is the one exception).
     auto_promotions_applied: List[dict] = []
     auto_promotion_discount = 0.0
+    bill_mobile = str(bill_meta.get("mobile") or "").strip()
+    customer_loyalty = await get_customer_loyalty_context(tenant_id, bill_mobile) if bill_mobile else None
     if not is_return:
         now_for_promos = datetime.utcnow()
         active_promos = [
             p async for p in promotions_collection.find({"tenant_id": tenant_id, "enabled": True})
         ]
-        active_promos = [p for p in active_promos if _promo_within_window(p, now_for_promos)]
+        active_promos = [p for p in active_promos if _promo_within_window(p, now_for_promos) and _promo_applies_to_store(p, store_id)]
         if active_promos:
             promo_result = evaluate_promotions(
                 active_promos,
@@ -1183,9 +1190,29 @@ async def save_bill(
                   "category4": i.get("category4", ""), "category5": i.get("category5", ""), "category6": i.get("category6", ""),
                   "created_at": i.get("created_at", "")} for i in clean_items],
                 _float(summary.get("totalSale")),
+                customer_loyalty,
             )
             auto_promotions_applied = promo_result["applied"]
             auto_promotion_discount = promo_result["total_discount"]
+
+    # Loyalty points redemption -- client proposes how many points to
+    # spend, server re-validates against the live balance (never trusts a
+    # client-supplied rupee value) and caps it so it can never exceed what
+    # the bill actually still owes after every other discount above.
+    points_redeemed = 0.0
+    points_redeemed_value = 0.0
+    if not is_return and bill_mobile:
+        requested_points = _float(bill_meta.get("redeemPoints"))
+        if requested_points > 0:
+            loyalty_settings = await get_loyalty_settings(tenant_id)
+            redeem_rate = _float(loyalty_settings.get("redeem_rupees_per_point"))
+            if loyalty_settings.get("enabled") and redeem_rate > 0:
+                available_points = _float((customer_loyalty or {}).get("points_balance"))
+                points_redeemed = min(requested_points, available_points)
+                remaining_after_promos = max(0.0, _float(summary.get("totalSale")) - auto_promotion_discount)
+                max_redeemable_points = remaining_after_promos / redeem_rate if redeem_rate else 0.0
+                points_redeemed = max(0.0, min(points_redeemed, max_redeemable_points))
+                points_redeemed_value = round(points_redeemed * redeem_rate, 2)
 
     if exchange_original:
         gross = sum(item["qty"] * item["price"] for item in clean_items)
@@ -1279,19 +1306,26 @@ async def save_bill(
         "share_ready": True,
         "summary": {
             "total_sale": _float(summary.get("totalSale")),
-            "total_savings": _float(summary.get("totalSavings")) + auto_promotion_discount,
+            "total_savings": _float(summary.get("totalSavings")) + auto_promotion_discount + points_redeemed_value,
             "taxable_amount": _float(summary.get("taxableAmount")),
             "cgst_amount": _float(summary.get("cgstAmount")),
             "sgst_amount": _float(summary.get("sgstAmount")),
             "igst_amount": _float(summary.get("igstAmount")),
             "total_gst": _float(summary.get("totalGstAmount")),
             "round_off": _float(summary.get("roundOff")),
-            "net_payable": max(0.0, _float(summary.get("netPayable")) - auto_promotion_discount),
+            "net_payable": max(0.0, _float(summary.get("netPayable")) - auto_promotion_discount - points_redeemed_value),
         },
         "auto_promotions_applied": auto_promotions_applied,
         "auto_promotion_discount": auto_promotion_discount,
+        "loyalty_points_redeemed": points_redeemed,
+        "loyalty_points_redeemed_value": points_redeemed_value,
+        "loyalty_points_earned": 0.0,   # filled in just below, once net_payable is final
         "created_at": now,
     }
+    if not is_return and bill_mobile:
+        preview_settings = await get_loyalty_settings(tenant_id)
+        if preview_settings.get("enabled") and _float(preview_settings.get("earn_rupees_per_point")) > 0:
+            bill_doc["loyalty_points_earned"] = float(int(bill_doc["summary"]["net_payable"] / _float(preview_settings["earn_rupees_per_point"])))
 
     if exchange_original:
         claimed = await sales_collection.update_one(
@@ -1328,6 +1362,14 @@ async def save_bill(
             if expected_credit > max(0.0, original_paid - previous_credit) + 0.01:
                 raise HTTPException(status_code=409, detail="Credit available changed. Reload the original bill.")
         result = await sales_collection.insert_one(bill_doc)
+        if not is_return and bill_mobile:
+            # Only mutate the customer's real points balance once the bill
+            # has actually been inserted -- doing this earlier (e.g. right
+            # when bill_doc was built) would spend/credit points for a
+            # bill that might still fail to save below.
+            if points_redeemed > 0:
+                await redeem_points(tenant_id, bill_mobile, points_redeemed)
+            await earn_points(tenant_id, bill_mobile, bill_doc["summary"]["net_payable"])
     except Exception:
         if exchange_original:
             await sales_collection.update_one(

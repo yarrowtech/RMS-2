@@ -19,6 +19,11 @@ admins_collection = db["admins"]
 platform_settings_collection = db["platform_settings"]
 promotions_collection = db["promotions"]
 discount_rules_collection = db["discount_rules"]
+# Loyalty program -- one settings doc per tenant (earn/redeem rates, on/off),
+# one customer_loyalty doc per (tenant_id, mobile) holding the VIP flag and
+# points balance. See loyalty_routes.py.
+loyalty_settings_collection = db["loyalty_settings"]
+customer_loyalty_collection = db["customer_loyalty"]
 # One document per login (not per admin) — an admin logged in on 3 devices
 # has 3 docs here. expires_at mirrors the JWT's own expiry so a Mongo TTL
 # index auto-deletes stale sessions without a cron job; revoking one early

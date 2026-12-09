@@ -31,6 +31,7 @@ from .routes.inventoryroutes import router as inventory_router
 from .routes.products import router as products_router
 from .routes.promotions_routes import router as promotions_router
 from .routes.discount_rules_routes import router as discount_rules_router
+from .routes.loyalty_routes import router as loyalty_router
 from .routes.mbuyer_routes import router as mbuyer_router
 from .routes.uploads import router as uploads_router
 from .routes.stock_allocation_routes import router as stock_allocation_router
@@ -175,6 +176,7 @@ app.include_router(inventory_router)
 app.include_router(products_router)
 app.include_router(promotions_router)
 app.include_router(discount_rules_router)
+app.include_router(loyalty_router)
 app.include_router(Purchaseinvoice_routes.router)
 app.include_router(cashier_router)
 app.include_router(stock_transfer_router)

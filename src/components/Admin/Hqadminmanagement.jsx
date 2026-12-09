@@ -1,13 +1,13 @@
 import { API_BASE_URL as APP_API_URL } from "../../config/api.js";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   Plus, Eye, Trash2, Lock, Unlock, Search,
   CheckCircle, XCircle, Clock, X, AlertCircle,
   Users, Shield, UserPlus, Pencil, CreditCard, CalendarClock, ArrowUpRight, UploadCloud,
   ShieldCheck, ShieldAlert, ShieldQuestion, Upload, ExternalLink, ListChecks, Mail, EyeOff,
-  MessageCircle,
+  MessageCircle, Settings2,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import BulkStaffImportModal from "../../utils/BulkStaffImportModal.jsx";
@@ -167,6 +167,16 @@ const DEPT_COLOR = {
   rose:"bg-rose-100 text-rose-700",       blue:"bg-blue-100 text-blue-700",
   slate:"bg-slate-100 text-slate-600",    orange:"bg-orange-100 text-orange-700",
   teal:"bg-teal-100 text-teal-700",          fuchsia:"bg-fuchsia-100 text-fuchsia-700",
+};
+
+const TOOL_TILE_COLOR = {
+  indigo:  { icon: "bg-indigo-100 text-indigo-600",   hover: "hover:bg-indigo-50/60 hover:border-indigo-300" },
+  sky:     { icon: "bg-sky-100 text-sky-600",         hover: "hover:bg-sky-50/60 hover:border-sky-300" },
+  amber:   { icon: "bg-amber-100 text-amber-600",     hover: "hover:bg-amber-50/60 hover:border-amber-300" },
+  emerald: { icon: "bg-emerald-100 text-emerald-600", hover: "hover:bg-emerald-50/60 hover:border-emerald-300" },
+  fuchsia: { icon: "bg-fuchsia-100 text-fuchsia-600", hover: "hover:bg-fuchsia-50/60 hover:border-fuchsia-300" },
+  rose:    { icon: "bg-rose-100 text-rose-600",       hover: "hover:bg-rose-50/60 hover:border-rose-300" },
+  teal:    { icon: "bg-teal-100 text-teal-600",       hover: "hover:bg-teal-50/60 hover:border-teal-300" },
 };
 
 const INP = "w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 outline-none focus:ring-2 focus:ring-indigo-400 focus:border-indigo-400 transition bg-white";
@@ -2087,6 +2097,15 @@ export default function HQAdminManagement() {
   const [showPosAccess, setShowPosAccess] = useState(false);
   const [showInvoiceEmail, setShowInvoiceEmail] = useState(false);
   const [showWhatsappBilling, setShowWhatsappBilling] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const toolsMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!showToolsMenu) return;
+    const onEsc = (e) => { if (e.key === "Escape") setShowToolsMenu(false); };
+    document.addEventListener("keydown", onEsc);
+    return () => document.removeEventListener("keydown", onEsc);
+  }, [showToolsMenu]);
   const [viewAdmin, setViewAdmin] = useState(null);
   const [editAdmin, setEditAdmin] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
@@ -2164,37 +2183,82 @@ export default function HQAdminManagement() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={() => setShowBuySeats(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-sm font-bold hover:bg-indigo-100 transition">
-            <CreditCard className="w-4 h-4"/> Buy Seats
+          <button onClick={() => setShowToolsMenu(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 border border-slate-200 bg-white text-slate-700 rounded-xl text-sm font-bold hover:bg-slate-50 transition">
+            <Settings2 className="w-4 h-4"/> Admin Tools
           </button>
-          <button onClick={() => setShowBuyPos(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-sm font-bold hover:bg-indigo-100 transition">
-            <CreditCard className="w-4 h-4"/> Buy POS Terminals
-          </button>
-          <button onClick={() => setShowBulkImport(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-teal-200 bg-teal-50 text-teal-700 rounded-xl text-sm font-bold hover:bg-teal-100 transition">
-            <UploadCloud className="w-4 h-4"/> Bulk Import
-          </button>
-          <button onClick={() => setShowStaffLogins(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-emerald-200 bg-emerald-50 text-emerald-700 rounded-xl text-sm font-bold hover:bg-emerald-100 transition">
-            <Users className="w-4 h-4"/> Staff Logins
-          </button>
-          <button onClick={() => setShowPosAccess(true)} className="inline-flex items-center gap-2 px-4 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-sm font-bold hover:bg-indigo-100 transition">
-            <ShieldCheck className="w-4 h-4"/> POS Terminal Access
-          </button>
-          <button onClick={() => setShowInvoiceEmail(true)} className="inline-flex items-center gap-2 px-4 py-2 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl text-sm font-bold hover:bg-indigo-100 transition">
-            <Mail className="w-4 h-4"/> Invoice Email
-          </button>
-          <button onClick={() => setShowWhatsappBilling(true)} className="inline-flex items-center gap-2 px-4 py-2 border border-emerald-200 bg-emerald-50 text-emerald-700 rounded-xl text-sm font-bold hover:bg-emerald-100 transition">
-            <MessageCircle className="w-4 h-4"/> WhatsApp Billing
-          </button>
+
           <button onClick={() => setShowAdd(true)}
             className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-xl text-sm font-bold hover:opacity-90 transition shadow-md">
             <UserPlus className="w-4 h-4"/> Add Admin
           </button>
         </div>
       </div>
+
+      {showToolsMenu && createPortal(
+        <div className="fixed inset-0 z-[300] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowToolsMenu(false)}>
+          <div ref={toolsMenuRef} onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">Admin Tools</h2>
+                <p className="text-xs text-slate-400 mt-0.5">Billing, capacity and access management</p>
+              </div>
+              <button onClick={() => setShowToolsMenu(false)} aria-label="Close" className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400">
+                <X className="w-5 h-5"/>
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div>
+                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2">Billing &amp; Capacity</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[
+                    { icon: CreditCard, label: "Buy Seats", desc: "Add more admin/staff login seats", color: "indigo", onClick: () => { setShowBuySeats(true); setShowToolsMenu(false); } },
+                    { icon: CreditCard, label: "Buy POS Terminals", desc: "Add more POS terminal licenses", color: "sky", onClick: () => { setShowBuyPos(true); setShowToolsMenu(false); } },
+                    { icon: Mail, label: "Invoice Email", desc: "Outgoing invoice email settings", color: "amber", onClick: () => { setShowInvoiceEmail(true); setShowToolsMenu(false); } },
+                    { icon: MessageCircle, label: "WhatsApp Billing", desc: "AiSensy bill notification setup", color: "emerald", onClick: () => { setShowWhatsappBilling(true); setShowToolsMenu(false); } },
+                  ].map(({ icon: Icon, label, desc, color, onClick }) => (
+                    <button key={label} onClick={onClick}
+                      className={`flex items-start gap-3 px-4 py-3 rounded-xl border border-slate-200 bg-white hover:shadow-md transition text-left ${TOOL_TILE_COLOR[color].hover}`}>
+                      <span className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${TOOL_TILE_COLOR[color].icon}`}>
+                        <Icon className="w-4 h-4"/>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-slate-900">{label}</span>
+                        <span className="block text-xs text-slate-400 mt-0.5">{desc}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2">Access &amp; Data</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[
+                    { icon: Users, label: "Staff Logins", desc: "Manage department-level staff logins", color: "fuchsia", onClick: () => { setShowStaffLogins(true); setShowToolsMenu(false); } },
+                    { icon: ShieldCheck, label: "POS Terminal Access", desc: "Grant supervisor access per terminal", color: "rose", onClick: () => { setShowPosAccess(true); setShowToolsMenu(false); } },
+                    { icon: UploadCloud, label: "Bulk Import", desc: "Import admins/staff via spreadsheet", color: "teal", onClick: () => { setShowBulkImport(true); setShowToolsMenu(false); } },
+                  ].map(({ icon: Icon, label, desc, color, onClick }) => (
+                    <button key={label} onClick={onClick}
+                      className={`flex items-start gap-3 px-4 py-3 rounded-xl border border-slate-200 bg-white hover:shadow-md transition text-left ${TOOL_TILE_COLOR[color].hover}`}>
+                      <span className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${TOOL_TILE_COLOR[color].icon}`}>
+                        <Icon className="w-4 h-4"/>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold text-slate-900">{label}</span>
+                        <span className="block text-xs text-slate-400 mt-0.5">{desc}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
 
       {showBuySeats && (
         <BuySeatsModal onClose={() => setShowBuySeats(false)} onPurchased={fetchAll} />

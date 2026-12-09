@@ -156,7 +156,11 @@ export default function DepartmentRouteGuard({ department, children }) {
           if (departments.includes("HQ") && allowedDepartments.includes("HQ")) {
             localStorage.setItem("admin_active_department", "HQ");
             setState({ loading: false, allowed: true, redirect: "" });
-          } else if (assigned && (selected || departments.length === 1)) {
+          } else if (assigned) {
+            // Unambiguous: assignedDepartment above is the one (and only
+            // possible) department this login has that this route allows —
+            // auto-switch into it instead of bouncing to the picker just
+            // because the account happens to manage other departments too.
             if (!selected) localStorage.setItem("admin_active_department", assignedDepartment);
             setState({ loading: false, allowed: true, redirect: "" });
           } else if (departments.length > 1) {

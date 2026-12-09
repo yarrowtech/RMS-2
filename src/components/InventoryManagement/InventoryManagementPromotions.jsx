@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { FaTags, FaPlus, FaTrash, FaToggleOn, FaToggleOff, FaCamera } from "react-icons/fa";
+import { FaTags, FaPlus, FaTrash, FaToggleOn, FaToggleOff, FaCamera, FaFileImport, FaDownload } from "react-icons/fa";
+import Papa from "papaparse";
 import { ReportHeader, SectionCard, EmptyState, LoadingState, ErrorState } from "./reportKit.jsx";
 import { API, getAdminToken, fetchReport, fmtINR } from "./reportUtils.js";
 import BarcodeScanModal from "../common/BarcodeScanModal";
@@ -84,8 +85,11 @@ const RULE_TYPE_LABELS = {
   bogo: "Buy 1 Get 1 Free (BOGO)",
   buy_x_get_y: "Buy X Get Y free / % off",
   bundle: "Bundle / combo pricing",
+  quantity_tiers: "Buy more, save more (quantity tiers)",
   min_purchase: "Minimum purchase discount",
   tiered: "Tiered / slab discount",
+  vip_discount: "VIP / member discount",
+  repeat_customer: "Repeat customer discount",
 };
 
 // Same generic hints Discount Manager's rule form uses -- category2 is
@@ -101,15 +105,18 @@ const CATEGORY_SLOT_HINTS = {
 
 const EMPTY_FORM = {
   name: "", rule_type: "bogo", enabled: true, starts_at: "", ends_at: "",
+  store_ids: [],
   barcodes: "", division_match: "", department_match: "", section_match: "", brand_match: "",
   category1_match: "", category3_match: "", category4_match: "", category5_match: "", category6_match: "",
   created_from: "", created_to: "", price_basis: "mrp", price_from: "", price_to: "",
   buy_qty: 1, get_qty: 1, get_discount_pct: 100,
   bundle_barcodes: "", bundle_price: "",
   tiers: [{ min_amount: "", discount_type: "percent", discount_value: "" }],
+  qty_tiers: [{ min_qty: "", discount_type: "percent", discount_value: "" }],
+  discount_type: "percent", discount_value: "", min_bill_count: 2,
 };
 
-function PromotionForm({ initial, mapping, onSaved, onCancel }) {
+function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
   const [form, setForm] = useState(initial || EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -138,12 +145,19 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
   const addTier = () => setForm((p) => ({ ...p, tiers: [...p.tiers, { min_amount: "", discount_type: "percent", discount_value: "" }] }));
   const removeTier = (idx) => setForm((p) => ({ ...p, tiers: p.tiers.filter((_, i) => i !== idx) }));
 
+  const setQtyTier = (idx, patch) => setForm((p) => ({
+    ...p, qty_tiers: p.qty_tiers.map((t, i) => (i === idx ? { ...t, ...patch } : t)),
+  }));
+  const addQtyTier = () => setForm((p) => ({ ...p, qty_tiers: [...p.qty_tiers, { min_qty: "", discount_type: "percent", discount_value: "" }] }));
+  const removeQtyTier = (idx) => setForm((p) => ({ ...p, qty_tiers: p.qty_tiers.filter((_, i) => i !== idx) }));
+
   const save = async () => {
     setSaving(true); setError("");
     try {
       const payload = {
         name: form.name.trim(), rule_type: form.rule_type, enabled: form.enabled,
         starts_at: form.starts_at, ends_at: form.ends_at,
+        store_ids: form.store_ids,
         barcodes: form.barcodes.split(",").map((s) => s.trim()).filter(Boolean),
         division_match: form.division_match.trim(), department_match: form.department_match.trim(),
         section_match: form.section_match.trim(), brand_match: form.brand_match.trim(),
@@ -161,6 +175,11 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
         tiers: form.tiers
           .filter((t) => t.min_amount !== "" && t.discount_value !== "")
           .map((t) => ({ min_amount: Number(t.min_amount), discount_type: t.discount_type, discount_value: Number(t.discount_value) })),
+        qty_tiers: form.qty_tiers
+          .filter((t) => t.min_qty !== "" && t.discount_value !== "")
+          .map((t) => ({ min_qty: Number(t.min_qty), discount_type: t.discount_type, discount_value: Number(t.discount_value) })),
+        discount_type: form.discount_type, discount_value: Number(form.discount_value) || 0,
+        min_bill_count: Number(form.min_bill_count) || 1,
       };
       if (initial?.id) {
         await apiCall(`/api/promotions/${initial.id}`, { method: "PATCH", body: JSON.stringify(payload) });
@@ -192,7 +211,25 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
         </div>
       </div>
 
-      {(form.rule_type === "bogo" || form.rule_type === "buy_x_get_y") && (
+      <div>
+        <span className="mb-1 block text-xs font-bold text-slate-600">Which store(s) does this offer run at?</span>
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" onClick={() => set({ store_ids: [] })}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${form.store_ids.length === 0 ? "border-indigo-400 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300"}`}>
+            All stores
+          </button>
+          {(stores || []).map((s) => (
+            <button key={s.id} type="button"
+              onClick={() => set({ store_ids: form.store_ids.includes(s.id) ? form.store_ids.filter((x) => x !== s.id) : [...form.store_ids, s.id] })}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${form.store_ids.includes(s.id) ? "border-indigo-400 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300"}`}>
+              {s.name || s.code}
+            </button>
+          ))}
+        </div>
+        <p className="mt-1 text-[11px] text-slate-400">Leave on "All stores" to run this everywhere in the tenant. Pick one or more specific stores to limit it to only those branches.</p>
+      </div>
+
+      {(form.rule_type === "bogo" || form.rule_type === "buy_x_get_y" || form.rule_type === "quantity_tiers") && (
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
           <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">Applies to</p>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -269,25 +306,64 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
                 className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
             </div>
           </div>
-          <p className="text-xs font-bold text-slate-500 uppercase tracking-wide pt-1">Offer</p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Buy qty</label>
-              <input type="number" min={1} value={form.buy_qty} onChange={(e) => set({ buy_qty: e.target.value })}
-                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Get qty</label>
-              <input type="number" min={1} value={form.get_qty} onChange={(e) => set({ get_qty: e.target.value })}
-                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Discount on "get" units (%, 100=free)</label>
-              <input type="number" min={0} max={100} value={form.get_discount_pct} onChange={(e) => set({ get_discount_pct: e.target.value })}
-                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
-            </div>
-          </div>
-          <p className="text-[11px] text-slate-500">Example: Buy qty 1, Get qty 1, 100% → classic "Buy 1 Get 1 Free." Buy qty 2, Get qty 1, 50% → "Buy 2, get a 3rd at half price."</p>
+          {(form.rule_type === "bogo" || form.rule_type === "buy_x_get_y") && (
+            <>
+              <p className="text-xs font-bold text-slate-500 uppercase tracking-wide pt-1">Offer</p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">Buy qty</label>
+                  <input type="number" min={1} value={form.buy_qty} onChange={(e) => set({ buy_qty: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">Get qty</label>
+                  <input type="number" min={1} value={form.get_qty} onChange={(e) => set({ get_qty: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">Discount on "get" units (%, 100=free)</label>
+                  <input type="number" min={0} max={100} value={form.get_discount_pct} onChange={(e) => set({ get_discount_pct: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500">Example: Buy qty 1, Get qty 1, 100% → classic "Buy 1 Get 1 Free." Buy qty 2, Get qty 1, 50% → "Buy 2, get a 3rd at half price."</p>
+            </>
+          )}
+
+          {form.rule_type === "quantity_tiers" && (
+            <>
+              <p className="text-xs font-bold text-slate-500 uppercase tracking-wide pt-1">Quantity tiers (highest qualifying tier applies)</p>
+              {form.qty_tiers.map((t, i) => (
+                <div key={i} className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2 items-end">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">Buy qty ≥</label>
+                    <input type="number" min={1} value={t.min_qty} onChange={(e) => setQtyTier(i, { min_qty: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">Discount type</label>
+                    <select value={t.discount_type} onChange={(e) => setQtyTier(i, { discount_type: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs">
+                      <option value="percent">Percent</option>
+                      <option value="flat">Flat ₹ per unit</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">Value</label>
+                    <input type="number" min={0} value={t.discount_value} onChange={(e) => setQtyTier(i, { discount_value: e.target.value })}
+                      className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+                  </div>
+                  {form.qty_tiers.length > 1 && (
+                    <button type="button" onClick={() => removeQtyTier(i)} className="h-9 px-2 text-rose-500 hover:text-rose-700"><FaTrash size={12} /></button>
+                  )}
+                </div>
+              ))}
+              <button type="button" onClick={addQtyTier} className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800">
+                <FaPlus size={10} /> Add another tier
+              </button>
+              <p className="text-[11px] text-slate-500">Example: "Buy qty ≥ 2 → 10% off", "Buy qty ≥ 3 → 15% off" — a customer buying 3+ matching units gets the 15% tier, not both added together.</p>
+            </>
+          )}
         </div>
       )}
 
@@ -351,6 +427,39 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
         </div>
       )}
 
+      {(form.rule_type === "vip_discount" || form.rule_type === "repeat_customer") && (
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">
+            {form.rule_type === "vip_discount"
+              ? "Applies whenever the customer on the bill is tagged VIP (see Loyalty → Customers at POS)"
+              : "Applies once a customer has billed here at least this many times"}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {form.rule_type === "repeat_customer" && (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Minimum visit count</label>
+                <input type="number" min={1} value={form.min_bill_count} onChange={(e) => set({ min_bill_count: e.target.value })}
+                  className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+              </div>
+            )}
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Discount type</label>
+              <select value={form.discount_type} onChange={(e) => set({ discount_type: e.target.value })}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs">
+                <option value="percent">Percent</option>
+                <option value="flat">Flat ₹</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Value</label>
+              <input type="number" min={0} value={form.discount_value} onChange={(e) => set({ discount_value: e.target.value })}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500">Applies to the whole bill, after any item-level/BOGO/tiered discounts above have already reduced it.</p>
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-3">
         <div>
           <label className="block text-xs font-bold text-slate-600 mb-1">Starts at (optional)</label>
@@ -388,17 +497,361 @@ function PromotionForm({ initial, mapping, onSaved, onCancel }) {
   );
 }
 
+// Row shape shared by the Excel/CSV importer and the quick-add grid below
+// -- both ultimately POST to the same /api/promotions/import-csv endpoint,
+// so a row built by typing into the grid and a row parsed out of a
+// spreadsheet go through the exact same backend validation/creation path.
+const IMPORT_ROW_TYPES = ["bogo", "buy_x_get_y", "bundle", "quantity_tiers"];
+const IMPORT_ROW_TYPE_LABELS = {
+  bogo: "BOGO", buy_x_get_y: "Buy X Get Y", bundle: "Bundle/combo", quantity_tiers: "Quantity tiers",
+};
+const EMPTY_IMPORT_ROW = {
+  name: "", offer_type: "bogo", enabled: "yes", starts_at: "", ends_at: "",
+  barcodes: "", division: "", section: "", department: "", brand: "",
+  category1: "", category3: "", category4: "", category5: "", category6: "",
+  price_basis: "mrp", price_from: "", price_to: "", created_from: "", created_to: "",
+  buy_qty: "1", get_qty: "1", get_discount_pct: "100",
+  bundle_barcodes: "", bundle_price: "", qty_tiers: "",
+};
+const IMPORT_TEMPLATE_HEADERS = Object.keys(EMPTY_IMPORT_ROW);
+
+function downloadImportTemplate() {
+  import("xlsx").then((XLSX) => {
+    const sample = [
+      { ...EMPTY_IMPORT_ROW, name: "Buy 1 Get 1 Free — Shirts", offer_type: "bogo", barcodes: "", division: "Menswear", section: "Shirts", buy_qty: "1", get_qty: "1", get_discount_pct: "100" },
+      { ...EMPTY_IMPORT_ROW, name: "Buy 2 get 3rd half price", offer_type: "buy_x_get_y", barcodes: "A1001,A1002", buy_qty: "2", get_qty: "1", get_discount_pct: "50" },
+      { ...EMPTY_IMPORT_ROW, name: "Shirt + Trouser combo", offer_type: "bundle", bundle_barcodes: "A1001,B2002", bundle_price: "999" },
+      { ...EMPTY_IMPORT_ROW, name: "Buy more save more — Socks", offer_type: "quantity_tiers", barcodes: "C3003", qty_tiers: "2:10,3:15" },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sample, { header: IMPORT_TEMPLATE_HEADERS });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Promotions");
+    XLSX.writeFile(wb, "promotions_import_template.xlsx");
+  });
+}
+
+// Normalises a spreadsheet row's headers (whatever case/spacing the
+// uploader actually typed) onto EMPTY_IMPORT_ROW's exact keys, same
+// "forgiving header" treatment InventoryManagementStockTake.jsx already
+// gives its own Excel import.
+function normaliseImportRow(raw) {
+  const get = (...keys) => {
+    for (const k of keys) {
+      const hit = Object.keys(raw).find((h) => h.toLowerCase().replace(/[\s_]/g, "") === k.replace(/[\s_]/g, ""));
+      if (hit && raw[hit] !== undefined && raw[hit] !== "") return String(raw[hit]);
+    }
+    return "";
+  };
+  return {
+    name: get("name"), offer_type: get("offer_type", "offertype", "type"),
+    enabled: get("enabled") || "yes", starts_at: get("starts_at", "startsat"), ends_at: get("ends_at", "endsat"),
+    barcodes: get("barcodes"), division: get("division"), section: get("section"), department: get("department"),
+    brand: get("brand"), category1: get("category1"), category3: get("category3"), category4: get("category4"),
+    category5: get("category5"), category6: get("category6"),
+    price_basis: get("price_basis", "pricebasis") || "mrp", price_from: get("price_from", "pricefrom"), price_to: get("price_to", "priceto"),
+    created_from: get("created_from", "createdfrom"), created_to: get("created_to", "createdto"),
+    buy_qty: get("buy_qty", "buyqty") || "1", get_qty: get("get_qty", "getqty") || "1",
+    get_discount_pct: get("get_discount_pct", "getdiscountpct") || "100",
+    bundle_barcodes: get("bundle_barcodes", "bundlebarcodes"), bundle_price: get("bundle_price", "bundleprice") || "0",
+    qty_tiers: get("qty_tiers", "qtytiers"),
+  };
+}
+
+function ImportRowFields({ row, onChange }) {
+  const set = (patch) => onChange({ ...row, ...patch });
+  return (
+    <div className="grid gap-2 sm:grid-cols-6">
+      <input value={row.name} onChange={(e) => set({ name: e.target.value })} placeholder="Offer name *"
+        className="h-8 rounded-lg border border-slate-200 px-2 text-xs sm:col-span-2" />
+      <select value={row.offer_type} onChange={(e) => set({ offer_type: e.target.value })}
+        className="h-8 rounded-lg border border-slate-200 px-2 text-xs">
+        {IMPORT_ROW_TYPES.map((t) => <option key={t} value={t}>{IMPORT_ROW_TYPE_LABELS[t]}</option>)}
+      </select>
+      {row.offer_type === "bundle" ? (
+        <>
+          <input value={row.bundle_barcodes} onChange={(e) => set({ bundle_barcodes: e.target.value })} placeholder="Bundle barcodes (comma)"
+            className="h-8 rounded-lg border border-slate-200 px-2 text-xs sm:col-span-2" />
+          <input type="number" value={row.bundle_price} onChange={(e) => set({ bundle_price: e.target.value })} placeholder="Bundle price ₹"
+            className="h-8 rounded-lg border border-slate-200 px-2 text-xs" />
+        </>
+      ) : (
+        <input value={row.barcodes} onChange={(e) => set({ barcodes: e.target.value })} placeholder="Barcodes (comma, optional)"
+          className="h-8 rounded-lg border border-slate-200 px-2 text-xs sm:col-span-2" />
+      )}
+      {(row.offer_type === "bogo" || row.offer_type === "buy_x_get_y") && (
+        <>
+          <input type="number" min={1} value={row.buy_qty} onChange={(e) => set({ buy_qty: e.target.value })} placeholder="Buy qty"
+            className="h-8 rounded-lg border border-slate-200 px-2 text-xs" />
+          <input type="number" min={1} value={row.get_qty} onChange={(e) => set({ get_qty: e.target.value })} placeholder="Get qty"
+            className="h-8 rounded-lg border border-slate-200 px-2 text-xs" />
+          <input type="number" min={0} max={100} value={row.get_discount_pct} onChange={(e) => set({ get_discount_pct: e.target.value })} placeholder="% off get qty"
+            className="h-8 rounded-lg border border-slate-200 px-2 text-xs" />
+        </>
+      )}
+      {row.offer_type === "quantity_tiers" && (
+        <input value={row.qty_tiers} onChange={(e) => set({ qty_tiers: e.target.value })} placeholder='Tiers e.g. "2:10,3:15"'
+          className="h-8 rounded-lg border border-slate-200 px-2 text-xs sm:col-span-2" />
+      )}
+    </div>
+  );
+}
+
+// Multiple promotions typed directly into a grid (no file needed) --
+// "+ Add row" for as many as needed, "Save all" posts every row in one
+// batch to the same /api/promotions/import-csv endpoint the Excel
+// importer below uses, so a bad row's error doesn't block the rest.
+function PromotionQuickAddGrid({ stores, onSaved, onCancel }) {
+  const [rows, setRows] = useState([{ ...EMPTY_IMPORT_ROW }]);
+  const [storeIds, setStoreIds] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+
+  const setRow = (i, patch) => setRows((prev) => prev.map((r, idx) => (idx === i ? patch : r)));
+  const addRow = () => setRows((prev) => [...prev, { ...EMPTY_IMPORT_ROW }]);
+  const removeRow = (i) => setRows((prev) => prev.filter((_, idx) => idx !== i));
+
+  const save = async () => {
+    const validRows = rows.filter((r) => r.name.trim());
+    if (!validRows.length) { setError("Give at least one row a name."); return; }
+    setSaving(true); setError(""); setResult(null);
+    try {
+      const res = await apiCall("/api/promotions/import-csv", { method: "POST", body: JSON.stringify({ rows: validRows, store_ids: storeIds }) });
+      setResult(res);
+      if (!res.errors?.length) onSaved();
+    } catch (err) {
+      setError(err.message || "Could not save these promotions.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-bold text-slate-800">Add multiple promotions at once</p>
+        <button type="button" onClick={onCancel} className="text-xs font-bold text-slate-500 hover:text-slate-700">Close</button>
+      </div>
+      <div>
+        <span className="mb-1 block text-xs font-bold text-slate-600">Store(s) for all rows below</span>
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" onClick={() => setStoreIds([])}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${storeIds.length === 0 ? "border-indigo-400 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300"}`}>
+            All stores
+          </button>
+          {(stores || []).map((s) => (
+            <button key={s.id} type="button"
+              onClick={() => setStoreIds((prev) => prev.includes(s.id) ? prev.filter((x) => x !== s.id) : [...prev, s.id])}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${storeIds.includes(s.id) ? "border-indigo-400 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300"}`}>
+              {s.name || s.code}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        {rows.map((row, i) => (
+          <div key={i} className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-2">
+            <span className="mt-1.5 w-5 shrink-0 text-center text-[11px] font-bold text-slate-400">{i + 1}</span>
+            <div className="flex-1"><ImportRowFields row={row} onChange={(patch) => setRow(i, patch)} /></div>
+            {rows.length > 1 && (
+              <button type="button" onClick={() => removeRow(i)} className="mt-1 shrink-0 text-rose-500 hover:text-rose-700"><FaTrash size={11} /></button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <button type="button" onClick={addRow} className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800">
+        <FaPlus size={10} /> Add row
+      </button>
+
+      {result && (
+        <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+          <p className="font-bold text-emerald-700">{result.created.length} promotion(s) created.</p>
+          {result.errors?.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-rose-600">
+              {result.errors.map((e) => <li key={e.row}>Row {e.row} ({e.name || "unnamed"}): {e.error}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
+
+      <div className="flex justify-end gap-2 pt-1">
+        <button type="button" onClick={onCancel} className="h-9 rounded-lg border border-slate-200 px-4 text-xs font-bold text-slate-600 hover:bg-slate-50">Close</button>
+        <button type="button" onClick={save} disabled={saving} className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50">
+          {saving ? "Saving…" : "Save all"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Bulk-create from an uploaded Excel/CSV file -- one promotion per row,
+// each row's `offer_type` column deciding which kind of promotion it
+// becomes. Same xlsx-or-Papa.parse dual path InventoryManagementStockTake.jsx
+// already uses, so a genuine .xlsx binary file is actually parsed (not
+// silently mishandled the way a CSV-only parser would).
+function PromotionImportPanel({ stores, onImported, onCancel }) {
+  const [rows, setRows] = useState([]);
+  const [fileName, setFileName] = useState("");
+  const [parseError, setParseError] = useState("");
+  const [storeIds, setStoreIds] = useState([]);
+  const [importing, setImporting] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const handleFile = async (file) => {
+    setParseError(""); setResult(null); setFileName(file.name);
+    if (/\.xlsx?$/i.test(file.name)) {
+      try {
+        const XLSX = await import("xlsx");
+        const buf = await file.arrayBuffer();
+        const workbook = XLSX.read(buf, { type: "array" });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const sheetRows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+        setRows(sheetRows.map((row) => {
+          const raw = {};
+          Object.entries(row).forEach(([header, value]) => { raw[String(header).trim()] = String(value ?? "").trim(); });
+          return normaliseImportRow(raw);
+        }));
+      } catch (err) {
+        setParseError(err.message || "Could not read that Excel file.");
+      }
+      return;
+    }
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (res) => setRows((res.data || []).map(normaliseImportRow)),
+      error: (err) => setParseError(err.message || "Could not read that file."),
+    });
+  };
+
+  // A loose "looks fillable" pre-check only -- the backend is the real
+  // validator (it recognises aliases like "combo"/"qty tiers" too, and
+  // reports a precise per-row error for anything it rejects), so this
+  // isn't a strict match against IMPORT_ROW_TYPES.
+  const validRows = rows.filter((r) => r.name.trim() && r.offer_type.trim());
+
+  const runImport = async () => {
+    if (!validRows.length) return;
+    setImporting(true); setParseError(""); setResult(null);
+    try {
+      const res = await apiCall("/api/promotions/import-csv", { method: "POST", body: JSON.stringify({ rows: validRows, store_ids: storeIds }) });
+      setResult(res);
+      if (!res.errors?.length) onImported();
+    } catch (err) {
+      setParseError(err.message || "Import failed.");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-bold text-slate-800">Import promotions from Excel/CSV</p>
+        <button type="button" onClick={onCancel} className="text-xs font-bold text-slate-500 hover:text-slate-700">Close</button>
+      </div>
+      <p className="text-xs text-slate-600">
+        One row = one promotion. Required columns: <code>name</code>, <code>offer_type</code> (bogo / buy_x_get_y / bundle / quantity_tiers) — plus whichever columns that type needs (buy_qty/get_qty, bundle_barcodes/bundle_price, qty_tiers like "2:10,3:15"). Not sure of the exact columns? Download the template below.
+      </p>
+      <button type="button" onClick={downloadImportTemplate}
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800">
+        <FaDownload size={10} /> Download template (.xlsx)
+      </button>
+
+      <input type="file" accept=".csv,.xlsx,.xls" onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])} className="block text-xs" />
+      {fileName && <p className="text-[11px] text-slate-500">{fileName}</p>}
+
+      <div>
+        <span className="mb-1 block text-xs font-bold text-slate-600">Store(s) for every row in this file</span>
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" onClick={() => setStoreIds([])}
+            className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${storeIds.length === 0 ? "border-indigo-400 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300"}`}>
+            All stores
+          </button>
+          {(stores || []).map((s) => (
+            <button key={s.id} type="button"
+              onClick={() => setStoreIds((prev) => prev.includes(s.id) ? prev.filter((x) => x !== s.id) : [...prev, s.id])}
+              className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${storeIds.includes(s.id) ? "border-indigo-400 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500 hover:border-slate-300"}`}>
+              {s.name || s.code}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {rows.length > 0 && (
+        <p className="text-xs text-slate-600">{validRows.length} of {rows.length} row(s) look valid (have a name and a recognised offer_type).</p>
+      )}
+      {parseError && <p className="text-xs font-semibold text-rose-600">{parseError}</p>}
+      {result && (
+        <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+          <p className="font-bold text-emerald-700">{result.created.length} promotion(s) created.</p>
+          {result.errors?.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-rose-600">
+              {result.errors.map((e) => <li key={e.row}>Row {e.row} ({e.name || "unnamed"}): {e.error}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div className="flex justify-end">
+        <button type="button" onClick={runImport} disabled={importing || validRows.length === 0}
+          className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50">
+          {importing ? "Importing…" : `Create ${validRows.length} promotion(s)`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function InventoryManagementPromotions() {
   const [promotions, setPromotions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [showHelp, setShowHelp] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
 
   const [mapping, setMapping] = useState({});
   useEffect(() => {
     fetchReport("/inventory/filter-tree").then((body) => setMapping(body.data || {})).catch(() => {});
   }, []);
+
+  // Same store list Discount Manager's rule form already uses, for the
+  // "which store(s) does this offer run at" chip picker.
+  const [stores, setStores] = useState([]);
+  useEffect(() => {
+    fetchReport("/api/products/discounts/stores").then((body) => setStores(body.data || [])).catch(() => {});
+  }, []);
+  const storeName = (id) => stores.find((s) => s.id === id)?.name || id;
+
+  // Loyalty program rates -- same "enabled by whoever can manage
+  // Promotions" gate as everything else here (get_hq_or_promotions_manager_tenant
+  // reads it; get_hq_tenant alone writes it -- a store admin who can see
+  // this screen can see the rates but can't change them, same as HQ-only
+  // write patterns elsewhere in Inventory).
+  const [loyaltySettings, setLoyaltySettings] = useState(null);
+  const [loyaltySaving, setLoyaltySaving] = useState(false);
+  const loadLoyaltySettings = () => {
+    fetchReport("/api/loyalty/settings").then((body) => setLoyaltySettings(body.data || null)).catch(() => {});
+  };
+  useEffect(() => { loadLoyaltySettings(); }, []);
+
+  const saveLoyaltySettings = async () => {
+    setLoyaltySaving(true);
+    try {
+      await apiCall("/api/loyalty/settings", { method: "PUT", body: JSON.stringify(loyaltySettings) });
+      loadLoyaltySettings();
+    } catch (err) {
+      setError(err.message || "Could not save loyalty settings.");
+    } finally {
+      setLoyaltySaving(false);
+    }
+  };
 
   const load = async () => {
     setLoading(true); setError("");
@@ -445,10 +898,18 @@ export default function InventoryManagementPromotions() {
       const scope = p.barcodes?.length ? `${p.barcodes.length} barcode(s)${filters ? ` + ${filters}` : ""}` : (filters || "no scope set");
       return `Buy ${p.buy_qty}, get ${p.get_qty} at ${p.get_discount_pct}% off — on ${scope}`;
     }
+    if (p.rule_type === "quantity_tiers") {
+      const scope = p.barcodes?.length ? `${p.barcodes.length} barcode(s)` : "items matching the filters set";
+      const tiers = (p.qty_tiers || []).map((t) => `≥${t.min_qty} units: ${t.discount_type === "flat" ? `${fmtINR(t.discount_value)}/unit` : `${t.discount_value}%`} off`).join(" · ");
+      return `On ${scope} — ${tiers}`;
+    }
     if (p.rule_type === "bundle") return `${p.bundle_barcodes?.length || 0} items bundled at ${fmtINR(p.bundle_price)}`;
     if (p.rule_type === "min_purchase" || p.rule_type === "tiered") {
       return (p.tiers || []).map((t) => `≥${fmtINR(t.min_amount)}: ${t.discount_type === "flat" ? fmtINR(t.discount_value) : `${t.discount_value}%`} off`).join(" · ");
     }
+    const flatOrPct = p.discount_type === "flat" ? fmtINR(p.discount_value) : `${p.discount_value}%`;
+    if (p.rule_type === "vip_discount") return `VIP-tagged customers get ${flatOrPct} off the bill`;
+    if (p.rule_type === "repeat_customer") return `${flatOrPct} off from visit #${p.min_bill_count} onward`;
     return "";
   };
 
@@ -457,8 +918,48 @@ export default function InventoryManagementPromotions() {
       <ReportHeader
         icon={FaTags}
         title="Promotions"
-        subtitle="Automatic promotional pricing — BOGO, Buy X Get Y, bundle/combo pricing, and bill-level minimum-purchase or tiered discounts. These calculate and apply themselves at billing, unlike a manual discount."
+        subtitle="Automatic promotional pricing — BOGO, Buy X Get Y, bundle/combo pricing, bill-level minimum-purchase/tiered discounts, and VIP/repeat-customer loyalty discounts. These calculate and apply themselves at billing, unlike a manual discount."
       />
+
+      <div className="mb-5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
+        <button type="button" onClick={() => setShowHelp((v) => !v)}
+          className="flex w-full items-center justify-between text-left text-sm font-bold text-indigo-800">
+          How do offers &amp; promotions actually work?
+          <span className="text-xs font-semibold text-indigo-500">{showHelp ? "Hide" : "Show"}</span>
+        </button>
+        {showHelp && (
+          <div className="mt-3 space-y-3 text-xs text-slate-700">
+            <div>
+              <p className="font-bold text-slate-800">1. Pick the offer type that matches what you want</p>
+              <ul className="mt-1 ml-4 list-disc space-y-1">
+                <li><b>Buy 1 Get 1 Free (BOGO)</b> / <b>Buy X Get Y</b> — the customer gets some units free or at a % off, for every matching "set" in the cart. e.g. Buy 2, get 1 free.</li>
+                <li><b>Buy more, save more (quantity tiers)</b> — the discount % itself grows the more the customer buys. e.g. buy 2 units → 10% off, buy 3+ units → 15% off. Only the highest tier reached applies, it doesn't add up.</li>
+                <li><b>Bundle / combo pricing</b> — buying one of each listed barcode together unlocks one fixed combined price.</li>
+                <li><b>Minimum purchase / Tiered</b> — a discount on the whole bill once its total crosses a rupee threshold.</li>
+                <li><b>VIP / member discount</b> — only applies when the cashier has tagged the customer "VIP" at POS.</li>
+                <li><b>Repeat customer discount</b> — applies automatically once a customer's mobile number has billed here N or more times before.</li>
+              </ul>
+            </div>
+            <div>
+              <p className="font-bold text-slate-800">2. Choose which store(s) it runs at</p>
+              <p className="mt-1">Every offer defaults to <b>All stores</b> — it fires at every branch in your tenant. Use the store picker in the form to limit an offer to one or a few specific branches only (e.g. a launch offer at just one new store).</p>
+            </div>
+            <div>
+              <p className="font-bold text-slate-800">3. What happens if two offers both cover the same item?</p>
+              <p className="mt-1">
+                For item-targeted offers (BOGO/Buy X Get Y, Bundle, Quantity tiers), only <b>one</b> offer is ever applied to the same unit — whichever one gives the customer the bigger saving automatically wins, the rest are skipped for that item so nothing double-discounts. Bill-wide offers (Minimum purchase/Tiered, VIP, Repeat customer) are different — they're allowed to stack on top of whatever item-level offer already applied, since they act on the bill/customer, not on one specific item.
+              </p>
+            </div>
+            <div>
+              <p className="font-bold text-slate-800">4. Remember</p>
+              <ul className="mt-1 ml-4 list-disc space-y-1">
+                <li>An offer only fires while <b>Enabled</b> and inside its Starts/Ends window.</li>
+                <li>This whole screen is for <i>automatic</i> offers calculated at billing — it's separate from the manual per-item % off in Discount Manager.</li>
+              </ul>
+            </div>
+          </div>
+        )}
+      </div>
 
       {isStoreScopedAdmin() && (
         <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
@@ -466,23 +967,78 @@ export default function InventoryManagementPromotions() {
         </div>
       )}
 
-      <div className="flex justify-end mb-4">
-        {!showForm && (
+      {loyaltySettings && (
+        <div className="mb-5 rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-sm font-bold text-slate-800 mb-1">Loyalty program</p>
+          <p className="text-xs text-slate-500 mb-3">Powers the points balance and VIP tag shown at Cashier POS, and the "VIP / member" and "Repeat customer" promotion types above.</p>
+          <div className="grid gap-3 sm:grid-cols-3 items-end">
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-600 sm:col-span-3">
+              <input type="checkbox" checked={loyaltySettings.enabled}
+                disabled={isStoreScopedAdmin()}
+                onChange={(e) => setLoyaltySettings((s) => ({ ...s, enabled: e.target.checked }))} />
+              Loyalty points enabled (earning/redeeming at POS)
+            </label>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Earn 1 point per ₹</label>
+              <input type="number" min={0} value={loyaltySettings.earn_rupees_per_point} disabled={isStoreScopedAdmin()}
+                onChange={(e) => setLoyaltySettings((s) => ({ ...s, earn_rupees_per_point: Number(e.target.value) || 0 }))}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs disabled:bg-slate-100" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">1 point redeemable for ₹</label>
+              <input type="number" min={0} value={loyaltySettings.redeem_rupees_per_point} disabled={isStoreScopedAdmin()}
+                onChange={(e) => setLoyaltySettings((s) => ({ ...s, redeem_rupees_per_point: Number(e.target.value) || 0 }))}
+                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs disabled:bg-slate-100" />
+            </div>
+            {!isStoreScopedAdmin() && (
+              <button onClick={saveLoyaltySettings} disabled={loyaltySaving}
+                className="h-9 rounded-lg bg-indigo-600 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50">
+                {loyaltySaving ? "Saving…" : "Save loyalty settings"}
+              </button>
+            )}
+          </div>
+          {isStoreScopedAdmin() && <p className="mt-2 text-[11px] text-slate-400">Rates are HQ-managed — you can see them here but only HQ can change them.</p>}
+        </div>
+      )}
+
+      {!showForm && !showImport && !showQuickAdd && (
+        <div className="flex flex-wrap justify-end gap-2 mb-4">
+          <button onClick={() => setShowQuickAdd(true)}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 h-10 text-sm font-bold text-slate-700 hover:bg-slate-50">
+            <FaPlus size={12} /> Add multiple
+          </button>
+          <button onClick={() => setShowImport(true)}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 h-10 text-sm font-bold text-slate-700 hover:bg-slate-50">
+            <FaFileImport size={12} /> Import Excel/CSV
+          </button>
           <button onClick={() => { setEditing(null); setShowForm(true); }}
             className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 h-10 text-sm font-bold text-white hover:bg-indigo-700">
             <FaPlus size={12} /> New promotion
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {showForm && (
         <div className="mb-5">
           <PromotionForm
             initial={editing}
             mapping={mapping}
+            stores={stores}
             onSaved={() => { setShowForm(false); setEditing(null); load(); }}
             onCancel={() => { setShowForm(false); setEditing(null); }}
           />
+        </div>
+      )}
+
+      {showQuickAdd && (
+        <div className="mb-5">
+          <PromotionQuickAddGrid stores={stores} onSaved={() => { setShowQuickAdd(false); load(); }} onCancel={() => setShowQuickAdd(false)} />
+        </div>
+      )}
+
+      {showImport && (
+        <div className="mb-5">
+          <PromotionImportPanel stores={stores} onImported={() => { setShowImport(false); load(); }} onCancel={() => setShowImport(false)} />
         </div>
       )}
 
@@ -498,6 +1054,9 @@ export default function InventoryManagementPromotions() {
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-slate-800">{p.name} <span className="ml-1 text-[10px] font-semibold uppercase text-indigo-500">{RULE_TYPE_LABELS[p.rule_type]}</span></p>
                   <p className="text-xs text-slate-500 mt-0.5">{describeRule(p)}</p>
+                  <p className="text-[11px] font-semibold text-slate-400 mt-0.5">
+                    {p.store_ids?.length ? `Store(s): ${p.store_ids.map(storeName).join(", ")}` : "All stores"}
+                  </p>
                   {(p.starts_at || p.ends_at) && (
                     <p className="text-[11px] text-slate-400 mt-0.5">
                       {p.starts_at ? `From ${new Date(p.starts_at).toLocaleString("en-IN")}` : "No start"} — {p.ends_at ? new Date(p.ends_at).toLocaleString("en-IN") : "no end"}
@@ -508,7 +1067,7 @@ export default function InventoryManagementPromotions() {
                   <button onClick={() => toggleEnabled(p)} title={p.enabled ? "Disable" : "Enable"} className={p.enabled ? "text-emerald-600" : "text-slate-300"}>
                     {p.enabled ? <FaToggleOn size={22} /> : <FaToggleOff size={22} />}
                   </button>
-                  <button onClick={() => { setEditing({ ...p, barcodes: (p.barcodes || []).join(", "), bundle_barcodes: (p.bundle_barcodes || []).join(", "), tiers: p.tiers?.length ? p.tiers : EMPTY_FORM.tiers, price_from: p.price_from ?? "", price_to: p.price_to ?? "" }); setShowForm(true); }}
+                  <button onClick={() => { setEditing({ ...p, barcodes: (p.barcodes || []).join(", "), bundle_barcodes: (p.bundle_barcodes || []).join(", "), tiers: p.tiers?.length ? p.tiers : EMPTY_FORM.tiers, qty_tiers: p.qty_tiers?.length ? p.qty_tiers : EMPTY_FORM.qty_tiers, store_ids: p.store_ids || [], price_from: p.price_from ?? "", price_to: p.price_to ?? "" }); setShowForm(true); }}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
                     Edit
                   </button>

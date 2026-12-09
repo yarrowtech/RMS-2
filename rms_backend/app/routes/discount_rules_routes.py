@@ -163,6 +163,24 @@ async def _matching_units(tenant_id: str, c: DiscountRuleCriteria) -> List[dict]
     return out
 
 
+@router.get("/filter-options")
+async def get_filter_options(ctx: Dict[str, Any] = Depends(get_hq_or_discount_manager_tenant)):
+    """Distinct brand/category1/3/4/5/6 values actually present on this
+    tenant's catalog -- same "type or pick" treatment the rule form's
+    Division/Section/Department fields already get from /inventory/filter-tree,
+    for the free-text Brand/Category fields that were still plain inputs
+    with no backing data, so someone has to remember/retype the exact
+    spelling a product was tagged with instead of picking it."""
+    fields = ("brand", "category1", "category3", "category4", "category5", "category6")
+    values: Dict[str, set] = {f: set() for f in fields}
+    async for unit in _iter_units(tenant_id=ctx["tenant_id"]):
+        for f in fields:
+            v = (unit.get(f) or "").strip()
+            if v:
+                values[f].add(v)
+    return {"data": {f: sorted(v) for f, v in values.items()}}
+
+
 async def _resolve_store_ids(tenant_id: str, store_ids: List[str]) -> List[str]:
     store_ids = [s.strip() for s in store_ids if s.strip()]
     if not store_ids:
@@ -185,10 +203,18 @@ async def _write_discount(tenant_id: str, barcode: str, discount_fields: dict, s
     override, leaving everything else on the product untouched."""
     meta_fields = {"discount_set_by_admin_id": ctx.get("admin_id"), "discount_set_by_scope": ctx.get("scope")}
     fields = {f"store_discounts.{sid}": {**discount_fields, **meta_fields} for sid in store_ids} if store_ids else {**discount_fields, **meta_fields}
+    # Same leftover-override fix as products.py's set_discount: an "all
+    # stores" write (no store_ids) must clear any OLDER per-store override,
+    # or resolve_discount_doc() keeps picking that stale override (even a
+    # disabled one) over this new default forever at that one store.
+    unset_fields = {} if store_ids else {"store_discounts": ""}
 
     p = await product_collection.find_one({"barcode": barcode, "tenant_id": tenant_id}, {"_id": 1})
     if p:
-        await product_collection.update_one({"_id": p["_id"]}, {"$set": fields})
+        update = {"$set": fields}
+        if unset_fields:
+            update["$unset"] = unset_fields
+        await product_collection.update_one({"_id": p["_id"]}, update)
         return True
 
     p = await product_collection.find_one({"variants.barcode": barcode, "tenant_id": tenant_id})
@@ -198,7 +224,10 @@ async def _write_discount(tenant_id: str, barcode: str, discount_fields: dict, s
     if idx is None:
         return False
     patch = {f"variants.{idx}.{k}": v for k, v in fields.items()}
-    await product_collection.update_one({"_id": p["_id"]}, {"$set": patch})
+    update = {"$set": patch}
+    if unset_fields:
+        update["$unset"] = {f"variants.{idx}.{k}": "" for k in unset_fields}
+    await product_collection.update_one({"_id": p["_id"]}, update)
     return True
 
 

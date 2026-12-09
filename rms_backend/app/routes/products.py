@@ -1726,12 +1726,24 @@ async def set_discount(barcode: str, payload: DiscountSetPayload, ctx: dict = De
         if unknown:
             raise HTTPException(status_code=400, detail=f"Unknown store id(s) for this tenant: {', '.join(unknown)}")
         fields = {f"store_discounts.{sid}": {**discount_fields, **meta_fields} for sid in store_ids}
+        unset_fields = {}
     else:
         fields = {**discount_fields, **meta_fields}
+        # Saving "All stores" is an explicit "this applies everywhere" --
+        # any OLDER per-store override (e.g. a leftover disabled stub from
+        # a previous "specific store" save) must not keep shadowing it.
+        # resolve_discount_doc() picks a store's own store_discounts entry
+        # over this default unconditionally once one exists, even a
+        # disabled one, so leaving it behind would silently keep that one
+        # store discount-free forever after switching back to "All stores".
+        unset_fields = {"store_discounts": ""}
 
     p = await product_collection.find_one({"barcode": barcode, "tenant_id": tenant_id}, {"_id": 1})
     if p:
-        await product_collection.update_one({"_id": p["_id"]}, {"$set": fields})
+        update = {"$set": fields}
+        if unset_fields:
+            update["$unset"] = unset_fields
+        await product_collection.update_one({"_id": p["_id"]}, update)
         return {"message": "Discount updated.", "barcode": barcode}
 
     p = await product_collection.find_one({"variants.barcode": barcode, "tenant_id": tenant_id})
@@ -1741,7 +1753,10 @@ async def set_discount(barcode: str, payload: DiscountSetPayload, ctx: dict = De
     if idx is None:
         raise HTTPException(status_code=404, detail=f"No product found with barcode '{barcode}' in this catalogue.")
     patch = {f"variants.{idx}.{k}": v for k, v in fields.items()}
-    await product_collection.update_one({"_id": p["_id"]}, {"$set": patch})
+    update = {"$set": patch}
+    if unset_fields:
+        update["$unset"] = {f"variants.{idx}.{k}": "" for k in unset_fields}
+    await product_collection.update_one({"_id": p["_id"]}, update)
     return {"message": "Discount updated.", "barcode": barcode}
 
 

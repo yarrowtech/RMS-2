@@ -16,6 +16,17 @@ async function postJSON(path, body) {
   return data;
 }
 
+async function patchJSON(path, body) {
+  const res = await fetch(`${API}${path}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${getAdminToken()}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Request failed (${res.status}).`);
+  return data;
+}
+
 async function deleteJSON(path) {
   const res = await fetch(`${API}${path}`, { method: "DELETE", headers: { Authorization: `Bearer ${getAdminToken()}` } });
   const data = await res.json().catch(() => ({}));
@@ -286,8 +297,8 @@ function SearchableSelect({ value, onChange, options, placeholder, disabled }) {
   );
 }
 
-function RuleForm({ stores, mapping, onCreated, onCancel }) {
-  const [form, setForm] = useState(EMPTY_RULE);
+function RuleForm({ stores, mapping, filterOptions, initial, onCreated, onCancel }) {
+  const [form, setForm] = useState(initial || EMPTY_RULE);
   const [preview, setPreview] = useState(null);
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -335,7 +346,11 @@ function RuleForm({ stores, mapping, onCreated, onCancel }) {
     if (!form.name.trim()) { setError("Give this rule a name."); return; }
     setSaving(true); setError("");
     try {
-      await postJSON("/api/discount-rules", toPayload());
+      if (initial?.id) {
+        await patchJSON(`/api/discount-rules/${initial.id}`, toPayload());
+      } else {
+        await postJSON("/api/discount-rules", toPayload());
+      }
       onCreated();
     } catch (err) {
       setError(err.message || "Could not save this rule.");
@@ -347,7 +362,7 @@ function RuleForm({ stores, mapping, onCreated, onCancel }) {
   return (
     <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
       <div className="mb-3 flex items-center justify-between">
-        <p className="text-sm font-bold text-slate-800">New discount rule</p>
+        <p className="text-sm font-bold text-slate-800">{initial?.id ? "Edit discount rule" : "New discount rule"}</p>
         <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-600"><FaTimesCircle /></button>
       </div>
 
@@ -374,13 +389,15 @@ function RuleForm({ stores, mapping, onCreated, onCancel }) {
         </label>
         <label className="text-xs">
           <span className="mb-1 block font-bold text-slate-500">Brand contains</span>
-          <input value={form.brand_match} onChange={set("brand_match")} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs" />
+          <SearchableSelect value={form.brand_match} options={filterOptions.brand || []} placeholder="Type or pick…"
+            onChange={(v) => setForm((f) => ({ ...f, brand_match: v }))} />
         </label>
         {[1, 3, 4, 5, 6].map((i) => (
           <label key={i} className="text-xs">
             <span className="mb-1 block font-bold text-slate-500">Category {i} contains</span>
-            <input value={form[`category${i}_match`]} onChange={set(`category${i}_match`)} placeholder={CATEGORY_SLOT_HINTS[`category${i}_match`]}
-              className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs" />
+            <SearchableSelect value={form[`category${i}_match`]} options={filterOptions[`category${i}`] || []}
+              placeholder={CATEGORY_SLOT_HINTS[`category${i}_match`] || "Type or pick…"}
+              onChange={(v) => setForm((f) => ({ ...f, [`category${i}_match`]: v }))} />
           </label>
         ))}
         <label className="text-xs">
@@ -489,7 +506,7 @@ function RuleForm({ stores, mapping, onCreated, onCancel }) {
         </button>
         <button type="button" onClick={save} disabled={saving}
           className="h-9 rounded-lg bg-[#2a78d6] px-4 text-xs font-bold text-white hover:bg-[#2367bd] disabled:opacity-50">
-          {saving ? "Applying…" : "Create & apply"}
+          {saving ? "Applying…" : initial?.id ? "Save changes" : "Create & apply"}
         </button>
       </div>
 
@@ -616,10 +633,16 @@ export default function InventoryManagementDiscountManager() {
     fetchReport("/inventory/filter-tree").then((body) => setMapping(body.data || {})).catch(() => {});
   }, []);
 
+  const [filterOptions, setFilterOptions] = useState({});
+  useEffect(() => {
+    fetchReport("/api/discount-rules/filter-options").then((body) => setFilterOptions(body.data || {})).catch(() => {});
+  }, []);
+
   const [rules, setRules] = useState([]);
   const [rulesLoading, setRulesLoading] = useState(true);
   const [rulesError, setRulesError] = useState("");
   const [showRuleForm, setShowRuleForm] = useState(false);
+  const [editingRule, setEditingRule] = useState(null);
   const [showCsvImport, setShowCsvImport] = useState(false);
   const [busyRuleId, setBusyRuleId] = useState("");
 
@@ -636,7 +659,23 @@ export default function InventoryManagementDiscountManager() {
   };
   useEffect(() => { loadRules(); }, []);
 
-  const onRuleSaved = () => { setShowRuleForm(false); loadRules(); loadActive(); };
+  const onRuleSaved = () => { setShowRuleForm(false); setEditingRule(null); loadRules(); loadActive(); };
+
+  const editRule = (r) => {
+    setEditingRule({
+      id: r.id, name: r.name, discount_type: r.discount_type, discount_value: String(r.discount_value ?? ""),
+      starts_at: r.starts_at || "", ends_at: r.ends_at || "",
+      division_match: r.division_match || "", section_match: r.section_match || "", department_match: r.department_match || "",
+      brand_match: r.brand_match || "",
+      category1_match: r.category1_match || "", category3_match: r.category3_match || "",
+      category4_match: r.category4_match || "", category5_match: r.category5_match || "", category6_match: r.category6_match || "",
+      created_from: r.created_from || "", created_to: r.created_to || "",
+      price_basis: r.price_basis || "mrp", price_from: r.price_from ?? "", price_to: r.price_to ?? "",
+      any_article: r.any_article ?? true, article_codes: (r.article_codes || []).join(", "),
+      store_ids: r.store_ids || [],
+    });
+    setShowRuleForm(true);
+  };
   const onCsvImported = () => { loadRules(); loadActive(); };
 
   const reapplyRule = async (id) => {
@@ -778,7 +817,7 @@ export default function InventoryManagementDiscountManager() {
         >
           {!showRuleForm && !showCsvImport && (
             <div className="mb-4 flex gap-2">
-              <button type="button" onClick={() => setShowRuleForm(true)}
+              <button type="button" onClick={() => { setEditingRule(null); setShowRuleForm(true); }}
                 className="flex items-center gap-2 rounded-lg bg-[#2a78d6] px-4 py-2 text-xs font-bold text-white hover:bg-[#2367bd]">
                 <FaMagic size={12} /> New discount rule
               </button>
@@ -789,7 +828,12 @@ export default function InventoryManagementDiscountManager() {
             </div>
           )}
 
-          {showRuleForm && <div className="mb-4"><RuleForm stores={stores} mapping={mapping} onCreated={onRuleSaved} onCancel={() => setShowRuleForm(false)} /></div>}
+          {showRuleForm && (
+            <div className="mb-4">
+              <RuleForm stores={stores} mapping={mapping} filterOptions={filterOptions} initial={editingRule}
+                onCreated={onRuleSaved} onCancel={() => { setShowRuleForm(false); setEditingRule(null); }} />
+            </div>
+          )}
           {showCsvImport && <div className="mb-4"><CsvImportPanel stores={stores} onImported={onCsvImported} onCancel={() => setShowCsvImport(false)} /></div>}
 
           {rulesError && <div className="mb-3"><ErrorState message={rulesError} /></div>}
@@ -825,6 +869,12 @@ export default function InventoryManagementDiscountManager() {
                         <td className="px-3 py-2 text-slate-500">{r.source === "csv_import" ? "CSV import" : "Rule"}</td>
                         <td className="px-3 py-2">
                           <div className="flex justify-end gap-1.5">
+                            {r.source === "rule" && (
+                              <button type="button" onClick={() => editRule(r)} disabled={busyRuleId === r.id}
+                                title="Edit this rule's criteria/discount and reapply" className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                                Edit
+                              </button>
+                            )}
                             {r.source === "rule" && (
                               <button type="button" onClick={() => reapplyRule(r.id)} disabled={busyRuleId === r.id}
                                 title="Re-run this rule's criteria" className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 disabled:opacity-50">
