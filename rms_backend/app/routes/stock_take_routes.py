@@ -209,11 +209,16 @@ async def start_session(
 
 
 @router.get("/sessions")
-async def list_sessions(ctx: TenantCtx = Depends(get_any_tenant)):
+async def list_sessions(store_id: Optional[str] = Query(None), ctx: TenantCtx = Depends(get_any_tenant)):
     query: dict = {"tenant_id": ctx["tenant_id"]}
     own_store = active_store_id(ctx)
     if own_store:
+        # A store-scoped login only ever sees its own store -- store_id is
+        # never trusted from the client to broaden or narrow THIS login's
+        # own access, only HQ's view of every store at once.
         query["store_id"] = own_store
+    elif store_id:
+        query["store_id"] = store_id
     is_hq = not own_store
     rows = []
     async for doc in stock_take_sessions_collection.find(query).sort("created_at", -1).limit(100):

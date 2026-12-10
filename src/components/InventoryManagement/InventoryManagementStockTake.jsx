@@ -107,6 +107,8 @@ export default function InventoryManagementStockTake() {
   const [showNotCounted, setShowNotCounted] = useState(false);
   const [notCounted, setNotCounted] = useState(null);
   const [notCountedLoading, setNotCountedLoading] = useState(false);
+  const [storeOptions, setStoreOptions] = useState([]);
+  const [storeFilter, setStoreFilter] = useState("");
 
   useEffect(() => {
     const onClickAway = (e) => { if (productBoxRef.current && !productBoxRef.current.contains(e.target)) setShowProductResults(false); };
@@ -135,12 +137,31 @@ export default function InventoryManagementStockTake() {
 
   const loadSessions = useCallback(async () => {
     try {
-      const data = await api("/stock-take/sessions");
+      const qs = isHQ && storeFilter ? `?store_id=${encodeURIComponent(storeFilter)}` : "";
+      const data = await api(`/stock-take/sessions${qs}`);
       setSessions(data.data || []);
     } catch { /* non-fatal */ }
-  }, []);
+  }, [isHQ, storeFilter]);
 
   useEffect(() => { loadSessions(); }, [loadSessions]);
+
+  // HQ-only: lets the Recent Sessions list (which otherwise mixes every
+  // store's sessions together) be narrowed to one store at a time.
+  // /hq/stores returns stores nested with their branches; flattened here
+  // since this filter just needs a flat id/name list, not the hierarchy.
+  useEffect(() => {
+    if (!isHQ) return;
+    api("/hq/stores")
+      .then((data) => {
+        const flat = [];
+        for (const s of data.data || []) {
+          flat.push({ id: s.id, name: s.name });
+          for (const b of s.branches || []) flat.push({ id: b.id, name: b.name });
+        }
+        setStoreOptions(flat);
+      })
+      .catch(() => {});
+  }, [isHQ]);
 
   const openSession = sessions.find((s) => s.status === "open" && (!activeSession || s.id === activeSession.id));
 
@@ -488,9 +509,24 @@ export default function InventoryManagementStockTake() {
             <FaPlus /> {starting ? "Starting…" : "Start Stock Take"}
           </button>
 
-          {sessions.length > 0 && (
+          {(sessions.length > 0 || (isHQ && storeFilter)) && (
             <div className="pt-3 border-t border-slate-100">
-              <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1.5"><FaHistory /> Recent sessions</p>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5"><FaHistory /> Recent sessions</p>
+                {isHQ && storeOptions.length > 0 && (
+                  <select
+                    value={storeFilter}
+                    onChange={(e) => setStoreFilter(e.target.value)}
+                    className="text-xs font-bold rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-600 outline-none focus:border-blue-400"
+                  >
+                    <option value="">All stores</option>
+                    {storeOptions.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              {sessions.length === 0 && <p className="text-xs text-slate-400 italic">No sessions for this store yet.</p>}
               <div className="space-y-1.5">
                 {sessions.slice(0, 8).map((s) => (
                   <div key={s.id} className="flex items-center justify-between gap-2 text-xs bg-slate-50 rounded-lg px-3 py-2">
