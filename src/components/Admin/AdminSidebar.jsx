@@ -323,7 +323,7 @@ import {
   FaShoppingCart,
   FaIdBadge,
 } from "react-icons/fa";
-import { PanelLeft, PanelRight, PackageCheck, Building2, Wrench, Shield, DollarSign, Palette, TrendingUp, Network, Factory, Package, LineChart, Megaphone, HeartHandshake, Ruler, LayoutGrid } from "lucide-react";
+import { PanelLeft, PanelRight, PackageCheck, Building2, Wrench, Shield, DollarSign, Palette, TrendingUp, Network, Factory, Package, LineChart, Megaphone, HeartHandshake, Ruler, LayoutGrid, ClipboardCheck } from "lucide-react";
 import { FaSitemap } from "react-icons/fa";
 import { useNavigate } from "react-router-dom";
 import { getTenantId } from "../../utils/authRedirect.js";
@@ -570,6 +570,7 @@ export default function AdminSidebar({
             {topBtn("products",       <FaBoxes />,     "Products")}
             {topBtn("productMapping", <FaSitemap />,   "Product Mapping")}
             {topBtn("storeInventory", <Package size={14} />, "Store-wise Inventory")}
+            {topBtn("stockTake",      <ClipboardCheck size={14} />, "Stock Take")}
 
             {/* "Stock Allocation" removed — Store-wise Inventory above covers
                 Central + every branch already. "GRN / Receiving" links to

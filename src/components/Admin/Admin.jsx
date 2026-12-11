@@ -408,6 +408,7 @@ const ProductMapping = lazy(() => import("./ProductMapping"));
 const SalesReport = lazy(() => import("./Salesreport.jsx"));
 const InventoryManagementCurrentStockList = lazy(() => import("../InventoryManagement/InventoryManagementCurrentStockList"));
 const AdminStoreWiseInventory = lazy(() => import("./AdminStoreWiseInventory.jsx"));
+const InventoryManagementStockTake = lazy(() => import("../InventoryManagement/InventoryManagementStockTake.jsx"));
 const HQSetup = lazy(() => import("./Hqsetup.jsx"));
 const HQAdminManagement = lazy(() => import("./Hqadminmanagement.jsx"));
 const HqVendorOverview = lazy(() => import("./HqVendorOverview.jsx"));
@@ -445,6 +446,7 @@ function labelFromKey(key) {
     "products":              "Products",
     "productMapping":        "Product Mapping",
     "storeInventory":        "Store-wise Inventory",
+    "stockTake":             "Stock Take",
     "reports":               "Sales Reports",
     "vendorOverview":         "Vendor Overview",
     "allowanceApprovals":     "Allowance Approvals",
@@ -626,6 +628,8 @@ export default function AdminModule() {
 
         case "storeInventory":
           return <AdminStoreWiseInventory />;
+        case "stockTake":
+          return <InventoryManagementStockTake />;
 
         case "reports":
           return <SalesReport />;
