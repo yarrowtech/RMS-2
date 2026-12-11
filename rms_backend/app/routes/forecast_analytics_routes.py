@@ -1316,7 +1316,7 @@ async def _compute_design_performance(
     lines_without_design = 0
     cursor = sales_collection.find(
         {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}},
-        {"type": 1, "created_at": 1, "items": 1},
+        {"type": 1, "created_at": 1, "items": 1, "summary": 1},
     )
     async for sale in cursor:
         created_at = sale.get("created_at")
@@ -1326,6 +1326,17 @@ async def _compute_design_performance(
         fy = financial_year_start(created_at)
         sale_date = created_at.strftime("%Y-%m-%d")
         sign = -1.0 if sale.get("type") == "return" else 1.0
+        # Bill-level discount/promotion (overall % off, a flat offer, an
+        # auto-promotion, loyalty points redeemed) only ever reduces
+        # summary.net_payable -- it's never written back onto each item's
+        # own stored price/total. Left alone, a design's "net" here would
+        # be its gross pre-discount total, overstating real revenue on
+        # every discounted bill. Same proration the receipt's own GST math
+        # already does per item, reused here for revenue instead of tax.
+        bill_summary = sale.get("summary") or {}
+        bill_gross = _number(bill_summary.get("total_sale"))
+        bill_net = _number(bill_summary.get("net_payable"))
+        bill_discount_ratio = (bill_net / bill_gross) if bill_gross > 0 else 1.0
         for item in sale.get("items") or []:
             qty = abs(_number(item.get("qty") or item.get("quantity")))
             if qty <= 0:
@@ -1341,7 +1352,8 @@ async def _compute_design_performance(
             if net_raw not in (None, ""):
                 net = max(0.0, _number(net_raw))
             else:
-                net = abs(_number(item.get("total"))) or qty * _number(item.get("price"))
+                gross_line = abs(_number(item.get("total"))) or qty * _number(item.get("price"))
+                net = gross_line * bill_discount_ratio
             row = entry(key, design_no)
             bucket = row["years"][fy]
             bucket["qty"] += sign * qty
