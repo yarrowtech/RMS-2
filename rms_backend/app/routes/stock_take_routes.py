@@ -254,32 +254,66 @@ async def not_counted_report(
     is_hq = not store_id
     stock_collection = store_stock_collection if store_id else inventory_collection
 
+    # division/section/department are NOT reliable fields on the stock doc
+    # itself (store_stock_collection/inventory_collection) -- they almost
+    # never carry them; that's catalogue data, living on product_collection
+    # and resolved per-barcode (same source _lookup_product/_check_scope use
+    # for a live scan). Filtering this query directly against the stock
+    # doc's own division/section/department silently matched nothing
+    # whenever a session had a scope tag, making this report always come
+    # back empty. Resolve scope from the catalogue instead.
+    scope_wanted = {f: (session.get(f) or "").strip() for f in ("division", "section", "department")}
+    scope_wanted = {f: v for f, v in scope_wanted.items() if v}
+
     query: Dict[str, Any] = {"tenant_id": ctx["tenant_id"], "stockQty": {"$gt": 0}}
     if store_id:
         query["store_id"] = store_id
-    # Respect the session's own scope filter (if it has one) -- otherwise
-    # every item OUTSIDE a deliberately scoped count's division/section/
-    # department would show up as "missing" even though it was never meant
-    # to be counted in this session.
-    for field in ("division", "section", "department"):
-        wanted = (session.get(field) or "").strip()
-        if wanted:
-            query[field] = wanted
 
     counted_barcodes = set(await stock_take_lines_collection.distinct("barcode", {"session_id": session_id}))
 
-    projection = {"barcode": 1, "description": 1, "sku": 1, "division": 1, "section": 1, "department": 1}
+    projection = {"barcode": 1, "description": 1, "sku": 1}
     if is_hq:
         projection["stockQty"] = 1
 
-    missing = []
+    candidates = []
+    barcodes_needed = set()
     async for doc in stock_collection.find(query, projection):
         bc = (doc.get("barcode") or "").strip()
         if not bc or bc in counted_barcodes:
             continue
+        candidates.append(doc)
+        barcodes_needed.add(bc)
+
+    product_meta: Dict[str, dict] = {}
+    if barcodes_needed:
+        async for p in product_collection.find(
+            {"tenant_id": ctx["tenant_id"], "$or": [{"barcode": {"$in": list(barcodes_needed)}}, {"variants.barcode": {"$in": list(barcodes_needed)}}]},
+            {"barcode": 1, "division": 1, "section": 1, "department": 1, "has_variants": 1, "variants.barcode": 1},
+        ):
+            meta = {"division": p.get("division", ""), "section": p.get("section", ""), "department": p.get("department", "")}
+            if p.get("barcode"):
+                product_meta[str(p["barcode"]).strip()] = meta
+            for v in p.get("variants") or []:
+                vb = (v.get("barcode") or "").strip()
+                if vb:
+                    product_meta[vb] = meta
+
+    missing = []
+    for doc in candidates:
+        bc = (doc.get("barcode") or "").strip()
+        meta = product_meta.get(bc, {})
+        division = meta.get("division", "")
+        section = meta.get("section", "")
+        department = meta.get("department", "")
+        if scope_wanted.get("division") and division != scope_wanted["division"]:
+            continue
+        if scope_wanted.get("section") and section != scope_wanted["section"]:
+            continue
+        if scope_wanted.get("department") and department != scope_wanted["department"]:
+            continue
         row = {
             "barcode": bc, "product": doc.get("description", "") or bc, "sku": doc.get("sku", ""),
-            "division": doc.get("division", ""), "section": doc.get("section", ""), "department": doc.get("department", ""),
+            "division": division, "section": section, "department": department,
         }
         # system_qty omitted for a store-scoped caller -- same reasoning as
         # _serialize_line: this report is "go count this item", not another
