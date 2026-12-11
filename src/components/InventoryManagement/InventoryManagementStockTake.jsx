@@ -109,6 +109,7 @@ export default function InventoryManagementStockTake() {
   const [notCountedLoading, setNotCountedLoading] = useState(false);
   const [storeOptions, setStoreOptions] = useState([]);
   const [storeFilter, setStoreFilter] = useState("");
+  const [tableFilter, setTableFilter] = useState({ division: "", section: "", department: "", q: "" });
 
   useEffect(() => {
     const onClickAway = (e) => { if (productBoxRef.current && !productBoxRef.current.contains(e.target)) setShowProductResults(false); };
@@ -171,6 +172,8 @@ export default function InventoryManagementStockTake() {
       const data = await api(`/stock-take/sessions/${sessionId}`);
       setActiveSession(data.session);
       setLines(data.lines || []);
+      setTableFilter({ division: "", section: "", department: "", q: "" });
+      setNotCounted(null);
     } catch (e) {
       setScanError(e.message);
     } finally {
@@ -262,7 +265,13 @@ export default function InventoryManagementStockTake() {
 
   const postSession = async () => {
     if (!activeSession) return;
-    if (!window.confirm("Post this stock take? This will create a Stock Adjustment for every line with a variance, and the session can't be edited afterward.")) return;
+    let warning = "";
+    try {
+      const data = await api(`/stock-take/sessions/${activeSession.id}/not-counted`);
+      const left = (data.data || []).length;
+      if (left > 0) warning = `\n\n${left} item(s) in scope haven't been counted yet — they'll be left untouched, not treated as zero. `;
+    } catch { /* non-fatal -- if this check fails, still allow posting */ }
+    if (!window.confirm(`Post this stock take?${warning}\n\nThis will create a Stock Adjustment for every line with a variance, and the session can't be edited afterward.`)) return;
     setPosting(true);
     try {
       const result = await api(`/stock-take/sessions/${activeSession.id}/post`, { method: "POST" });
@@ -456,6 +465,49 @@ export default function InventoryManagementStockTake() {
 
   const varianceCount = lines.filter((l) => Math.abs(l.variance) > 0.0001).length;
 
+  // Pure client-side filter/search over the lines already loaded for this
+  // session -- doesn't call the backend, doesn't touch what's scanned or
+  // stored, just narrows what's shown in the table below.
+  const lineDivisionOptions = [...new Set(lines.map((l) => l.division).filter(Boolean))].sort();
+  const lineSectionOptions = [...new Set(lines.filter((l) => !tableFilter.division || l.division === tableFilter.division).map((l) => l.section).filter(Boolean))].sort();
+  const lineDepartmentOptions = [...new Set(lines.filter((l) => (!tableFilter.division || l.division === tableFilter.division) && (!tableFilter.section || l.section === tableFilter.section)).map((l) => l.department).filter(Boolean))].sort();
+
+  const filteredLines = lines.filter((l) => {
+    if (tableFilter.division && l.division !== tableFilter.division) return false;
+    if (tableFilter.section && l.section !== tableFilter.section) return false;
+    if (tableFilter.department && l.department !== tableFilter.department) return false;
+    if (tableFilter.q) {
+      const q = tableFilter.q.trim().toLowerCase();
+      if (!(l.barcode || "").toLowerCase().includes(q) && !(l.product || "").toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  // Who scanned most recently and how long ago -- a visible nudge for a
+  // second device to check with others before posting, since posting is
+  // instant and closes the session for everyone regardless of who's still
+  // mid-count. Not a lock, just a signal.
+  const lastScanned = lines.reduce((latest, l) => {
+    if (!l.counted_at) return latest;
+    const t = new Date(l.counted_at).getTime();
+    if (!latest || t > latest.t) return { t, by: l.counted_by };
+    return latest;
+  }, null);
+  const lastScannedDisplay = lastScanned ? {
+    by: lastScanned.by,
+    when: (() => {
+      const secs = Math.max(0, Math.round((Date.now() - lastScanned.t) / 1000));
+      if (secs < 60) return "just now";
+      if (secs < 3600) return `${Math.round(secs / 60)} min ago`;
+      if (secs < 86400) return `${Math.round(secs / 3600)} hr ago`;
+      return new Date(lastScanned.t).toLocaleString("en-IN");
+    })(),
+  } : null;
+
+  const totalCountedUnits = lines.reduce((sum, l) => sum + (Number(l.counted_qty) || 0), 0);
+  // Units, not currency -- lines carry no per-item price, only system_qty/counted_qty.
+  const netVarianceUnits = isHQ ? lines.reduce((sum, l) => sum + (Number(l.variance) || 0), 0) : 0;
+
   return (
     <div className="p-4 sm:p-6 space-y-5">
       <div className="flex items-center gap-3">
@@ -578,6 +630,12 @@ export default function InventoryManagementStockTake() {
                   Counting: {[activeSession.division, activeSession.section, activeSession.department].filter(Boolean).join(" / ") || "All items"}
                 </p>
                 {activeSession.note && <p className="text-xs text-slate-500">{activeSession.note}</p>}
+                {lastScannedDisplay && (
+                  <p className="text-xs text-slate-400">
+                    Last scanned by <b className="text-slate-500">{lastScannedDisplay.by || "someone"}</b> — {lastScannedDisplay.when}
+                    {" "}· if another device is still counting, check before posting.
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -659,6 +717,81 @@ export default function InventoryManagementStockTake() {
             {scanError && <p className="text-xs font-bold text-rose-600 flex items-center gap-1.5"><FaTimesCircle /> {scanError}</p>}
           </div>
 
+          <div className="rounded-2xl border border-blue-200 bg-white p-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Lines scanned</p>
+                <p className="text-lg font-black text-slate-800">{lines.length}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total counted units</p>
+                <p className="text-lg font-black text-slate-800">{totalCountedUnits}</p>
+              </div>
+              {isHQ && (
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Lines with variance</p>
+                  <p className="text-lg font-black text-slate-800">{varianceCount}</p>
+                </div>
+              )}
+              {isHQ && (
+                <div className="rounded-xl bg-slate-50 px-3 py-2">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Net variance (units)</p>
+                  <p className={cn("text-lg font-black", netVarianceUnits > 0 ? "text-emerald-600" : netVarianceUnits < 0 ? "text-rose-600" : "text-slate-800")}>
+                    {netVarianceUnits > 0 ? `+${netVarianceUnits}` : netVarianceUnits}
+                  </p>
+                </div>
+              )}
+              <button
+                onClick={loadNotCounted}
+                className="rounded-xl bg-amber-50 px-3 py-2 text-left hover:bg-amber-100 transition"
+                title="Items this location has stock of that haven't been scanned/imported yet"
+              >
+                <p className="text-[10px] font-bold text-amber-500 uppercase tracking-wider">Not counted yet</p>
+                <p className="text-lg font-black text-amber-700">{notCounted ? notCounted.length : "check"}</p>
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-blue-200 bg-white p-4">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <SearchableSelect
+                placeholder="Filter: Division"
+                value={tableFilter.division}
+                options={lineDivisionOptions}
+                onChange={(v) => setTableFilter((f) => ({ ...f, division: v, section: "", department: "" }))}
+              />
+              <SearchableSelect
+                placeholder={tableFilter.division ? "Filter: Section" : "Any section"}
+                value={tableFilter.section}
+                options={lineSectionOptions}
+                onChange={(v) => setTableFilter((f) => ({ ...f, section: v, department: "" }))}
+              />
+              <SearchableSelect
+                placeholder={tableFilter.section ? "Filter: Department" : "Any department"}
+                value={tableFilter.department}
+                options={lineDepartmentOptions}
+                onChange={(v) => setTableFilter((f) => ({ ...f, department: v }))}
+              />
+              <div className="flex items-center gap-2">
+                <FaSearch className="text-slate-400 shrink-0" />
+                <input
+                  value={tableFilter.q}
+                  onChange={(e) => setTableFilter((f) => ({ ...f, q: e.target.value }))}
+                  placeholder="Search barcode or product…"
+                  className={INP}
+                />
+              </div>
+            </div>
+            {(tableFilter.division || tableFilter.section || tableFilter.department || tableFilter.q) && (
+              <p className="mt-2 text-xs text-slate-500">
+                Showing {filteredLines.length} of {lines.length} line(s).{" "}
+                <button onClick={() => setTableFilter({ division: "", section: "", department: "", q: "" })} className="font-bold text-blue-600 hover:text-blue-800">
+                  Clear filters
+                </button>
+              </p>
+            )}
+          </div>
+
           <div className="rounded-2xl border border-blue-200 bg-white overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -676,7 +809,9 @@ export default function InventoryManagementStockTake() {
                   <tr><td colSpan={isHQ ? 6 : 4} className="text-center py-8 text-slate-400">Loading…</td></tr>
                 ) : lines.length === 0 ? (
                   <tr><td colSpan={isHQ ? 6 : 4} className="text-center py-8 text-slate-400">Scan the first item to begin counting.</td></tr>
-                ) : lines.map((l) => (
+                ) : filteredLines.length === 0 ? (
+                  <tr><td colSpan={isHQ ? 6 : 4} className="text-center py-8 text-slate-400">No scanned lines match this filter.</td></tr>
+                ) : filteredLines.map((l) => (
                   <tr key={l.id} className="border-t border-slate-100">
                     <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{l.barcode}</td>
                     <td className="px-4 py-2.5 text-slate-800">{l.product || "—"}</td>

@@ -86,6 +86,7 @@ const RULE_TYPE_LABELS = {
   buy_x_get_y: "Buy X Get Y free / % off",
   bundle: "Bundle / combo pricing",
   quantity_tiers: "Buy more, save more (quantity tiers)",
+  fixed_price: "Fixed price (flat rate, e.g. ₹99 rack)",
   min_purchase: "Minimum purchase discount",
   tiered: "Tiered / slab discount",
   vip_discount: "VIP / member discount",
@@ -111,6 +112,7 @@ const EMPTY_FORM = {
   created_from: "", created_to: "", price_basis: "mrp", price_from: "", price_to: "",
   buy_qty: 1, get_qty: 1, get_discount_pct: 100,
   bundle_barcodes: "", bundle_price: "",
+  fixed_price: "",
   tiers: [{ min_amount: "", discount_type: "percent", discount_value: "" }],
   qty_tiers: [{ min_qty: "", discount_type: "percent", discount_value: "" }],
   discount_type: "percent", discount_value: "", min_bill_count: 2,
@@ -172,6 +174,7 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
         get_discount_pct: Number(form.get_discount_pct) || 0,
         bundle_barcodes: form.bundle_barcodes.split(",").map((s) => s.trim()).filter(Boolean),
         bundle_price: Number(form.bundle_price) || 0,
+        fixed_price: Number(form.fixed_price) || 0,
         tiers: form.tiers
           .filter((t) => t.min_amount !== "" && t.discount_value !== "")
           .map((t) => ({ min_amount: Number(t.min_amount), discount_type: t.discount_type, discount_value: Number(t.discount_value) })),
@@ -229,7 +232,7 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
         <p className="mt-1 text-[11px] text-slate-400">Leave on "All stores" to run this everywhere in the tenant. Pick one or more specific stores to limit it to only those branches.</p>
       </div>
 
-      {(form.rule_type === "bogo" || form.rule_type === "buy_x_get_y" || form.rule_type === "quantity_tiers") && (
+      {(form.rule_type === "bogo" || form.rule_type === "buy_x_get_y" || form.rule_type === "quantity_tiers" || form.rule_type === "fixed_price") && (
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
           <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">Applies to</p>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -362,6 +365,21 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
                 <FaPlus size={10} /> Add another tier
               </button>
               <p className="text-[11px] text-slate-500">Example: "Buy qty ≥ 2 → 10% off", "Buy qty ≥ 3 → 15% off" — a customer buying 3+ matching units gets the 15% tier, not both added together.</p>
+            </>
+          )}
+
+          {form.rule_type === "fixed_price" && (
+            <>
+              <p className="text-xs font-bold text-slate-500 uppercase tracking-wide pt-1">Flat price</p>
+              <div className="sm:w-1/3">
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">Every matching item sells at (₹)</label>
+                <input type="number" min={0} value={form.fixed_price} onChange={(e) => set({ fixed_price: e.target.value })}
+                  className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Any item matching the scope above rings up at this price, whatever its own MRP/selling price is (an item already cheaper than this is left alone, never marked up).
+                For several price buckets at once (e.g. ₹99 / ₹299 / ₹699 racks), create one Fixed Price promotion per bucket, each scoped to its own items.
+              </p>
             </>
           )}
         </div>
@@ -501,9 +519,9 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
 // -- both ultimately POST to the same /api/promotions/import-csv endpoint,
 // so a row built by typing into the grid and a row parsed out of a
 // spreadsheet go through the exact same backend validation/creation path.
-const IMPORT_ROW_TYPES = ["bogo", "buy_x_get_y", "bundle", "quantity_tiers"];
+const IMPORT_ROW_TYPES = ["bogo", "buy_x_get_y", "bundle", "quantity_tiers", "fixed_price"];
 const IMPORT_ROW_TYPE_LABELS = {
-  bogo: "BOGO", buy_x_get_y: "Buy X Get Y", bundle: "Bundle/combo", quantity_tiers: "Quantity tiers",
+  bogo: "BOGO", buy_x_get_y: "Buy X Get Y", bundle: "Bundle/combo", quantity_tiers: "Quantity tiers", fixed_price: "Fixed price",
 };
 const EMPTY_IMPORT_ROW = {
   name: "", offer_type: "bogo", enabled: "yes", starts_at: "", ends_at: "",
@@ -511,7 +529,7 @@ const EMPTY_IMPORT_ROW = {
   category1: "", category3: "", category4: "", category5: "", category6: "",
   price_basis: "mrp", price_from: "", price_to: "", created_from: "", created_to: "",
   buy_qty: "1", get_qty: "1", get_discount_pct: "100",
-  bundle_barcodes: "", bundle_price: "", qty_tiers: "",
+  bundle_barcodes: "", bundle_price: "", qty_tiers: "", fixed_price: "",
 };
 const IMPORT_TEMPLATE_HEADERS = Object.keys(EMPTY_IMPORT_ROW);
 
@@ -522,6 +540,7 @@ function downloadImportTemplate() {
       { ...EMPTY_IMPORT_ROW, name: "Buy 2 get 3rd half price", offer_type: "buy_x_get_y", barcodes: "A1001,A1002", buy_qty: "2", get_qty: "1", get_discount_pct: "50" },
       { ...EMPTY_IMPORT_ROW, name: "Shirt + Trouser combo", offer_type: "bundle", bundle_barcodes: "A1001,B2002", bundle_price: "999" },
       { ...EMPTY_IMPORT_ROW, name: "Buy more save more — Socks", offer_type: "quantity_tiers", barcodes: "C3003", qty_tiers: "2:10,3:15" },
+      { ...EMPTY_IMPORT_ROW, name: "₹99 flat rack", offer_type: "fixed_price", division: "Menswear", fixed_price: "99" },
     ];
     const ws = XLSX.utils.json_to_sheet(sample, { header: IMPORT_TEMPLATE_HEADERS });
     const wb = XLSX.utils.book_new();
@@ -554,6 +573,7 @@ function normaliseImportRow(raw) {
     get_discount_pct: get("get_discount_pct", "getdiscountpct") || "100",
     bundle_barcodes: get("bundle_barcodes", "bundlebarcodes"), bundle_price: get("bundle_price", "bundleprice") || "0",
     qty_tiers: get("qty_tiers", "qtytiers"),
+    fixed_price: get("fixed_price", "fixedprice") || "0",
   };
 }
 
@@ -591,6 +611,10 @@ function ImportRowFields({ row, onChange }) {
       {row.offer_type === "quantity_tiers" && (
         <input value={row.qty_tiers} onChange={(e) => set({ qty_tiers: e.target.value })} placeholder='Tiers e.g. "2:10,3:15"'
           className="h-8 rounded-lg border border-slate-200 px-2 text-xs sm:col-span-2" />
+      )}
+      {row.offer_type === "fixed_price" && (
+        <input type="number" min={0} value={row.fixed_price} onChange={(e) => set({ fixed_price: e.target.value })} placeholder="Flat price ₹"
+          className="h-8 rounded-lg border border-slate-200 px-2 text-xs" />
       )}
     </div>
   );
@@ -754,7 +778,7 @@ function PromotionImportPanel({ stores, onImported, onCancel }) {
         <button type="button" onClick={onCancel} className="text-xs font-bold text-slate-500 hover:text-slate-700">Close</button>
       </div>
       <p className="text-xs text-slate-600">
-        One row = one promotion. Required columns: <code>name</code>, <code>offer_type</code> (bogo / buy_x_get_y / bundle / quantity_tiers) — plus whichever columns that type needs (buy_qty/get_qty, bundle_barcodes/bundle_price, qty_tiers like "2:10,3:15"). Not sure of the exact columns? Download the template below.
+        One row = one promotion. Required columns: <code>name</code>, <code>offer_type</code> (bogo / buy_x_get_y / bundle / quantity_tiers / fixed_price) — plus whichever columns that type needs (buy_qty/get_qty, bundle_barcodes/bundle_price, qty_tiers like "2:10,3:15", fixed_price). Not sure of the exact columns? Download the template below.
       </p>
       <button type="button" onClick={downloadImportTemplate}
         className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800">
@@ -904,6 +928,16 @@ export default function InventoryManagementPromotions() {
       return `On ${scope} — ${tiers}`;
     }
     if (p.rule_type === "bundle") return `${p.bundle_barcodes?.length || 0} items bundled at ${fmtINR(p.bundle_price)}`;
+    if (p.rule_type === "fixed_price") {
+      const filters = [
+        p.division_match && `Division~${p.division_match}`,
+        p.section_match && `Section~${p.section_match}`,
+        p.department_match && `Dept~${p.department_match}`,
+        p.brand_match && `Brand~${p.brand_match}`,
+      ].filter(Boolean).join(" · ");
+      const scope = p.barcodes?.length ? `${p.barcodes.length} barcode(s)${filters ? ` + ${filters}` : ""}` : (filters || "no scope set");
+      return `Flat price ${fmtINR(p.fixed_price)} on ${scope}`;
+    }
     if (p.rule_type === "min_purchase" || p.rule_type === "tiered") {
       return (p.tiers || []).map((t) => `≥${fmtINR(t.min_amount)}: ${t.discount_type === "flat" ? fmtINR(t.discount_value) : `${t.discount_value}%`} off`).join(" · ");
     }
@@ -935,6 +969,7 @@ export default function InventoryManagementPromotions() {
                 <li><b>Buy 1 Get 1 Free (BOGO)</b> / <b>Buy X Get Y</b> — the customer gets some units free or at a % off, for every matching "set" in the cart. e.g. Buy 2, get 1 free.</li>
                 <li><b>Buy more, save more (quantity tiers)</b> — the discount % itself grows the more the customer buys. e.g. buy 2 units → 10% off, buy 3+ units → 15% off. Only the highest tier reached applies, it doesn't add up.</li>
                 <li><b>Bundle / combo pricing</b> — buying one of each listed barcode together unlocks one fixed combined price.</li>
+                <li><b>Fixed price</b> — any matching item rings up at one flat price regardless of its own MRP (e.g. a "₹99 rack"). For several price buckets, create one Fixed Price promotion per bucket.</li>
                 <li><b>Minimum purchase / Tiered</b> — a discount on the whole bill once its total crosses a rupee threshold.</li>
                 <li><b>VIP / member discount</b> — only applies when the cashier has tagged the customer "VIP" at POS.</li>
                 <li><b>Repeat customer discount</b> — applies automatically once a customer's mobile number has billed here N or more times before.</li>

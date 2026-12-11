@@ -34,12 +34,12 @@ from .loyalty_routes import get_customer_loyalty_context
 
 router = APIRouter(prefix="/api/promotions", tags=["Promotions"])
 
-RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "quantity_tiers", "min_purchase", "tiered", "vip_discount", "repeat_customer"}
+RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "quantity_tiers", "fixed_price", "min_purchase", "tiered", "vip_discount", "repeat_customer"}
 # Rules that target specific cart items (by barcode and/or taxonomy
 # filter), as opposed to the rules below that apply to the bill/customer
 # as a whole -- this split drives evaluate_promotions()'s overlap handling
 # (see its docstring).
-ITEM_SCOPED_RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "quantity_tiers"}
+ITEM_SCOPED_RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "quantity_tiers", "fixed_price"}
 PRICE_BASES = {"mrp", "selling_price"}
 
 
@@ -113,6 +113,13 @@ class PromotionPayload(BaseModel):
     bundle_barcodes: List[str] = Field(default_factory=list)
     bundle_price: float = 0.0
 
+    # fixed_price -- "any matching item rings up at this flat price"
+    # (e.g. a "₹99 rack"), as opposed to bundle's "this SET of specific
+    # items together costs X". Reuses the same barcodes/filters fields
+    # above for scope. Multiple flat-price buckets (₹99, ₹299, ₹699 ...)
+    # are multiple separate promotions, each scoped to its own items.
+    fixed_price: float = 0.0
+
     # min_purchase / tiered -- min_purchase is just a single-tier list
     tiers: List[PromotionTier] = Field(default_factory=list)
 
@@ -144,6 +151,7 @@ def _public(doc: dict) -> dict:
         "buy_qty": doc.get("buy_qty", 1), "get_qty": doc.get("get_qty", 1),
         "get_discount_pct": doc.get("get_discount_pct", 100.0),
         "bundle_barcodes": doc.get("bundle_barcodes", []), "bundle_price": doc.get("bundle_price", 0.0),
+        "fixed_price": doc.get("fixed_price", 0.0),
         "tiers": doc.get("tiers", []),
         "qty_tiers": doc.get("qty_tiers", []),
         "discount_type": doc.get("discount_type", "percent"), "discount_value": doc.get("discount_value", 0.0),
@@ -160,7 +168,7 @@ def _validate_payload(payload: PromotionPayload) -> None:
         raise HTTPException(status_code=400, detail="Name is required.")
     if payload.price_basis not in PRICE_BASES:
         raise HTTPException(status_code=400, detail=f"price_basis must be one of {sorted(PRICE_BASES)}.")
-    if payload.rule_type in ("bogo", "buy_x_get_y", "quantity_tiers"):
+    if payload.rule_type in ("bogo", "buy_x_get_y", "quantity_tiers", "fixed_price"):
         has_filter = any([
             payload.division_match, payload.section_match, payload.department_match, payload.brand_match,
             payload.category1_match, payload.category3_match, payload.category4_match,
@@ -172,6 +180,9 @@ def _validate_payload(payload: PromotionPayload) -> None:
     if payload.rule_type in ("bogo", "buy_x_get_y"):
         if payload.buy_qty < 1 or payload.get_qty < 1:
             raise HTTPException(status_code=400, detail="Buy quantity and get quantity must be at least 1.")
+    if payload.rule_type == "fixed_price":
+        if payload.fixed_price <= 0:
+            raise HTTPException(status_code=400, detail="Fixed price must be greater than 0.")
     if payload.rule_type == "quantity_tiers":
         if not payload.qty_tiers:
             raise HTTPException(status_code=400, detail="At least one quantity tier (min qty + discount) is required.")
@@ -425,15 +436,15 @@ def _compute_bogo_like(p: dict, items: List[dict]) -> Optional[tuple]:
     doesn't fire at all. Pulled out of evaluate_promotions so its overlap
     pass can score every item-scoped candidate before committing any of
     them."""
-    barcodes = set(p.get("barcodes") or [])
+    barcodes = {_norm_bc(bc) for bc in (p.get("barcodes") or [])}
     matching_qty = 0.0
     matching_value = 0.0
     matched_barcodes = set()
     for it in items:
-        if (barcodes and it["barcode"] in barcodes) or _item_matches_filters(it, p):
+        if (barcodes and _norm_bc(it["barcode"]) in barcodes) or _item_matches_filters(it, p):
             matching_qty += it["qty"]
             matching_value += it["qty"] * it["price"]
-            matched_barcodes.add(it["barcode"])
+            matched_barcodes.add(_norm_bc(it["barcode"]))
     if matching_qty <= 0:
         return None
     avg_price = matching_value / matching_qty if matching_qty else 0.0
@@ -449,12 +460,24 @@ def _compute_bogo_like(p: dict, items: List[dict]) -> Optional[tuple]:
     return discount_amount, matched_barcodes
 
 
+def _norm_bc(bc: str) -> str:
+    """Barcodes are compared case-insensitively everywhere in this file --
+    same normalization discount_rules_routes.py already applies -- so a
+    promotion typed/pasted as 'c885931' still matches a catalogue barcode
+    stored as 'C885931' instead of silently never firing."""
+    return (bc or "").strip().lower()
+
+
 def _compute_bundle(p: dict, items: List[dict]) -> Optional[tuple]:
-    bundle_barcodes = p.get("bundle_barcodes") or []
+    bundle_barcodes = [_norm_bc(bc) for bc in (p.get("bundle_barcodes") or [])]
     if not bundle_barcodes:
         return None
-    qty_by_barcode = {it["barcode"]: it["qty"] for it in items}
-    price_by_barcode = {it["barcode"]: it["price"] for it in items}
+    qty_by_barcode: Dict[str, float] = {}
+    price_by_barcode: Dict[str, float] = {}
+    for it in items:
+        key = _norm_bc(it["barcode"])
+        qty_by_barcode[key] = qty_by_barcode.get(key, 0) + it["qty"]
+        price_by_barcode[key] = it["price"]
     if not all(bc in qty_by_barcode and qty_by_barcode[bc] > 0 for bc in bundle_barcodes):
         return None
     complete_sets = int(min(qty_by_barcode[bc] for bc in bundle_barcodes))
@@ -468,19 +491,43 @@ def _compute_bundle(p: dict, items: List[dict]) -> Optional[tuple]:
     return discount_amount, set(bundle_barcodes)
 
 
+def _compute_fixed_price(p: dict, items: List[dict]) -> Optional[tuple]:
+    """Every matching item rings up at a flat fixed price regardless of its
+    own MRP/selling price -- e.g. a "99 rack". Discount per unit is
+    whatever the item's current price is above that fixed price (never
+    negative -- an item already cheaper than the fixed price is left
+    alone, not marked up)."""
+    barcodes = {_norm_bc(bc) for bc in (p.get("barcodes") or [])}
+    fixed_price = float(p.get("fixed_price") or 0)
+    if fixed_price <= 0:
+        return None
+    discount_amount = 0.0
+    matched_barcodes = set()
+    for it in items:
+        if (barcodes and _norm_bc(it["barcode"]) in barcodes) or _item_matches_filters(it, p):
+            per_unit = max(0.0, float(it["price"]) - fixed_price)
+            if per_unit <= 0:
+                continue
+            discount_amount += per_unit * it["qty"]
+            matched_barcodes.add(_norm_bc(it["barcode"]))
+    if discount_amount <= 0:
+        return None
+    return round(discount_amount, 2), matched_barcodes
+
+
 def _compute_quantity_tiers(p: dict, items: List[dict]) -> Optional[tuple]:
     """"Buy 2 get 10% off, buy 3+ get 15% off" on the same item/group --
     the highest min_qty tier the matching cart quantity reaches wins (not
     stacked with the other tiers of the same rule)."""
-    barcodes = set(p.get("barcodes") or [])
+    barcodes = {_norm_bc(bc) for bc in (p.get("barcodes") or [])}
     matching_qty = 0.0
     matching_value = 0.0
     matched_barcodes = set()
     for it in items:
-        if (barcodes and it["barcode"] in barcodes) or _item_matches_filters(it, p):
+        if (barcodes and _norm_bc(it["barcode"]) in barcodes) or _item_matches_filters(it, p):
             matching_qty += it["qty"]
             matching_value += it["qty"] * it["price"]
-            matched_barcodes.add(it["barcode"])
+            matched_barcodes.add(_norm_bc(it["barcode"]))
     if matching_qty <= 0:
         return None
     qty_tiers = sorted((p.get("qty_tiers") or []), key=lambda t: t.get("min_qty", 0), reverse=True)
@@ -531,6 +578,8 @@ def evaluate_promotions(promos: List[dict], items: List[dict], subtotal: float, 
             result = _compute_bundle(p, items)
         elif rtype == "quantity_tiers":
             result = _compute_quantity_tiers(p, items)
+        elif rtype == "fixed_price":
+            result = _compute_fixed_price(p, items)
         else:
             continue
         if result:
@@ -608,7 +657,7 @@ async def evaluate_promotions_endpoint(payload: EvaluatePayload, ctx: Dict[str, 
 # tiers). VIP/repeat-customer rules are tenant-wide customer rules, not
 # barcode-based, so they don't fit a "one row = one item-targeted offer"
 # sheet -- those stay manual-form-only.
-IMPORT_RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "quantity_tiers"}
+IMPORT_RULE_TYPES = {"bogo", "buy_x_get_y", "bundle", "quantity_tiers", "fixed_price"}
 
 
 class PromotionImportRow(BaseModel):
@@ -643,6 +692,7 @@ class PromotionImportRow(BaseModel):
     # "2:10,3:15" = buy>=2 get 10% off, buy>=3 get 15% off. A trailing "f"
     # on a tier's value means flat rupees instead of percent, e.g. "2:50f".
     qty_tiers: str = ""
+    fixed_price: str = "0"
 
 
 class PromotionImportPayload(BaseModel):
@@ -655,6 +705,7 @@ _OFFER_TYPE_ALIASES = {
     "buy_x_get_y": "buy_x_get_y", "buy x get y": "buy_x_get_y", "buyxgety": "buy_x_get_y",
     "bundle": "bundle", "combo": "bundle",
     "quantity_tiers": "quantity_tiers", "quantity tiers": "quantity_tiers", "qty_tiers": "quantity_tiers", "qty tiers": "quantity_tiers",
+    "fixed_price": "fixed_price", "fixed price": "fixed_price", "flat_price": "fixed_price", "flat price": "fixed_price",
 }
 
 
@@ -710,6 +761,7 @@ def _row_to_payload(row: PromotionImportRow) -> PromotionPayload:
         bundle_barcodes=[b.strip() for b in row.bundle_barcodes.split(",") if b.strip()],
         bundle_price=_num_or_none(row.bundle_price) or 0.0,
         qty_tiers=_parse_qty_tiers(row.qty_tiers),
+        fixed_price=_num_or_none(row.fixed_price) or 0.0,
     )
 
 
