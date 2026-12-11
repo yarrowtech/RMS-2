@@ -565,6 +565,7 @@ function filterProductRows(rows, search, filters, fields) {
     if (wanted && ![
       row.name, row.item_name, row.sku, row.barcode, row.design_no,
       row.vendor_name, row.category, row.store_name, row.severity,
+      row.tech_pack_no,
     ].some((value) => String(value || "").toLowerCase().includes(wanted))) return false;
     return fields.every(([key]) => !filters[key] || String(row[key] || "") === String(filters[key]));
   });
