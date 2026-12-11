@@ -1825,9 +1825,66 @@ function DesignPerformanceView() {
   );
   const summary = data?.summary || {};
 
+  const [dailyDesign, setDailyDesign] = useState(null);
+  const [dailyData, setDailyData] = useState(null);
+  const [dailyLoading, setDailyLoading] = useState(false);
+  const [dailyError, setDailyError] = useState(null);
+
+  const openDailySales = useCallback(async (row) => {
+    setDailyDesign(row);
+    setDailyData(null);
+    setDailyError(null);
+    setDailyLoading(true);
+    try {
+      const params = new URLSearchParams({ design_no: row.design_no });
+      if (dateFrom) params.set("date_from", dateFrom);
+      if (dateTo) params.set("date_to", dateTo);
+      setDailyData(await faFetch(`/api/forecast-analytics/design-performance/raphaaa/daily?${params}`));
+    } catch (e) { setDailyError(e.message); } finally { setDailyLoading(false); }
+  }, [dateFrom, dateTo]);
+
   return (
     <div className="space-y-5">
       <ErrorBanner message={error} />
+      {dailyDesign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setDailyDesign(null)}>
+          <div className="max-h-[80vh] w-full max-w-2xl overflow-auto rounded-xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-black text-slate-900">{dailyDesign.design_no}{dailyDesign.name ? ` · ${dailyDesign.name}` : ""}</h4>
+                <p className="mt-0.5 text-xs text-slate-500">Date-wise sold{dateFrom || dateTo ? ` (${dateFrom || "start"} to ${dateTo || "today"})` : " (all history)"}</p>
+              </div>
+              <button type="button" onClick={() => setDailyDesign(null)} className="rounded-lg border px-2 py-1 text-xs font-bold text-slate-500 hover:bg-slate-50">Close</button>
+            </div>
+            {dailyError && <p className="mt-3 text-xs font-semibold text-rose-600">{dailyError}</p>}
+            {dailyLoading ? (
+              <p className="mt-6 text-center text-xs text-slate-400">Loading…</p>
+            ) : dailyData && (
+              <>
+                <div className="mt-3 flex gap-4 rounded-lg bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">
+                  <span>Total sold: <span className="text-slate-900">{Number(dailyData.total_qty).toLocaleString("en-IN")}</span></span>
+                  <span>Total net: <span className="text-slate-900">{formatMoney(dailyData.total_net)}</span></span>
+                </div>
+                <div className="mt-3 max-h-96 overflow-auto">
+                  <table className="min-w-full text-xs">
+                    <thead><tr>{["Date", "Qty sold", "Net sales", "Bills"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)}</tr></thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {dailyData.days.length ? dailyData.days.map((d) => (
+                        <tr key={d.date}>
+                          <td className="px-3 py-2 font-semibold text-slate-800">{d.date}</td>
+                          <td className="px-3 py-2">{Number(d.qty).toLocaleString("en-IN")}</td>
+                          <td className="px-3 py-2">{formatMoney(d.net)}</td>
+                          <td className="px-3 py-2 text-slate-400">{d.bills}</td>
+                        </tr>
+                      )) : <tr><td colSpan={4} className="px-3 py-6 text-center text-slate-400">No sales for this design in this window.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       <div className="fa-panel p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-3xl">
@@ -1944,7 +2001,7 @@ function DesignPerformanceView() {
                   const style = DESIGN_ACTION_STYLE[row.action] || DESIGN_ACTION_STYLE.none;
                   return (
                     <tr key={row.design_key}>
-                      <td className="px-3 py-3"><p className="max-w-[220px] font-bold text-slate-900">{row.design_no}{row.name ? ` · ${row.name}` : ""}</p><p className="mt-0.5 text-[10px] text-slate-500">{[row.division, row.section, row.department].filter(Boolean).join(" / ")}</p></td>
+                      <td className="px-3 py-3"><button type="button" onClick={() => openDailySales(row)} className="max-w-[220px] text-left font-bold text-indigo-700 underline decoration-dotted hover:text-indigo-900">{row.design_no}{row.name ? ` · ${row.name}` : ""}</button><p className="mt-0.5 text-[10px] text-slate-500">{[row.division, row.section, row.department].filter(Boolean).join(" / ")}</p></td>
                       <td className="px-3 py-3">{row.vendor_name || "Unavailable"}</td>
                       {years.map((y) => <td key={y} className="px-3 py-3">{Number(row.years?.[y]?.qty || 0).toLocaleString("en-IN")}</td>)}
                       <td className="px-3 py-3"><span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${row.trend === "Growing" ? "bg-emerald-50 text-emerald-700 border-emerald-200" : row.trend === "Declining" ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-slate-100 text-slate-600 border-slate-200"}`}>{row.trend === "Growing" ? <TrendingUp size={11} /> : row.trend === "Declining" ? <TrendingDown size={11} /> : <Minus size={11} />}{row.trend}</span>{row.growth_pct != null && <span className="mt-0.5 block text-[10px] text-slate-400">{row.growth_pct > 0 ? "+" : ""}{row.growth_pct}%</span>}</td>

@@ -1596,6 +1596,73 @@ async def get_raphaaa_design_performance(
     return await _compute_design_performance(ctx["tenant_id"], history_years, good_top_pct, max_decline_pct, date_from, date_to)
 
 
+async def _design_daily_sales(tenant_id: str, design_no: str, date_from: Optional[str], date_to: Optional[str]) -> list:
+    """Day-by-day sold qty/net for one design, for the drill-down popup
+    behind a design row -- same matching + bill-discount proration logic as
+    _compute_design_performance, just bucketed by calendar day instead of
+    financial year and filtered down to a single design."""
+    product_metadata = await _raphaaa_product_metadata(tenant_id)
+    wanted_key = _design_key(design_no)
+    by_day: Dict[str, dict] = {}
+    cursor = sales_collection.find(
+        {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}},
+        {"type": 1, "created_at": 1, "items": 1, "summary": 1, "invoice_no": 1},
+    )
+    async for sale in cursor:
+        created_at = sale.get("created_at")
+        if not isinstance(created_at, datetime):
+            continue
+        sale_date = created_at.strftime("%Y-%m-%d")
+        if date_from and sale_date < date_from:
+            continue
+        if date_to and sale_date > date_to:
+            continue
+        sign = -1.0 if sale.get("type") == "return" else 1.0
+        bill_summary = sale.get("summary") or {}
+        bill_gross = _number(bill_summary.get("total_sale"))
+        bill_net = _number(bill_summary.get("net_payable"))
+        bill_discount_ratio = (bill_net / bill_gross) if bill_gross > 0 else 1.0
+        for item in sale.get("items") or []:
+            qty = abs(_number(item.get("qty") or item.get("quantity")))
+            if qty <= 0:
+                continue
+            barcode = str(item.get("barcode") or "").strip()
+            master = product_metadata.get(barcode) or {}
+            item_design_no = str(item.get("design_no") or master.get("design_no") or master.get("category1") or "").strip()
+            if _design_key(item_design_no) != wanted_key:
+                continue
+            net_raw = item.get("net_amount", item.get("netAmount"))
+            if net_raw not in (None, ""):
+                net = max(0.0, _number(net_raw))
+            else:
+                gross_line = abs(_number(item.get("total"))) or qty * _number(item.get("price"))
+                net = gross_line * bill_discount_ratio
+            day = by_day.setdefault(sale_date, {"date": sale_date, "qty": 0.0, "net": 0.0, "bills": 0})
+            day["qty"] += sign * qty
+            day["net"] += sign * net
+            day["bills"] += 1
+
+    rows = sorted(by_day.values(), key=lambda r: r["date"], reverse=True)
+    for r in rows:
+        r["qty"] = round(r["qty"], 2)
+        r["net"] = round(r["net"], 2)
+    total_qty = round(sum(r["qty"] for r in rows), 2)
+    total_net = round(sum(r["net"] for r in rows), 2)
+    return {"design_no": design_no, "days": rows, "total_qty": total_qty, "total_net": total_net}
+
+
+@router.get("/design-performance/raphaaa/daily")
+async def get_raphaaa_design_daily_sales(
+    design_no: str = Query(..., min_length=1),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive"),
+    ctx: TenantCtx = Depends(_require_forecast_context),
+):
+    if not is_raphaaa_tenant(ctx["tenant_id"]):
+        raise HTTPException(status_code=404, detail="Design Performance is available only for the Raphaaa tenant.")
+    return await _design_daily_sales(ctx["tenant_id"], design_no, date_from, date_to)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # THEME PLANNING (Raphaaa) — Design Performance grouped by theme
 # ═══════════════════════════════════════════════════════════════════════════
