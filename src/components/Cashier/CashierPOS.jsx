@@ -2378,6 +2378,10 @@ export default function CashierPOS() {
       row("Shift opened", drawerSummaryData.opened_at_label || "-");
       row("Opening cash", amount(drawerSummaryData.opening_cash));
       Object.entries(drawerSummaryData.payment_totals || {}).forEach(([method, value]) => row(`${method} sales`, amount(value)));
+      row("Total collected (Cash + Card + UPI)", amount(drawerSummaryData.total_collected));
+      if (drawerSummaryData.exchange_refunds_cash > 0) {
+        row("Cash refunded on exchanges", `-${amount(drawerSummaryData.exchange_refunds_cash)}`);
+      }
       row("Bills this shift", drawerSummaryData.bill_count ?? 0);
       row(`Credit notes (${drawerSummaryData.return_count || 0})`, amount(drawerSummaryData.return_total));
       row("Expected cash", amount(drawerSummaryData.expected_cash));
@@ -3422,6 +3426,10 @@ export default function CashierPOS() {
                 {Object.entries(drawerSummaryData.payment_totals || {}).map(([method, amt]) => (
                   <div key={method} className="flex justify-between"><span className="text-slate-500">{method} sales</span><span className="font-bold text-slate-900">{money(amt)}</span></div>
                 ))}
+                <div className="flex justify-between border-t border-slate-100 pt-1"><span className="text-slate-500">Total collected (Cash + Card + UPI)</span><span className="font-bold text-slate-900">{money(drawerSummaryData.total_collected)}</span></div>
+                {drawerSummaryData.exchange_refunds_cash > 0 && (
+                  <div className="flex justify-between"><span className="text-slate-500">Cash refunded on exchanges</span><span className="font-bold text-rose-600">-{money(drawerSummaryData.exchange_refunds_cash)}</span></div>
+                )}
                 <div className="flex justify-between"><span className="text-slate-500">Bills this shift</span><span className="font-bold text-slate-900">{drawerSummaryData.bill_count}</span></div>
                 <div className="flex justify-between"><span className="text-slate-500">Credit notes ({drawerSummaryData.return_count || 0})</span><span className="font-bold text-slate-900">{money(drawerSummaryData.return_total)}</span></div>
                 <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-black text-slate-950"><span>Expected cash</span><span>{money(drawerSummaryData.expected_cash)}</span></div>

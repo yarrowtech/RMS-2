@@ -1590,6 +1590,10 @@ async def close_shift(payload: dict, authorization: str = Header(None)):
             cash_sales += _float(split.get("Cash"))
         elif (doc.get("payment_method") or "Cash") == "Cash":
             cash_sales += max(0.0, amount - _float(doc.get("exchange_credit_applied")))
+        # Same correction as /shift/drawer-summary -- an exchange refund is
+        # always handed back as physical cash, so it must come back out of
+        # Cash here too or the real reconciliation overstates the drawer.
+        cash_sales -= _float(doc.get("exchange_refund_due"))
     expected_cash = _float(shift.get("opening_cash")) + cash_sales
     counted_cash = _float(payload.get("countedCash"))
     mismatch = counted_cash - expected_cash
@@ -1653,6 +1657,7 @@ async def drawer_summary(terminal_id: str = Query(""), authorization: str = Head
     payment_totals = {"Cash": 0.0, "Card": 0.0, "UPI": 0.0}
     total_sales = 0.0
     bill_count = 0
+    exchange_refunds_cash = 0.0
     async for doc in sales_collection.find(q):
         bill_count += 1
         amount = _float(doc.get("summary", {}).get("net_payable"))
@@ -1664,8 +1669,16 @@ async def drawer_summary(terminal_id: str = Query(""), authorization: str = Head
         else:
             method = doc.get("payment_method") or "Cash"
             payment_totals[method] = payment_totals.get(method, 0.0) + max(0.0, amount - _float(doc.get("exchange_credit_applied")))
+        # An exchange with a refund due always hands the customer physical
+        # cash (see CashierPOS.jsx's "hand back cash" toast) regardless of
+        # how the new purchase itself was paid -- that cash leaves the
+        # drawer the same shift, so it must come back out of Cash here or
+        # "expected cash" silently overstates what's actually in the drawer.
+        exchange_refunds_cash += _float(doc.get("exchange_refund_due"))
+    payment_totals["Cash"] -= exchange_refunds_cash
 
     expected_cash = _float(shift.get("opening_cash")) + payment_totals["Cash"]
+    total_collected = sum(payment_totals.values())
     return_query = {**q, "type": "return"}
     return_count = 0
     return_total = 0.0
@@ -1680,6 +1693,8 @@ async def drawer_summary(terminal_id: str = Query(""), authorization: str = Head
         "opened_at_label": shift.get("opened_at_label", ""),
         "opening_cash": _float(shift.get("opening_cash")),
         "payment_totals": {k: round(v, 2) for k, v in payment_totals.items()},
+        "total_collected": round(total_collected, 2),
+        "exchange_refunds_cash": round(exchange_refunds_cash, 2),
         "total_sales": round(total_sales, 2),
         "bill_count": bill_count,
         "return_count": return_count,
