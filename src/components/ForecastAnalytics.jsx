@@ -1804,11 +1804,23 @@ function DesignPerformanceView() {
 
   useEffect(() => { load(); }, [load]);
 
+  const [sortByRange, setSortByRange] = useState(true);
   const rows = React.useMemo(() => data?.rows || [], [data]);
   const years = data?.years || [];
-  const visibleRows = React.useMemo(
-    () => filterProductRows(rows, search, filters, DESIGN_PERFORMANCE_FILTERS),
-    [rows, search, filters],
+  const visibleRows = React.useMemo(() => {
+    const filtered = filterProductRows(rows, search, filters, DESIGN_PERFORMANCE_FILTERS);
+    if (hasRange && sortByRange) {
+      // Best-in-range first, same list the user is already filtering --
+      // the backend's own order (action priority / all-time total) stays
+      // the default otherwise, since that's what drives the stitch/buy
+      // workflow this screen also supports.
+      return [...filtered].sort((a, b) => (b.range_qty || 0) - (a.range_qty || 0));
+    }
+    return filtered;
+  }, [rows, search, filters, hasRange, sortByRange]);
+  const topInRange = React.useMemo(
+    () => (hasRange ? [...rows].filter((r) => r.range_qty > 0).sort((a, b) => b.range_qty - a.range_qty).slice(0, 5) : []),
+    [rows, hasRange],
   );
   const summary = data?.summary || {};
 
@@ -1865,16 +1877,27 @@ function DesignPerformanceView() {
         </div>
 
         {hasRange && data.range_summary && (
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatTile label="Sold in range" value={data.range_summary.total_qty?.toLocaleString("en-IN")} />
-            <StatTile label="Made in range" value={data.range_summary.total_made?.toLocaleString("en-IN")} tone="amber" />
-            <StatTile label="Extra in range (made - sold)" value={data.range_summary.total_extra?.toLocaleString("en-IN")} tone={data.range_summary.total_extra > 0 ? "amber" : "emerald"} />
-            <StatTile
-              label="Best design this period"
-              value={data.range_summary.best_design ? `${data.range_summary.best_design.design_no} (${data.range_summary.best_design.qty.toLocaleString("en-IN")})` : "—"}
-              tone="emerald"
-            />
-          </div>
+          <>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <StatTile label="Sold in range" value={data.range_summary.total_qty?.toLocaleString("en-IN")} />
+              <StatTile label="Made in range" value={data.range_summary.total_made?.toLocaleString("en-IN")} tone="amber" />
+              <StatTile label="Extra in range (made - sold)" value={data.range_summary.total_extra?.toLocaleString("en-IN")} tone={data.range_summary.total_extra > 0 ? "amber" : "emerald"} />
+            </div>
+            {topInRange.length > 0 && (
+              <div className="fa-panel p-4">
+                <p className="text-xs font-black uppercase tracking-wide text-slate-500">Top sellers in range ({dateFrom || "any date"} to {dateTo || "any date"})</p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-5">
+                  {topInRange.map((r, i) => (
+                    <div key={r.design_key} className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                      <p className="text-[10px] font-black text-emerald-600">#{i + 1}</p>
+                      <p className="truncate text-sm font-black text-slate-900" title={r.design_no}>{r.design_no}</p>
+                      <p className="text-xs font-bold text-emerald-700">{r.range_qty.toLocaleString("en-IN")} sold</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm leading-6 text-indigo-900">
@@ -1895,8 +1918,15 @@ function DesignPerformanceView() {
 
         <div className="fa-panel overflow-hidden">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
-            <div><h4 className="text-sm font-black text-slate-900">Every design, what to do next</h4><p className="mt-1 text-xs text-slate-500">Sorted so the designs needing action come first.</p></div>
-            <button type="button" onClick={() => downloadDesignPerformance(visibleRows, years, hasRange)} disabled={!visibleRows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />Export filtered CSV</button>
+            <div><h4 className="text-sm font-black text-slate-900">Every design, what to do next</h4><p className="mt-1 text-xs text-slate-500">{hasRange && sortByRange ? "Sorted by units sold in the selected date range, highest first." : "Sorted so the designs needing action come first."}</p></div>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasRange && (
+                <button type="button" onClick={() => setSortByRange((v) => !v)} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50">
+                  {sortByRange ? "Switch to action-priority order" : "Sort by best sellers in range"}
+                </button>
+              )}
+              <button type="button" onClick={() => downloadDesignPerformance(visibleRows, years, hasRange)} disabled={!visibleRows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />Export filtered CSV</button>
+            </div>
           </div>
           <div className="max-h-[560px] overflow-auto">
             <table className="min-w-[1500px] w-full text-xs">
