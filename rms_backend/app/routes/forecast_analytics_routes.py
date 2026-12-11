@@ -58,7 +58,7 @@ from ..db import (
     stores_collection, store_stock_collection, tech_packs_collection, tenants_collection, unstitched_stock_collection,
     vendor_catalogue_collection, vendor_tenant_links_collection, vendors_collection,
     forecast_low_stock_alerts_collection, forecast_restock_drafts_collection,
-    internal_notifications_collection,
+    internal_notifications_collection, production_batches_collection,
 )
 from .citimart_data_hub_routes import _build_location_lookup, _resolve_location
 
@@ -1269,11 +1269,25 @@ def _design_key(value: Any) -> str:
 
 async def _compute_design_performance(
     tenant_id: str, history_years: int, good_top_pct: float, max_decline_pct: float,
+    date_from: Optional[str] = None, date_to: Optional[str] = None,
 ) -> dict:
     now = datetime.utcnow()
     current_fy = financial_year_start(now)
     product_metadata = await _raphaaa_product_metadata(tenant_id)
     designs: Dict[str, dict] = {}
+    # Day-level window, separate from (and additive to) the financial-year
+    # buckets below -- those stay untouched so the existing
+    # trend/good-seller math never changes. date_to is inclusive through
+    # the END of that day, matching how a user picking "to 2026-12-10"
+    # expects that whole day's sales counted.
+    has_range = bool(date_from or date_to)
+
+    def in_range(d: str) -> bool:
+        if date_from and d < date_from:
+            return False
+        if date_to and d > date_to:
+            return False
+        return True
 
     def entry(key: str, design_no: str) -> dict:
         return designs.setdefault(key, {
@@ -1281,6 +1295,7 @@ async def _compute_design_performance(
             "department": "", "vendor_name": "", "years": defaultdict(lambda: {"qty": 0.0, "net": 0.0}),
             "stitched_fresh": 0.0, "stitched_aged": 0.0, "unstitched_pcs": 0.0,
             "fabric_total": 0.0, "fabric_per_piece": 0.0, "fabric_unit": "",
+            "range_qty": 0.0, "range_net": 0.0,
         })
 
     def fill_meta(row: dict, master: dict, fallback: Optional[dict] = None) -> None:
@@ -1309,6 +1324,7 @@ async def _compute_design_performance(
             continue
         bills_scanned += 1
         fy = financial_year_start(created_at)
+        sale_date = created_at.strftime("%Y-%m-%d")
         sign = -1.0 if sale.get("type") == "return" else 1.0
         for item in sale.get("items") or []:
             qty = abs(_number(item.get("qty") or item.get("quantity")))
@@ -1330,7 +1346,33 @@ async def _compute_design_performance(
             bucket = row["years"][fy]
             bucket["qty"] += sign * qty
             bucket["net"] += sign * net
+            if has_range and in_range(sale_date):
+                row["range_qty"] += sign * qty
+                row["range_net"] += sign * net
             fill_meta(row, master, item)
+
+    # "How many made" -- completed production batches, the only place a
+    # cumulative stitched-quantity-by-design actually exists in RMS today
+    # (Production & Job Work's Hybrid Production). planned_quantity on a
+    # COMPLETED batch is what actually got produced; an in-progress/pending
+    # batch hasn't made anything yet, so it's deliberately excluded rather
+    # than counted as "made."
+    made_qty_total: Dict[str, float] = defaultdict(float)
+    made_qty_range: Dict[str, float] = defaultdict(float)
+    async for batch in production_batches_collection.find(
+        {"tenant_id": tenant_id, "status": "COMPLETED"},
+        {"design_no": 1, "planned_quantity": 1, "completed_at": 1},
+    ):
+        key = _design_key(batch.get("design_no"))
+        if not key:
+            continue
+        qty = _number(batch.get("planned_quantity"))
+        if qty <= 0:
+            continue
+        made_qty_total[key] += qty
+        completed_at = batch.get("completed_at")
+        if has_range and isinstance(completed_at, datetime) and in_range(completed_at.strftime("%Y-%m-%d")):
+            made_qty_range[key] += qty
 
     for collection in (inventory_collection, store_stock_collection):
         async for doc in collection.find(
@@ -1378,7 +1420,8 @@ async def _compute_design_performance(
         net_by_year = {fy: max(0.0, row["years"][fy]["net"]) for fy in row["years"]}
         total_qty = sum(by_year.values())
         total_net = sum(net_by_year.values())
-        if total_qty <= 0 and row["unstitched_pcs"] <= 0 and row["stitched_fresh"] + row["stitched_aged"] <= 0:
+        made_qty = round(made_qty_total.get(row["design_key"], 0.0), 2)
+        if total_qty <= 0 and row["unstitched_pcs"] <= 0 and row["stitched_fresh"] + row["stitched_aged"] <= 0 and made_qty <= 0:
             continue
         history ={financial_year_label(fy): by_year.get(fy, 0.0) for fy in history_starts}
         if not any(history.values()) and by_year.get(current_fy, 0.0) > 0:
@@ -1409,6 +1452,13 @@ async def _compute_design_performance(
             "expected_qty": math_result["purchase_qty_before_stock"],
             "stock_credit_qty": math_result["stock_credit_qty"],
             "need_qty": math_result["final_purchase_qty"],
+            "made_qty": made_qty,
+            "extra_qty": round(made_qty - total_qty, 2),
+            **({
+                "range_qty": round(max(0.0, row["range_qty"]), 2), "range_net": round(max(0.0, row["range_net"]), 2),
+                "made_qty_range": round(made_qty_range.get(row["design_key"], 0.0), 2),
+                "extra_qty_range": round(made_qty_range.get(row["design_key"], 0.0) - max(0.0, row["range_qty"]), 2),
+            } if has_range else {}),
         })
 
     mark_good_sellers(rows, good_top_pct, max_decline_pct)
@@ -1467,6 +1517,20 @@ async def _compute_design_performance(
     for row in rows:
         if row["fabric_needed"] > 0:
             fabric_needed_by_unit[row["fabric_unit"]] += row["fabric_needed"]
+
+    range_summary = None
+    if has_range:
+        in_range_rows = [r for r in rows if r.get("range_qty", 0) > 0]
+        best = max(in_range_rows, key=lambda r: r["range_qty"], default=None)
+        range_summary = {
+            "date_from": date_from, "date_to": date_to,
+            "designs_sold": len(in_range_rows),
+            "total_qty": round(sum(r["range_qty"] for r in rows), 2),
+            "total_net": round(sum(r["range_net"] for r in rows), 2),
+            "total_made": round(sum(r.get("made_qty_range", 0.0) for r in rows), 2),
+            "total_extra": round(sum(r.get("extra_qty_range", 0.0) for r in rows), 2),
+            "best_design": ({"design_no": best["design_no"], "name": best["name"], "qty": best["range_qty"], "net": best["range_net"]} if best else None),
+        }
     return {
         "status": "success", "tenant_id": tenant_id, "generated_at": now,
         "years": year_labels, "current_year": financial_year_label(current_fy),
@@ -1501,6 +1565,7 @@ async def _compute_design_performance(
             ),
         },
         "section_summary": section_summary,
+        "range_summary": range_summary,
         "rows": rows,
     }
 
@@ -1510,11 +1575,13 @@ async def get_raphaaa_design_performance(
     history_years: int = Query(2, ge=1, le=5),
     good_top_pct: float = Query(30, ge=1, le=100),
     max_decline_pct: float = Query(50, ge=0, le=100),
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD -- adds a day-level sold/made/extra breakdown on top of the yearly view"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive"),
     ctx: TenantCtx = Depends(_require_forecast_context),
 ):
     if not is_raphaaa_tenant(ctx["tenant_id"]):
         raise HTTPException(status_code=404, detail="Design Performance is available only for the Raphaaa tenant.")
-    return await _compute_design_performance(ctx["tenant_id"], history_years, good_top_pct, max_decline_pct)
+    return await _compute_design_performance(ctx["tenant_id"], history_years, good_top_pct, max_decline_pct, date_from, date_to)
 
 
 # ═══════════════════════════════════════════════════════════════════════════

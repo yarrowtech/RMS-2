@@ -1751,12 +1751,14 @@ function formatUnitTotals(byUnit, emptyLabel = "None") {
   return entries.map(([unit, value]) => `${Number(value).toLocaleString("en-IN")} ${unit}`).join(" · ");
 }
 
-function downloadDesignPerformance(rows, years) {
+function downloadDesignPerformance(rows, years, hasRange) {
   const headers = ["Design No.", "Product", "Division", "Section", "Department", "Vendor",
     ...years.map((y) => `${y} qty`), ...years.map((y) => `${y} net`),
     "Trend", "Growth %", "Good seller", "Stitched fresh", "Stitched aged", "Unstitched pcs",
     "Expected demand", "Need after stock credit", "Action", "Stitch qty", "Buy/Make qty", "Fabric needed", "Fabric unit",
-    "Tech pack no.", "Tech pack version", "Tech pack status"];
+    "Tech pack no.", "Tech pack version", "Tech pack status",
+    "Made (all-time)", "Extra (made - sold, all-time)",
+    ...(hasRange ? ["Sold (in range)", "Net (in range)", "Made (in range)", "Extra (in range)"] : [])];
   const values = rows.map((row) => [
     row.design_no, row.name, row.division, row.section, row.department, row.vendor_name || "Unavailable",
     ...years.map((y) => row.years?.[y]?.qty ?? 0), ...years.map((y) => row.years?.[y]?.net ?? 0),
@@ -1764,6 +1766,8 @@ function downloadDesignPerformance(rows, years) {
     row.stitched_fresh, row.stitched_aged, row.unstitched_pcs,
     row.expected_qty, row.need_qty, row.action_label, row.stitch_qty, row.buy_qty, row.fabric_needed, row.fabric_unit,
     row.tech_pack_no, row.tech_pack_version, row.tech_pack_label,
+    row.made_qty ?? 0, row.extra_qty ?? 0,
+    ...(hasRange ? [row.range_qty ?? 0, row.range_net ?? 0, row.made_qty_range ?? 0, row.extra_qty_range ?? 0] : []),
   ]);
   const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const csv = [headers, ...values].map((row) => row.map(escape).join(",")).join("\n");
@@ -1777,11 +1781,14 @@ function DesignPerformanceView() {
   const [historyYears, setHistoryYears] = useState(2);
   const [goodTopPct, setGoodTopPct] = useState(30);
   const [maxDeclinePct, setMaxDeclinePct] = useState(50);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState({});
+  const hasRange = Boolean(dateFrom || dateTo);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -1789,9 +1796,11 @@ function DesignPerformanceView() {
       const params = new URLSearchParams({
         history_years: historyYears, good_top_pct: goodTopPct, max_decline_pct: maxDeclinePct,
       });
+      if (dateFrom) params.set("date_from", dateFrom);
+      if (dateTo) params.set("date_to", dateTo);
       setData(await faFetch(`/api/forecast-analytics/design-performance/raphaaa?${params}`));
     } catch (e) { setError(e.message); } finally { setLoading(false); }
-  }, [historyYears, goodTopPct, maxDeclinePct]);
+  }, [historyYears, goodTopPct, maxDeclinePct, dateFrom, dateTo]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -1829,10 +1838,20 @@ function DesignPerformanceView() {
                 {[20, 30, 50, 75, 100].map((value) => <option key={value} value={value}>{value}%</option>)}
               </select>
             </label>
+            <label className="text-xs font-bold text-slate-600">From (optional)
+              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+            </label>
+            <label className="text-xs font-bold text-slate-600">To (optional)
+              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+            </label>
+            {hasRange && (
+              <button type="button" onClick={() => { setDateFrom(""); setDateTo(""); }} className="text-xs font-bold text-slate-500 hover:text-slate-700 self-end pb-2">Clear dates</button>
+            )}
             <button onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"><RefreshCw size={14} />{loading ? "Calculating…" : "Recalculate"}</button>
           </div>
         </div>
         {data && <p className="mt-3 text-xs text-slate-500">Years compared: {years.join(", ")} (current: {data.current_year}) · {data.data_quality?.bills_scanned || 0} bills scanned{data.data_quality?.sales_lines_without_design_no ? ` · ${data.data_quality.sales_lines_without_design_no} sales line(s) had no Design No. and were skipped` : ""}.</p>}
+        {hasRange && <p className="mt-1 text-xs font-bold text-indigo-700">Day-wise range active: {dateFrom || "any date"} to {dateTo || "any date"} — "Sold/Made/Extra (range)" columns below reflect just this window; everything else on this screen is still all-time or by financial year.</p>}
       </div>
 
       <ProductFilterPanel rows={rows} search={search} setSearch={setSearch} filters={filters} setFilters={setFilters} fields={DESIGN_PERFORMANCE_FILTERS} title="Design filters" description="The table, totals and CSV export below use this same filtered set of designs." />
@@ -1844,6 +1863,19 @@ function DesignPerformanceView() {
           <StatTile label="Pieces to stitch" value={summary.stitch_pcs?.toLocaleString("en-IN")} tone="amber" />
           <StatTile label="Pieces still to buy/make" value={summary.buy_qty?.toLocaleString("en-IN")} />
         </div>
+
+        {hasRange && data.range_summary && (
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatTile label="Sold in range" value={data.range_summary.total_qty?.toLocaleString("en-IN")} />
+            <StatTile label="Made in range" value={data.range_summary.total_made?.toLocaleString("en-IN")} tone="amber" />
+            <StatTile label="Extra in range (made - sold)" value={data.range_summary.total_extra?.toLocaleString("en-IN")} tone={data.range_summary.total_extra > 0 ? "amber" : "emerald"} />
+            <StatTile
+              label="Best design this period"
+              value={data.range_summary.best_design ? `${data.range_summary.best_design.design_no} (${data.range_summary.best_design.qty.toLocaleString("en-IN")})` : "—"}
+              tone="emerald"
+            />
+          </div>
+        )}
 
         <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm leading-6 text-indigo-900">
           <p className="font-black">In plain words</p>
@@ -1864,15 +1896,20 @@ function DesignPerformanceView() {
         <div className="fa-panel overflow-hidden">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
             <div><h4 className="text-sm font-black text-slate-900">Every design, what to do next</h4><p className="mt-1 text-xs text-slate-500">Sorted so the designs needing action come first.</p></div>
-            <button type="button" onClick={() => downloadDesignPerformance(visibleRows, years)} disabled={!visibleRows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />Export filtered CSV</button>
+            <button type="button" onClick={() => downloadDesignPerformance(visibleRows, years, hasRange)} disabled={!visibleRows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />Export filtered CSV</button>
           </div>
           <div className="max-h-[560px] overflow-auto">
             <table className="min-w-[1500px] w-full text-xs">
               <thead className="sticky top-0 z-10"><tr>
-                {["Design / hierarchy", "Vendor", ...years.map((y) => `${y} sold`), "Trend", "Stitched (fresh/aged)", "Unstitched pcs", "Need", "Tech pack", "Action", "Split"].map((heading) => <th key={heading} className="whitespace-nowrap px-3 py-3 text-left font-black uppercase">{heading}</th>)}
+                {[
+                  "Design / hierarchy", "Vendor", ...years.map((y) => `${y} sold`), "Trend",
+                  "Stitched (fresh/aged)", "Unstitched pcs", "Made (all-time)", "Extra (all-time)",
+                  ...(hasRange ? ["Sold (range)", "Made (range)", "Extra (range)"] : []),
+                  "Need", "Tech pack", "Action", "Split",
+                ].map((heading) => <th key={heading} className="whitespace-nowrap px-3 py-3 text-left font-black uppercase">{heading}</th>)}
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {!visibleRows.length ? <tr><td colSpan={10 + years.length} className="px-4 py-10 text-center text-slate-400">{loading ? "Calculating…" : "No designs match the selected filters."}</td></tr> : visibleRows.map((row) => {
+                {!visibleRows.length ? <tr><td colSpan={12 + years.length + (hasRange ? 3 : 0)} className="px-4 py-10 text-center text-slate-400">{loading ? "Calculating…" : "No designs match the selected filters."}</td></tr> : visibleRows.map((row) => {
                   const style = DESIGN_ACTION_STYLE[row.action] || DESIGN_ACTION_STYLE.none;
                   return (
                     <tr key={row.design_key}>
@@ -1882,6 +1919,13 @@ function DesignPerformanceView() {
                       <td className="px-3 py-3"><span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${row.trend === "Growing" ? "bg-emerald-50 text-emerald-700 border-emerald-200" : row.trend === "Declining" ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-slate-100 text-slate-600 border-slate-200"}`}>{row.trend === "Growing" ? <TrendingUp size={11} /> : row.trend === "Declining" ? <TrendingDown size={11} /> : <Minus size={11} />}{row.trend}</span>{row.growth_pct != null && <span className="mt-0.5 block text-[10px] text-slate-400">{row.growth_pct > 0 ? "+" : ""}{row.growth_pct}%</span>}</td>
                       <td className="px-3 py-3">{row.stitched_fresh} / {row.stitched_aged}</td>
                       <td className="px-3 py-3 font-bold">{row.unstitched_pcs}</td>
+                      <td className="px-3 py-3 font-bold">{Number(row.made_qty || 0).toLocaleString("en-IN")}</td>
+                      <td className={`px-3 py-3 font-bold ${row.extra_qty > 0 ? "text-amber-700" : "text-slate-400"}`}>{Number(row.extra_qty || 0).toLocaleString("en-IN")}</td>
+                      {hasRange && <>
+                        <td className="px-3 py-3">{Number(row.range_qty || 0).toLocaleString("en-IN")}</td>
+                        <td className="px-3 py-3">{Number(row.made_qty_range || 0).toLocaleString("en-IN")}</td>
+                        <td className={`px-3 py-3 font-bold ${row.extra_qty_range > 0 ? "text-amber-700" : "text-slate-400"}`}>{Number(row.extra_qty_range || 0).toLocaleString("en-IN")}</td>
+                      </>}
                       <td className="px-3 py-3 font-bold text-indigo-700">{row.need_qty}</td>
                       <td className="px-3 py-3"><span className={`rounded-full border px-2 py-1 text-[10px] font-black ${TECH_PACK_STYLE[row.tech_pack_label] || TECH_PACK_STYLE.Missing}`}>{row.tech_pack_label || "Missing"}</span>{row.tech_pack_no && <span className="mt-1 block font-mono text-[10px] text-slate-500">{row.tech_pack_no}{row.tech_pack_version ? ` · ${row.tech_pack_version}` : ""}</span>}</td>
                       <td className="px-3 py-3"><span className={`rounded-full border px-2 py-1 text-[10px] font-black ${style.cls}`}>{style.label}</span><p className="mt-1 max-w-[240px] text-[10px] leading-4 text-slate-500">{row.reason}</p>{row.tech_pack_hint && <p className="mt-1 max-w-[240px] text-[10px] font-semibold leading-4 text-indigo-600">{row.tech_pack_hint}</p>}</td>
