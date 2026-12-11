@@ -51,10 +51,21 @@ function SearchableSelect({ value, onChange, options, placeholder, disabled }) {
   );
 }
 
-// Appends a scanned barcode to a comma-separated field instead of replacing
-// it, so scanning multiple items in a row builds up the list.
+// Comma AND newline both count as separators -- a plain text <input> can't
+// hold a real line break (Enter does nothing useful outside a <form>), and
+// pasting a multi-line list (e.g. a column copied out of Excel) makes
+// browsers collapse the line breaks on paste, mashing entries together
+// with no comma between them. Splitting on either character means typed
+// commas, a multi-line paste, and a textarea all parse the same list
+// correctly instead of silently merging into one unmatchable string.
+function splitBarcodeList(text) {
+  return (text || "").split(/[,\n\r]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+// Appends a scanned barcode to the list instead of replacing it, so
+// scanning multiple items in a row builds up the list.
 function appendBarcode(current, scanned) {
-  const existing = current.split(",").map((s) => s.trim()).filter(Boolean);
+  const existing = splitBarcodeList(current);
   if (existing.includes(scanned)) return current;
   return [...existing, scanned].join(", ");
 }
@@ -160,7 +171,7 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
         name: form.name.trim(), rule_type: form.rule_type, enabled: form.enabled,
         starts_at: form.starts_at, ends_at: form.ends_at,
         store_ids: form.store_ids,
-        barcodes: form.barcodes.split(",").map((s) => s.trim()).filter(Boolean),
+        barcodes: splitBarcodeList(form.barcodes),
         division_match: form.division_match.trim(), department_match: form.department_match.trim(),
         section_match: form.section_match.trim(), brand_match: form.brand_match.trim(),
         category1_match: form.category1_match.trim(), category3_match: form.category3_match.trim(),
@@ -172,7 +183,7 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
         price_to: form.price_to === "" ? null : Number(form.price_to),
         buy_qty: Number(form.buy_qty) || 1, get_qty: Number(form.get_qty) || 1,
         get_discount_pct: Number(form.get_discount_pct) || 0,
-        bundle_barcodes: form.bundle_barcodes.split(",").map((s) => s.trim()).filter(Boolean),
+        bundle_barcodes: splitBarcodeList(form.bundle_barcodes),
         bundle_price: Number(form.bundle_price) || 0,
         fixed_price: Number(form.fixed_price) || 0,
         tiers: form.tiers
@@ -237,10 +248,10 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
           <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">Applies to</p>
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="sm:col-span-3">
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Barcodes (comma-separated)</label>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Barcodes (comma-separated, or one per line)</label>
               <div className="flex gap-1.5">
-                <input value={form.barcodes} onChange={(e) => set({ barcodes: e.target.value })} placeholder="A1140419, A1140420"
-                  className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+                <textarea value={form.barcodes} onChange={(e) => set({ barcodes: e.target.value })} placeholder={"A1140419, A1140420\nor one per line"} rows={2}
+                  className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs" />
                 <button type="button" onClick={() => setScanField("barcodes")} title="Scan barcode with camera"
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
                   <FaCamera size={12} />
@@ -388,10 +399,10 @@ function PromotionForm({ initial, mapping, stores, onSaved, onCancel }) {
       {form.rule_type === "bundle" && (
         <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
           <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">Bundle barcodes (comma-separated, at least 2)</label>
+            <label className="block text-[11px] font-semibold text-slate-500 mb-1">Bundle barcodes (comma-separated, or one per line — at least 2)</label>
             <div className="flex gap-1.5">
-              <input value={form.bundle_barcodes} onChange={(e) => set({ bundle_barcodes: e.target.value })} placeholder="SHIRT123, TROUSER456"
-                className="w-full h-9 rounded-lg border border-slate-200 px-2 text-xs" />
+              <textarea value={form.bundle_barcodes} onChange={(e) => set({ bundle_barcodes: e.target.value })} placeholder={"SHIRT123, TROUSER456\nor one per line"} rows={2}
+                className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs" />
               <button type="button" onClick={() => setScanField("bundle_barcodes")} title="Scan barcode with camera"
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
                 <FaCamera size={12} />

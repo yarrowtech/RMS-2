@@ -20,6 +20,8 @@ authenticated store context (HQ or store token) since Cashier POS runs on
 a store-scoped login.
 """
 
+import re
+
 from fastapi import APIRouter, HTTPException, Depends, Header
 from pydantic import BaseModel, Field
 from typing import Any, Dict, List, Optional
@@ -748,7 +750,7 @@ def _row_to_payload(row: PromotionImportRow) -> PromotionPayload:
         name=row.name.strip(), rule_type=offer_type,
         enabled=row.enabled.strip().lower() not in ("no", "false", "0", ""),
         starts_at=row.starts_at.strip(), ends_at=row.ends_at.strip(),
-        barcodes=[b.strip() for b in row.barcodes.split(",") if b.strip()],
+        barcodes=[b.strip() for b in re.split(r"[,\n\r]+", row.barcodes) if b.strip()],
         division_match=row.division.strip(), section_match=row.section.strip(), department_match=row.department.strip(),
         brand_match=row.brand.strip(),
         category1_match=row.category1.strip(), category3_match=row.category3.strip(), category4_match=row.category4.strip(),
@@ -758,7 +760,7 @@ def _row_to_payload(row: PromotionImportRow) -> PromotionPayload:
         price_from=_num_or_none(row.price_from), price_to=_num_or_none(row.price_to),
         buy_qty=int(_num_or_none(row.buy_qty) or 1), get_qty=int(_num_or_none(row.get_qty) or 1),
         get_discount_pct=_num_or_none(row.get_discount_pct) or 100.0,
-        bundle_barcodes=[b.strip() for b in row.bundle_barcodes.split(",") if b.strip()],
+        bundle_barcodes=[b.strip() for b in re.split(r"[,\n\r]+", row.bundle_barcodes) if b.strip()],
         bundle_price=_num_or_none(row.bundle_price) or 0.0,
         qty_tiers=_parse_qty_tiers(row.qty_tiers),
         fixed_price=_num_or_none(row.fixed_price) or 0.0,
