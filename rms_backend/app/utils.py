@@ -64,3 +64,49 @@ def gstin_checksum_valid(gstin: str) -> bool:
         factor = 2 if factor == 1 else 1
     checksum_digit = (36 - (total % 36)) % 36
     return _GSTIN_CODEPOINTS[checksum_digit] == gstin[-1]
+
+
+import random
+
+
+async def generate_tenant_barcode(tenant_id: str) -> str:
+    """One shared barcode generator for every auto-generated barcode in the
+    app (Add Product, the Inventory module's fallback generator, and a
+    GRC-received item with no real vendor barcode) -- replaces the old
+    generic '890' + 9 random digits scheme (no tenant identity at all) and
+    GRC's 'WALKIN/{grn_no}/{index}' fallback (a string, not a scannable
+    numeric-style code) with one consistent TENANT-PREFIXED format:
+    first letter of the tenant's company name + a 7-digit random number,
+    e.g. 'R7898901' for a tenant named Raphaaa.
+
+    Lives here (not in products.py/inventory_product_routes.py/
+    grn_routes.py) specifically to avoid a circular import -- those three
+    files already import helpers from each other via local (in-function)
+    imports to dodge load-order cycles; a neutral, DB-touching-but-
+    route-free module avoids adding yet another one.
+
+    Retries on collision within this tenant's own catalogue (product_
+    collection's barcode AND variants.barcode) -- same discipline the
+    invoice/PO number generators elsewhere in this codebase already use.
+    Existing barcodes (including any tenant's legacy imported catalogue)
+    are never touched; this only ever produces a NEW barcode.
+    """
+    from .db import tenants_collection, product_collection
+
+    tenant = await tenants_collection.find_one({"tenant_id": tenant_id}, {"company_name": 1})
+    company_name = ((tenant or {}).get("company_name") or tenant_id or "T").strip()
+    first_word = next((w for w in company_name.split() if w), "T")
+    prefix = (first_word[0] if first_word[0].isalnum() else "T").upper()
+
+    for _ in range(20):
+        candidate = f"{prefix}{random.randint(1000000, 9999999)}"
+        conflict = await product_collection.find_one({
+            "tenant_id": tenant_id,
+            "$or": [{"barcode": candidate}, {"variants.barcode": candidate}],
+        }, {"_id": 1})
+        if not conflict:
+            return candidate
+    # Astronomically unlikely (20 misses in a 9M-value space per tenant),
+    # but never return a colliding barcode -- widen to 8 digits as a
+    # last-resort escape hatch instead.
+    return f"{prefix}{random.randint(10000000, 99999999)}"

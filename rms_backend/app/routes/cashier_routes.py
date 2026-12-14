@@ -281,10 +281,23 @@ async def _latest_grn_receipt_date(tenant_id: str, barcode: str, through_date: s
     return str((grn or {}).get("grnDate") or "")[:10]
 
 
+def _bc_ci(barcode: str):
+    """Case-insensitive exact-match pattern for a barcode a human may have
+    typed by hand (manual offline billing) rather than scanned -- "c871411"
+    must still find "C871411". Only ever used as a fallback after an exact
+    match misses, so the normal scanned-barcode path (which already matches
+    exactly and uses the indexed field directly) pays no extra cost."""
+    return re.compile(f"^{re.escape(barcode)}$", re.IGNORECASE)
+
+
 async def _get_product_info(barcode: str, tenant_id: str) -> dict:
     barcode = barcode.strip()
 
     p = await product_collection.find_one({"barcode": barcode, "tenant_id": tenant_id})
+    if not p:
+        p = await product_collection.find_one({"barcode": _bc_ci(barcode), "tenant_id": tenant_id})
+        if p:
+            barcode = (p.get("barcode") or barcode).strip()
     if p and not p.get("has_variants"):
         price = (
             _float(p.get("selling_price")) or
@@ -303,14 +316,18 @@ async def _get_product_info(barcode: str, tenant_id: str) -> dict:
             "unit":         p.get("unit", "pcs"),
             "quantity":     _float(p.get("quantity", 0)),
             "source":       (p.get("source") or "admin"),
+            "resolved_barcode": barcode,
             **_sale_product_snapshot(p),
             **identity_fields({**p, "product_id": str(p["_id"]), "barcode": barcode}),
         }
 
     p = await product_collection.find_one({"variants.barcode": barcode, "tenant_id": tenant_id})
+    if not p:
+        p = await product_collection.find_one({"variants.barcode": _bc_ci(barcode), "tenant_id": tenant_id})
     if p:
         for v in p.get("variants", []):
-            if (v.get("barcode") or "").strip() == barcode:
+            if (v.get("barcode") or "").strip().lower() == barcode.lower():
+                barcode = (v.get("barcode") or barcode).strip()
                 price = (
                     _float(v.get("selling_price")) or
                     _float(v.get("mrp")) or
@@ -331,6 +348,7 @@ async def _get_product_info(barcode: str, tenant_id: str) -> dict:
                     "unit":         v.get("unit", "pcs"),
                     "quantity":     _float(v.get("stock", 0)),
                     "source":       (p.get("source") or "admin"),
+                    "resolved_barcode": barcode,
                     **_sale_product_snapshot(p, v),
                     **identity_fields({**p, **v, "product_id": str(p["_id"]), "variant_id": variant_id, "barcode": barcode}),
                 }
@@ -352,6 +370,11 @@ async def _inv_qty(barcode: str, tenant_id: str, store_id: str) -> float:
             {"barcode": barcode, "store_id": store_id, "tenant_id": tenant_id},
             {"stockQty": 1, "_id": 0}
         )
+        if doc is None:
+            doc = await store_stock_collection.find_one(
+                {"barcode": _bc_ci(barcode), "store_id": store_id, "tenant_id": tenant_id},
+                {"stockQty": 1, "_id": 0}
+            )
         if doc is not None:
             return float(doc.get("stockQty") or 0)
         return 0.0
@@ -360,16 +383,26 @@ async def _inv_qty(barcode: str, tenant_id: str, store_id: str) -> float:
     doc = await inventory_collection.find_one(
         {"barcode": barcode, "tenant_id": tenant_id}, {"stockQty": 1, "_id": 0}
     )
+    if doc is None:
+        doc = await inventory_collection.find_one(
+            {"barcode": _bc_ci(barcode), "tenant_id": tenant_id}, {"stockQty": 1, "_id": 0}
+        )
     if doc is not None:
         return float(doc.get("stockQty") or 0)
 
     p = await product_collection.find_one({"barcode": barcode, "tenant_id": tenant_id}, {"quantity": 1, "_id": 0})
+    if p is None:
+        p = await product_collection.find_one({"barcode": _bc_ci(barcode), "tenant_id": tenant_id}, {"quantity": 1, "_id": 0})
     if p is not None:
         return float(p.get("quantity") or 0)
 
     p = await product_collection.find_one(
         {"variants.barcode": barcode, "tenant_id": tenant_id}, {"variants.$": 1, "_id": 0}
     )
+    if not p:
+        p = await product_collection.find_one(
+            {"variants.barcode": _bc_ci(barcode), "tenant_id": tenant_id}, {"variants.$": 1, "_id": 0}
+        )
     if p:
         variants = p.get("variants", [])
         if variants:
@@ -391,6 +424,10 @@ async def _is_allocated_to_store(barcode: str, tenant_id: str, store_id: str) ->
     doc = await store_stock_collection.find_one(
         {"barcode": barcode, "store_id": store_id, "tenant_id": tenant_id}, {"_id": 1}
     )
+    if doc is None:
+        doc = await store_stock_collection.find_one(
+            {"barcode": _bc_ci(barcode), "store_id": store_id, "tenant_id": tenant_id}, {"_id": 1}
+        )
     return doc is not None
 
 
@@ -412,10 +449,16 @@ async def _ensure_inventory_record(
         stk = await store_stock_collection.find_one(
             {"barcode": barcode, "store_id": store_id, "tenant_id": tenant_id}
         )
+        if not stk:
+            stk = await store_stock_collection.find_one(
+                {"barcode": _bc_ci(barcode), "store_id": store_id, "tenant_id": tenant_id}
+            )
         return stk  # None if not allocated
 
     # Central / HQ — create record from product data if missing
     stk = await inventory_collection.find_one({"barcode": barcode, "tenant_id": tenant_id})
+    if not stk:
+        stk = await inventory_collection.find_one({"barcode": _bc_ci(barcode), "tenant_id": tenant_id})
     if stk:
         return stk
 
@@ -1154,6 +1197,13 @@ async def save_bill(
         if not bc or qty == 0:
             continue
         product_info = await _get_product_info(bc, tenant_id)
+        # A barcode typed by hand (manual-offline emergency billing) may not
+        # match the catalogue's own casing -- _get_product_info resolves it
+        # case-insensitively but still needs to hand back the REAL casing
+        # here, or this bill would store the mismatched barcode permanently,
+        # breaking every barcode-keyed report downstream (and requiring the
+        # exact one-off correction already done once for raphaaa).
+        bc = product_info.get("resolved_barcode") or bc
         original_line = original_items.get(bc, {}) if is_return else {}
         receipt_date = (original_line.get("ageing_receipt_date", "") if is_return
                         else await _latest_grn_receipt_date(tenant_id, bc, now.strftime("%Y-%m-%d")))

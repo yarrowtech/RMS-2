@@ -6,8 +6,9 @@ from fastapi.responses import JSONResponse
 from typing import Optional, List
 from datetime import datetime, timezone
 from bson import ObjectId
-from ..db import product_collection, inventory_collection
+from ..db import product_collection, inventory_collection, product_change_log_collection
 from .deps import get_hq_tenant
+from ..utils import generate_tenant_barcode
 from fastapi.encoders import jsonable_encoder
 
 router = APIRouter(prefix="/inventory/products", tags=["Inventory Products"])
@@ -291,6 +292,22 @@ async def create_product(payload: dict, ctx: dict = Depends(get_hq_tenant)):
     # Also sync to inventory_collection (so barcode lookup works immediately)
     await _sync_to_inventory(doc, str(result.inserted_id), ctx["tenant_id"])
 
+    # Optional, best-effort: when a new barcode is created to REPLACE an
+    # older one after a reprice (the usual practice for an MRP change,
+    # rather than editing the old barcode in place), nothing else links
+    # the two together -- this is the only place that linkage ever gets
+    # recorded, so it's written here if the caller supplied it.
+    replaces_barcode = (payload.get("replaces_barcode") or "").strip()
+    if replaces_barcode and replaces_barcode != barcode:
+        old_product = await product_collection.find_one({"barcode": replaces_barcode, "tenant_id": ctx["tenant_id"]})
+        await product_change_log_collection.insert_one({
+            "tenant_id": ctx["tenant_id"], "change_type": "barcode_replacement",
+            "old_barcode": replaces_barcode, "new_barcode": barcode,
+            "old_mrp": (old_product or {}).get("mrp"), "new_mrp": doc.get("mrp"),
+            "sku": doc.get("sku", ""), "product_name": doc.get("product_name", ""),
+            "changed_by": ctx.get("admin_name") or "Admin", "changed_at": _now(),
+        })
+
     return JSONResponse({
         "status":  "success",
         "message": f"Product '{desc}' created.",
@@ -330,6 +347,40 @@ async def update_product(product_id: str, payload: dict, ctx: dict = Depends(get
     # Re-sync inventory
     updated = await product_collection.find_one({"_id": oid, "tenant_id": ctx["tenant_id"]})
     await _sync_to_inventory(updated, product_id, ctx["tenant_id"])
+
+    # MRP-change audit trail: who changed what, old -> new, when -- the
+    # exact gap this collection exists to close. Checked against the doc
+    # fetched BEFORE this update (`existing`), not the patch, since the
+    # patch always carries an mrp value (_build_doc defaults it to 0) and
+    # would otherwise look like a change on every single save.
+    actor_name = ctx.get("admin_name") or "Admin"
+    old_mrp = _float(existing.get("mrp") or 0)
+    new_mrp = patch.get("mrp")
+    if new_mrp is not None and old_mrp != new_mrp:
+        await product_change_log_collection.insert_one({
+            "tenant_id": ctx["tenant_id"], "change_type": "mrp_edit",
+            "barcode": existing.get("barcode", ""), "sku": existing.get("sku", ""),
+            "product_name": existing.get("product_name", ""),
+            "old_mrp": old_mrp, "new_mrp": new_mrp,
+            "changed_by": actor_name, "changed_at": _now(),
+        })
+    if patch.get("has_variants") and patch.get("variants"):
+        old_variants_by_bc = {v.get("barcode", ""): v for v in existing.get("variants", [])}
+        for v in patch["variants"]:
+            bc = v.get("barcode", "")
+            old_v = old_variants_by_bc.get(bc)
+            if not old_v:
+                continue
+            old_v_mrp = _float(old_v.get("mrp") or 0)
+            new_v_mrp = v.get("mrp")
+            if new_v_mrp is not None and old_v_mrp != new_v_mrp:
+                await product_change_log_collection.insert_one({
+                    "tenant_id": ctx["tenant_id"], "change_type": "mrp_edit",
+                    "barcode": bc, "sku": v.get("sku", ""),
+                    "product_name": existing.get("product_name", ""),
+                    "old_mrp": old_v_mrp, "new_mrp": new_v_mrp,
+                    "changed_by": actor_name, "changed_at": _now(),
+                })
 
     return JSONResponse({"status": "success", "message": "Product updated."})
 
@@ -523,18 +574,6 @@ async def _sync_to_inventory(doc: dict, product_id: str, tenant_id: str):
             upsert=True,
         )
 
-import random
-
-
-def _gen_master_barcode() -> str:
-    """
-    EAN-13-style master barcode: same shape as products.py generate_barcode()
-    ('890' + 9 random digits). Used only as a fallback when a product genuinely
-    has no design-based identifier to key off.
-    """
-    return "890" + str(random.randint(100000000, 999999999))
-
-
 def _slug(s, n: int = 5) -> str:
     """Uppercase alphanumeric slice, used to build readable variant barcodes."""
     return "".join(ch for ch in str(s or "").upper() if ch.isalnum())[:n]
@@ -571,7 +610,7 @@ async def generate_barcode_for_product(product_id: str, ctx: dict = Depends(get_
         manufacturer code is LEFT UNTOUCHED at the master level.
       - Garments typically key off category1 (Design No.). If a master barcode is
         missing, we use the Design No. as the master; if there's no Design No.
-        either, we fall back to an EAN-style '890...' code.
+        either, we fall back to a tenant-prefixed generated code.
       - Variant barcodes are only filled where EMPTY. Existing ones are preserved.
       - Variant barcodes are de-duplicated within the product.
 
@@ -601,7 +640,7 @@ async def generate_barcode_for_product(product_id: str, ctx: dict = Depends(get_
     elif old_master:
         master = old_master         # keep whatever blob exists rather than losing the link
     else:
-        master = _gen_master_barcode()
+        master = await generate_tenant_barcode(ctx["tenant_id"])
         updates["barcode"] = master
 
     # The key used to build variant barcodes: prefer Design No., else the master.

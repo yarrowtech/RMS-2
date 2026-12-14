@@ -488,18 +488,19 @@ async def update_inventory(grn_dict: dict, reverse: bool = False) -> None:
         if is_po_linked:
             if raw_bc and not raw_bc.startswith("ITEM/"):
                 barcode = raw_bc
+                is_walkin = False
             else:
-                barcode = f"WALKIN/{grn_no}/{idx + 1}"
+                barcode = await generate_tenant_barcode(tenant_id)
+                is_walkin = True
                 print(f"[update_inventory] PO-linked unresolved barcode → synthetic '{barcode}' for desc='{desc}'")
         else:
-            barcode = raw_bc if raw_bc else f"WALKIN/{grn_no}/{idx + 1}"
+            is_walkin = not raw_bc
+            barcode = raw_bc if raw_bc else await generate_tenant_barcode(tenant_id)
             if not raw_bc:
                 print(f"[update_inventory] DIRECT GRC — synthetic barcode '{barcode}' for desc='{desc}'")
 
         item["_effective_barcode"] = barcode
         item.update(identity_fields({**item, "barcode": barcode}))
-
-        is_walkin = barcode.startswith("WALKIN/") or barcode.startswith("ITEM/")
         meta = {} if is_walkin else await get_product_meta(barcode, tenant_id)
 
         display_name    = meta.get("product_name") or desc or barcode
@@ -675,7 +676,7 @@ async def update_single_store_stock(grn_dict: dict, destination: dict, reverse: 
             continue
 
         raw_barcode = (item.get("barcode") or "").strip()
-        barcode = raw_barcode if raw_barcode and not raw_barcode.startswith("ITEM/") else f"WALKIN/{grn_no}/{index + 1}"
+        barcode = raw_barcode if raw_barcode and not raw_barcode.startswith("ITEM/") else await generate_tenant_barcode(tenant_id)
         item["_effective_barcode"] = barcode
         item.update(identity_fields({**item, "barcode": barcode}))
         existing = await store_stock_collection.find_one({

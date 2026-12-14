@@ -435,6 +435,7 @@ export default function MerchendiserBuyerSidebar({
   setSidebarOpen,
   inquiryResponseCount = 0,
   messageNotificationCount = 0,
+  hasTab = () => true,
 }) {
   const isDrawer = mode === "drawer";
   const showText = sidebarOpen;
@@ -477,13 +478,13 @@ export default function MerchendiserBuyerSidebar({
     { key: "gr-update-return", label: "GR Update / Return", icon: <FaExchangeAlt /> },
     { key: "next-plan", label: "Next Plan", icon: <FaCalendarAlt /> },
     { key: "debit-note", label: "Debit Note", icon: <FaFileInvoiceDollar /> },
-  ];
+  ].filter((item) => hasTab(item.key));
 
   const orderChildren = [
     { key: "order-details", label: "Order Details", icon: <FaClipboardList /> },
     { key: "order-items", label: "Order Items", icon: <FaBoxOpen /> },
     { key: "sample-or-real", label: "Samples & Development", icon: <FaVials /> },
-  ];
+  ].filter((item) => hasTab(item.key));
 
   const communicationNotificationCount = inquiryResponseCount + messageNotificationCount;
 
@@ -505,7 +506,7 @@ export default function MerchendiserBuyerSidebar({
     { key: "delivery-tracking", label: "Delivery Tracking", icon: <FaTruck />, accent: "#38bdf8" },
     { key: "reorder-alerts", label: "Reorder Alerts", icon: <FaBell />, accent: "#fb7185", badge: "Live" },
     { key: "buyers-calendar", label: "Buyer's Calendar", icon: <FaCalendarAlt />, accent: "#c084fc" },
-  ];
+  ].filter((item) => hasTab(item.key));
 
   const storeActive = storeChildren.some((item) => item.key === active);
   const ordersActive = orderChildren.some((item) => item.key === active);
@@ -651,15 +652,11 @@ export default function MerchendiserBuyerSidebar({
                 )}
               </button>
 
-              {item.key === "retailer-whatsapp" && (
-                <>
-                  {renderGroup({ key: "store", label: "Store", icon: <FaWarehouse />, accent: "#fbbf24", children: storeChildren, open: storeOpen, isActive: storeActive })}
-                  {renderGroup({ key: "orders", label: "Orders", icon: <FaShoppingCart />, accent: "#fb7185", children: orderChildren, open: ordersOpen, isActive: ordersActive })}
-                </>
-              )}
             </React.Fragment>
           );
         })}
+        {storeChildren.length > 0 && renderGroup({ key: "store", label: "Store", icon: <FaWarehouse />, accent: "#fbbf24", children: storeChildren, open: storeOpen, isActive: storeActive })}
+        {orderChildren.length > 0 && renderGroup({ key: "orders", label: "Orders", icon: <FaShoppingCart />, accent: "#fb7185", children: orderChildren, open: ordersOpen, isActive: ordersActive })}
       </nav>
 
       <div className="border-t border-white/10 bg-black/10 p-3">

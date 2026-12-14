@@ -29,7 +29,8 @@ from pydantic import BaseModel
 
 from .deps import get_hq_tenant
 from .grn_routes import resolve_single_store_destination
-from .products import generate_base_sku, generate_barcode, _remember_custom_units
+from .products import generate_base_sku, _remember_custom_units
+from ..utils import generate_tenant_barcode
 from ..db import product_collection, store_stock_collection, stores_collection, tenants_collection
 
 router = APIRouter(prefix="/inventory-import", tags=["Inventory Bulk Import"])
@@ -314,7 +315,7 @@ async def commit_import(payload: CommitPayload, ctx: dict = Depends(get_hq_tenan
             continue
 
         sku = row["sku"] or await generate_base_sku(row["division"], row["product_name"], tenant_id)
-        barcode = row["barcode"] or generate_barcode()
+        barcode = row["barcode"] or await generate_tenant_barcode(tenant_id)
 
         doc = {
             "product_name": row["product_name"], "division": row["division"], "section": row["section"], "department": row["department"],

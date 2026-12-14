@@ -1125,6 +1125,9 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
   const [printOpen,  setPrintOpen]  = useState(false);
   const [product,    setProduct]    = useState(null);  // full product from API
   const [loadingProd,setLoadingProd]= useState(false);
+  const [history,     setHistory]     = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError,   setHistoryError]   = useState("");
 
   useEffect(() => {
     if (!row) return;
@@ -1182,6 +1185,23 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
       .finally(() => setLoadingProd(false));
   }, [row?.barcode]);
 
+  useEffect(() => {
+    if (!row?.barcode || tab !== "history" || history) return;
+    setHistoryLoading(true);
+    setHistoryError("");
+    const token = getAdminToken();
+    fetch(`${API}/api/products/change-log/${encodeURIComponent(row.barcode)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.detail || "Could not load price history.");
+        setHistory(body);
+      })
+      .catch((e) => setHistoryError(e.message || "Could not load price history."))
+      .finally(() => setHistoryLoading(false));
+  }, [row?.barcode, tab, history]);
+
   if (!row) return null;
 
   const { base, size, color } = parseVariantLabel(row.product || "");
@@ -1214,6 +1234,7 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
   const TABS = [
     { key: "details", label: "Details" },
     ...(isMissingFields ? [{ key: "fix", label: `Fix Fields` }] : []),
+    { key: "history", label: "Price History" },
   ];
 
   const modal = (
@@ -1383,6 +1404,63 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
                 <span style={{ fontSize:13, fontWeight:700, color:"#fff" }}>Complete Product Details</span>
                 <span style={{ fontSize:11, color:"rgba(255,255,255,0.5)", marginLeft:"auto" }}>{row.product}</span>
               </button>
+            </div>
+          )}
+
+          {/* HISTORY TAB */}
+          {tab === "history" && (
+            <div>
+              <p style={{ fontSize:12, color:"#6B7280", margin:"0 0 14px" }}>
+                MRP edits on this barcode, plus — if this barcode was created to replace an older, repriced one — that older barcode's own history too.
+              </p>
+              {historyLoading ? (
+                <p style={{ fontSize:13, color:"#94A3B8", textAlign:"center", padding:"24px 0" }}>Loading…</p>
+              ) : historyError ? (
+                <p style={{ fontSize:13, color:"#DC2626", fontWeight:700, textAlign:"center", padding:"24px 0" }}>{historyError}</p>
+              ) : !history || history.entries.length === 0 ? (
+                <p style={{ fontSize:13, color:"#059669", fontWeight:700, textAlign:"center", padding:"24px 0" }}>No MRP changes or barcode replacements recorded for this item yet.</p>
+              ) : (
+                <>
+                  {history.chain.length > 1 && (
+                    <div style={{ marginBottom:14, padding:"10px 14px", borderRadius:10, background:"#EEF2FF", border:"1px solid #C7D2FE", fontSize:12, color:"#4338CA", fontWeight:600 }}>
+                      Lineage: {history.chain.slice().reverse().join("  →  ")}
+                    </div>
+                  )}
+                  <div style={{ borderRadius:12, border:"1px solid #E8ECF4", overflow:"hidden" }}>
+                    <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12 }}>
+                      <thead>
+                        <tr style={{ background:"#F8FAFC", textAlign:"left" }}>
+                          {["When", "Change", "Barcode", "Old MRP", "New MRP", "Changed by"].map((h) => (
+                            <th key={h} style={{ padding:"8px 12px", fontWeight:700, color:"#64748B", textTransform:"uppercase", fontSize:10, letterSpacing:".04em" }}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {history.entries.slice().reverse().map((e) => (
+                          <tr key={e.id} style={{ borderTop:"1px solid #F1F5F9" }}>
+                            <td style={{ padding:"8px 12px", color:"#475569" }}>{e.changed_at ? new Date(e.changed_at).toLocaleString("en-IN") : "—"}</td>
+                            <td style={{ padding:"8px 12px" }}>
+                              <span style={{
+                                padding:"2px 8px", borderRadius:999, fontSize:10, fontWeight:700,
+                                background: e.change_type === "barcode_replacement" ? "#FEF3C7" : "#DBEAFE",
+                                color:      e.change_type === "barcode_replacement" ? "#92400E" : "#1E40AF",
+                              }}>
+                                {e.change_type === "barcode_replacement" ? "New barcode" : "MRP edit"}
+                              </span>
+                            </td>
+                            <td style={{ padding:"8px 12px", fontFamily:"monospace", color:"#334155" }}>
+                              {e.change_type === "barcode_replacement" ? `${e.old_barcode} → ${e.new_barcode}` : (e.barcode || "—")}
+                            </td>
+                            <td style={{ padding:"8px 12px", color:"#475569" }}>{e.old_mrp != null ? `₹${e.old_mrp}` : "—"}</td>
+                            <td style={{ padding:"8px 12px", color:"#475569", fontWeight:700 }}>{e.new_mrp != null ? `₹${e.new_mrp}` : "—"}</td>
+                            <td style={{ padding:"8px 12px", color:"#475569" }}>{e.changed_by || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -2120,6 +2198,7 @@ export default function InventoryCurrentStockList() {
                     { col:"Division", align:"left" }, { col:"Section", align:"left" },
                     { col:"Dept", align:"left" }, { col:"Variant", align:"left" },
                     { col:"Qty", align:"right" }, { col:"Rate", align:"right" },
+                    { col:"MRP", align:"right" },
                     { col:"Value", align:"right" }, { col:"Status", align:"left" },
                     { col:"Actions", align:"right" },
                   ].map(({ col, align }) => (
@@ -2130,14 +2209,14 @@ export default function InventoryCurrentStockList() {
 
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
-                  <tr><td colSpan={13} className="p-10 text-center">
+                  <tr><td colSpan={14} className="p-10 text-center">
                     <div className="flex flex-col items-center gap-2 text-slate-400">
                       <FaSyncAlt className="animate-spin text-xl text-indigo-400" />
                       <span className="text-sm">Loading stock data…</span>
                     </div>
                   </td></tr>
                 ) : filtered.length === 0 ? (
-                  <tr><td colSpan={13} className="p-10 text-center">
+                  <tr><td colSpan={14} className="p-10 text-center">
                     <div className="flex flex-col items-center gap-2 text-slate-400">
                       <FaBoxes className="text-3xl opacity-30" />
                       <span className="text-sm">No stock found</span>
@@ -2147,7 +2226,7 @@ export default function InventoryCurrentStockList() {
                   if (row.__isGroupHeader) {
                     return (
                       <tr key={`grp-${row.design_no}`} className="bg-indigo-50/60 hover:bg-indigo-50 cursor-pointer" onClick={() => toggleGroupCollapsed(row.design_no)}>
-                        <td colSpan={13} className="px-3 py-2.5">
+                        <td colSpan={14} className="px-3 py-2.5">
                           <div className="flex items-center gap-2 text-xs font-bold text-indigo-700">
                             <FaChevronDown style={{ fontSize:10, transform: row.collapsed ? "rotate(-90deg)" : "none", transition:"transform .15s" }} />
                             <FaLayerGroup style={{ fontSize:11 }} />
@@ -2193,6 +2272,9 @@ export default function InventoryCurrentStockList() {
                       </td>
                       <td className="px-3 py-3 text-right text-slate-500 text-xs whitespace-nowrap tabular-nums">
                         {row.rate > 0 ? `₹${row.rate.toLocaleString("en-IN",{minimumFractionDigits:2})}` : <span className="text-slate-300">—</span>}
+                      </td>
+                      <td className="px-3 py-3 text-right text-slate-500 text-xs whitespace-nowrap tabular-nums">
+                        {row.mrp > 0 ? `₹${row.mrp.toLocaleString("en-IN",{minimumFractionDigits:2})}` : <span className="text-slate-300">—</span>}
                       </td>
                       <td className="px-3 py-3 text-right text-xs font-semibold whitespace-nowrap tabular-nums" style={{ color:rowValue>0?"#6366F1":"#CBD5E1" }}>
                         {rowValue > 0 ? `₹${rowValue.toLocaleString("en-IN",{minimumFractionDigits:2})}` : "—"}
