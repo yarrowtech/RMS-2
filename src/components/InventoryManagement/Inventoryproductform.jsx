@@ -145,6 +145,12 @@ const COLOUR_PRESETS = ["White","Black","Navy","Red","Blue","Green","Yellow","Pi
 const emptyVariant = () => ({
   _uid:"", barcode:"", size_label:"", measurement:"", color:"", pattern:"",
   pack_size:"", flavor:"", spec:"", stock:"", mrp:"", cost_price:"",
+  // Set only by the Reprice flow (Current Stock List) -- the old
+  // variant barcode THIS new one replaces, carried through untouched to
+  // the backend so each variant's own replacement gets logged, same as
+  // the master barcode's own replaces_barcode field. Never shown/edited
+  // directly in the variant table.
+  replaces_barcode:"",
 });
 
 const emptyForm = (type = "garment") => ({

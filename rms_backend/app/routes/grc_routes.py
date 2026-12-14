@@ -519,6 +519,52 @@ async def get_grcs_by_po(po_no: str, ctx: dict = Depends(get_receiving_tenant)):
 
 
 # ─────────────────────────────────────────────
+# VENDOR BARCODE HISTORY — every vendor barcode a given RMS barcode has
+# ever resolved from, across every GRC, not just the one frozen on the
+# product's own catalogue record at creation time.
+# ─────────────────────────────────────────────
+
+@router.get("/vendor-barcode-history/{barcode}")
+async def get_vendor_barcode_history(barcode: str, ctx: dict = Depends(get_receiving_tenant)):
+    """A GRC's own items.vendorBarcode/items.barcode pair is never
+    overwritten -- each GRC is its own permanent record. But the
+    product catalogue's own `vendor_barcode` field only ever captures
+    the FIRST vendor barcode seen for an RMS barcode (ensure_product_exists
+    only inserts, never updates it) -- so a second vendor, or the same
+    vendor under a new barcode, is recorded correctly on its own GRC but
+    never surfaces anywhere as "every vendor barcode this item has had."
+    This stitches that view together by scanning every GRC this barcode
+    ever appeared in."""
+    barcode = barcode.strip()
+    rows = []
+    cursor = grc_collection.find(
+        {"tenant_id": ctx["tenant_id"], "items.barcode": barcode},
+        {"grcNo": 1, "vendorName": 1, "createdAt": 1, "status": 1, "poNo": 1, "items": 1},
+    ).sort("createdAt", 1)
+    async for grc in cursor:
+        for item in grc.get("items", []) or []:
+            if (item.get("barcode") or "").strip() != barcode:
+                continue
+            vendor_barcode = (item.get("vendorBarcode") or "").strip()
+            rows.append({
+                "grc_no": grc.get("grcNo", ""),
+                "vendor_name": grc.get("vendorName", ""),
+                "vendor_barcode": vendor_barcode or "—",
+                "po_no": grc.get("poNo", ""),
+                "status": grc.get("status", ""),
+                "received_at": grc.get("createdAt"),
+                "accepted_qty": item.get("acceptedQty", item.get("receivedQty", 0)),
+            })
+
+    distinct_vendor_barcodes = sorted({r["vendor_barcode"] for r in rows if r["vendor_barcode"] != "—"})
+    return {
+        "barcode": barcode,
+        "distinct_vendor_barcodes": distinct_vendor_barcodes,
+        "entries": list(reversed(rows)),
+    }
+
+
+# ─────────────────────────────────────────────
 # GET SINGLE GRC
 # ─────────────────────────────────────────────
 

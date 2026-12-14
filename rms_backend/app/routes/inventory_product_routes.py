@@ -308,6 +308,29 @@ async def create_product(payload: dict, ctx: dict = Depends(get_hq_tenant)):
             "changed_by": ctx.get("admin_name") or "Admin", "changed_at": _now(),
         })
 
+    # Same linkage, per variant -- a reprice started from an existing
+    # variant product (the Current Stock List's "Reprice" button) carries
+    # each OLD variant's own barcode through here, matched 1:1 by list
+    # position with the freshly-built `doc["variants"]` (payload.variants
+    # and doc["variants"] are built from the same ordered list, nothing
+    # reorders between them).
+    for raw_v, built_v in zip(payload.get("variants") or [], doc.get("variants") or []):
+        old_v_barcode = (raw_v.get("replaces_barcode") or "").strip()
+        new_v_barcode = built_v.get("barcode", "")
+        if old_v_barcode and new_v_barcode and old_v_barcode != new_v_barcode:
+            old_parent = await product_collection.find_one(
+                {"variants.barcode": old_v_barcode, "tenant_id": ctx["tenant_id"]},
+                {"variants.$": 1},
+            )
+            old_v_mrp = (((old_parent or {}).get("variants") or [{}])[0]).get("mrp")
+            await product_change_log_collection.insert_one({
+                "tenant_id": ctx["tenant_id"], "change_type": "barcode_replacement",
+                "old_barcode": old_v_barcode, "new_barcode": new_v_barcode,
+                "old_mrp": old_v_mrp, "new_mrp": built_v.get("mrp"),
+                "sku": built_v.get("sku", ""), "product_name": doc.get("product_name", ""),
+                "changed_by": ctx.get("admin_name") or "Admin", "changed_at": _now(),
+            })
+
     return JSONResponse({
         "status":  "success",
         "message": f"Product '{desc}' created.",

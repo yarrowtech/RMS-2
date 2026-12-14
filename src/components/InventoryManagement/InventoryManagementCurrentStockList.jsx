@@ -935,6 +935,7 @@ import {
   FaSyncAlt, FaChevronDown, FaWarehouse, FaTimes, FaTag,
   FaStore, FaUserTie, FaTrashAlt, FaClipboardList, FaEdit,
   FaPrint, FaExclamationTriangle, FaPlus, FaSlidersH, FaFileImport, FaDownload,
+  FaTags,
 } from "react-icons/fa";
 import QuickFillPanel from "../Quickfillpanel";
 import BarcodeStickerPrint from "../Barcodestickerprint.jsx";
@@ -1128,6 +1129,9 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
   const [history,     setHistory]     = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError,   setHistoryError]   = useState("");
+  const [vendorBcHistory,        setVendorBcHistory]        = useState(null);
+  const [vendorBcHistoryLoading, setVendorBcHistoryLoading] = useState(false);
+  const [vendorBcHistoryError,   setVendorBcHistoryError]   = useState("");
 
   useEffect(() => {
     if (!row) return;
@@ -1202,6 +1206,23 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
       .finally(() => setHistoryLoading(false));
   }, [row?.barcode, tab, history]);
 
+  useEffect(() => {
+    if (!row?.barcode || tab !== "vendorBarcodes" || vendorBcHistory) return;
+    setVendorBcHistoryLoading(true);
+    setVendorBcHistoryError("");
+    const token = getAdminToken();
+    fetch(`${API}/grc/vendor-barcode-history/${encodeURIComponent(row.barcode)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.detail || "Could not load vendor barcode history.");
+        setVendorBcHistory(body);
+      })
+      .catch((e) => setVendorBcHistoryError(e.message || "Could not load vendor barcode history."))
+      .finally(() => setVendorBcHistoryLoading(false));
+  }, [row?.barcode, tab, vendorBcHistory]);
+
   if (!row) return null;
 
   const { base, size, color } = parseVariantLabel(row.product || "");
@@ -1235,6 +1256,7 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
     { key: "details", label: "Details" },
     ...(isMissingFields ? [{ key: "fix", label: `Fix Fields` }] : []),
     { key: "history", label: "Price History" },
+    { key: "vendorBarcodes", label: "Vendor Barcodes" },
   ];
 
   const modal = (
@@ -1454,6 +1476,56 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
                             <td style={{ padding:"8px 12px", color:"#475569" }}>{e.old_mrp != null ? `₹${e.old_mrp}` : "—"}</td>
                             <td style={{ padding:"8px 12px", color:"#475569", fontWeight:700 }}>{e.new_mrp != null ? `₹${e.new_mrp}` : "—"}</td>
                             <td style={{ padding:"8px 12px", color:"#475569" }}>{e.changed_by || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* VENDOR BARCODES TAB */}
+          {tab === "vendorBarcodes" && (
+            <div>
+              <p style={{ fontSize:12, color:"#6B7280", margin:"0 0 14px" }}>
+                Every GRC this barcode has ever appeared in, with the vendor barcode that GRC actually received —
+                a GRC is never overwritten, so a later vendor (or the same vendor under a new barcode) shows up
+                here as its own row, not lost just because the catalogue only remembers the first one.
+              </p>
+              {vendorBcHistoryLoading ? (
+                <p style={{ fontSize:13, color:"#94A3B8", textAlign:"center", padding:"24px 0" }}>Loading…</p>
+              ) : vendorBcHistoryError ? (
+                <p style={{ fontSize:13, color:"#DC2626", fontWeight:700, textAlign:"center", padding:"24px 0" }}>{vendorBcHistoryError}</p>
+              ) : !vendorBcHistory || vendorBcHistory.entries.length === 0 ? (
+                <p style={{ fontSize:13, color:"#059669", fontWeight:700, textAlign:"center", padding:"24px 0" }}>No GRC receipts found for this barcode.</p>
+              ) : (
+                <>
+                  {vendorBcHistory.distinct_vendor_barcodes.length > 1 && (
+                    <div style={{ marginBottom:14, padding:"10px 14px", borderRadius:10, background:"#FEF3C7", border:"1px solid #FDE68A", fontSize:12, color:"#92400E", fontWeight:600 }}>
+                      {vendorBcHistory.distinct_vendor_barcodes.length} different vendor barcodes seen for this item: {vendorBcHistory.distinct_vendor_barcodes.join(", ")}
+                    </div>
+                  )}
+                  <div style={{ borderRadius:12, border:"1px solid #E8ECF4", overflow:"hidden" }}>
+                    <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12 }}>
+                      <thead>
+                        <tr style={{ background:"#F8FAFC", textAlign:"left" }}>
+                          {["Received", "GRC No.", "Vendor", "Vendor Barcode", "PO No.", "Qty", "Status"].map((h) => (
+                            <th key={h} style={{ padding:"8px 12px", fontWeight:700, color:"#64748B", textTransform:"uppercase", fontSize:10, letterSpacing:".04em" }}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {vendorBcHistory.entries.map((e, i) => (
+                          <tr key={`${e.grc_no}-${i}`} style={{ borderTop:"1px solid #F1F5F9" }}>
+                            <td style={{ padding:"8px 12px", color:"#475569" }}>{e.received_at ? new Date(e.received_at).toLocaleDateString("en-IN") : "—"}</td>
+                            <td style={{ padding:"8px 12px", fontFamily:"monospace", color:"#334155" }}>{e.grc_no || "—"}</td>
+                            <td style={{ padding:"8px 12px", color:"#475569" }}>{e.vendor_name || "—"}</td>
+                            <td style={{ padding:"8px 12px", fontFamily:"monospace", fontWeight:700, color:"#334155" }}>{e.vendor_barcode}</td>
+                            <td style={{ padding:"8px 12px", fontFamily:"monospace", color:"#475569" }}>{e.po_no || "—"}</td>
+                            <td style={{ padding:"8px 12px", color:"#475569" }}>{e.accepted_qty}</td>
+                            <td style={{ padding:"8px 12px", color:"#475569" }}>{e.status || "—"}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1948,6 +2020,60 @@ export default function InventoryCurrentStockList() {
     setEditingBarcode(null);
   }
 };
+
+  // ── Reprice: open Add Product pre-filled from this row, with its OWN
+  // barcode already carried into "Replaces Barcode" -- the point of this
+  // button is that nobody has to remember/retype the old barcode by hand
+  // when repricing; starting from the item itself is what makes it
+  // automatic. Deliberately NOT edit mode (no `id` passed through), since
+  // a reprice is a genuinely NEW barcode/catalogue entry, not an edit of
+  // the old one -- same distinction the backend's audit trail depends on.
+  const handleReprice = async (row) => {
+    setEditingBarcode(row.barcode);
+    try {
+      setError(null);
+      const token = getAdminToken();
+      if (!token) throw new Error("Session expired. Please log in again.");
+      const res = await fetch(`${API}/inventory/products/barcode/${encodeURIComponent(row.barcode)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.detail || "Could not load product details.");
+      const product = json.data;
+
+      setEditProduct({
+        ...product,
+        id: undefined,
+        barcode: "",
+        replaces_barcode: product.barcode,
+        description: product.product_name || "",
+        rate: product.cost_price || 0,
+        stockQty: 0,
+        category1: product.category1 || "",
+        category2: product.category2 || "",
+        category3: product.category3 || "",
+        category4: product.category4 || "",
+        category5: product.category5 || "",
+        category6: product.category6 || "",
+        product_type: product.product_type || "garment",
+        has_variants: Boolean(product.has_variants),
+        // Each variant keeps its own size/colour/stock/cost but starts
+        // with no barcode of its own -- clicking the master "Auto-generate"
+        // button already cascades a fresh barcode to every variant whose
+        // barcode is empty (see handleParentBarcodeChange), and
+        // replaces_barcode carries the OLD variant barcode through so the
+        // backend logs that specific variant's replacement too, same as
+        // the master barcode's own replaces_barcode field.
+        variants: (product.variants || []).map(v => ({ ...v, barcode: "", stock: 0, replaces_barcode: v.barcode || "" })),
+      });
+      setShowForm(true);
+    } catch (error) {
+      setError(error.message || "Could not start reprice.");
+    } finally {
+      setEditingBarcode(null);
+    }
+  };
+
   // ── Generate barcode for a garment row (needs a real product_id) ──
   const handleGenerateBarcode = async (row) => {
     const pid = row.id || row._id;
@@ -2309,6 +2435,16 @@ export default function InventoryCurrentStockList() {
                                 : <FaTag style={{ fontSize:11 }} />}
                             </button>
                           )}
+
+                          <button type="button"
+                            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600 text-xs font-semibold hover:bg-emerald-100 transition-all disabled:opacity-50 disabled:cursor-wait"
+                            onClick={() => handleReprice(row)}
+                            disabled={editingBarcode === row.barcode}
+                            title="Reprice — create a new barcode for this item, auto-linked back to this one">
+                            {editingBarcode === row.barcode
+                              ? <span className="inline-block h-[11px] w-[11px] animate-spin rounded-full border-2 border-emerald-300 border-t-emerald-600" />
+                              : <FaTags style={{ fontSize:11 }} />}
+                          </button>
 
                           <button type="button"
                             className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-600 text-xs font-semibold hover:bg-rose-100 transition-all"
