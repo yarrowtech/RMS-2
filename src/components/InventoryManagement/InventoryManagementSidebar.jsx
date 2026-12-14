@@ -22,6 +22,7 @@ import {
   FaClipboardCheck,
   FaTags,
   FaSitemap,
+  FaFileInvoiceDollar,
 } from "react-icons/fa";
 import { PanelLeft, PanelRight } from "lucide-react";
 
@@ -343,6 +344,7 @@ export default function RMSInventorySidebar({
             {groupHeader(<FaFileAlt />, "Reports", reportsOpen, "reports", String(active).startsWith("reports."))}
             {reportsOpen && (
               <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
+                {hasInventoryTab("reports.salesReport") && childItem("reports.salesReport",     <FaFileInvoiceDollar />, "Sales Report")}
                 {hasInventoryTab("reports.hierarchySales") && childItem("reports.hierarchySales",<FaSitemap />,     "Division/Section Sales Report")}
                 {childItem("reports.valuation",    <FaChartLine />,    "Stock Valuation Report")}
                 {childItem("reports.itemAging",    <FaClock />,        "Item Aging Report")}

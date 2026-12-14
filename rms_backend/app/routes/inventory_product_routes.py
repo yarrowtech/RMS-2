@@ -348,6 +348,21 @@ async def update_product(product_id: str, payload: dict, ctx: dict = Depends(get
     updated = await product_collection.find_one({"_id": oid, "tenant_id": ctx["tenant_id"]})
     await _sync_to_inventory(updated, product_id, ctx["tenant_id"])
 
+    # Barcode-replacement audit trail: Edit Product lets the barcode field
+    # itself be changed directly (no separate "Replaces Barcode" input
+    # needed here, unlike Add Product -- the old and new barcode are both
+    # already known within this same edit, so the link is captured
+    # automatically whenever the barcode actually changes).
+    actor_name_bc = ctx.get("admin_name") or "Admin"
+    if new_barcode and new_barcode != existing.get("barcode", ""):
+        await product_change_log_collection.insert_one({
+            "tenant_id": ctx["tenant_id"], "change_type": "barcode_replacement",
+            "old_barcode": existing.get("barcode", ""), "new_barcode": new_barcode,
+            "old_mrp": existing.get("mrp"), "new_mrp": patch.get("mrp"),
+            "sku": existing.get("sku", ""), "product_name": existing.get("product_name", ""),
+            "changed_by": actor_name_bc, "changed_at": _now(),
+        })
+
     # MRP-change audit trail: who changed what, old -> new, when -- the
     # exact gap this collection exists to close. Checked against the doc
     # fetched BEFORE this update (`existing`), not the patch, since the
@@ -597,6 +612,15 @@ def _is_real_manufacturer_barcode(bc: str) -> bool:
     """
     bc = (bc or "").strip()
     return bc.isdigit() and 8 <= len(bc) <= 13
+
+
+@router.get("/new-barcode")
+async def preview_new_barcode(ctx: dict = Depends(get_hq_tenant)):
+    """A fresh, unused, tenant-prefixed barcode for the Add/Edit Product
+    form's "Auto-generate" button -- read-only, saves nothing. For an
+    EXISTING product that's missing a barcode, use POST
+    /generate-barcode/{product_id} below instead, which actually writes it."""
+    return JSONResponse({"status": "success", "barcode": await generate_tenant_barcode(ctx["tenant_id"])})
 
 
 @router.post("/generate-barcode/{product_id}")

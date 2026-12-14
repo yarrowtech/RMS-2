@@ -18,6 +18,7 @@ import InventoryManagementStockSummeryOverview from "./InventoryManagementStockS
 import InventoryManagemntExpiryAgingItems from "./InventoryManagementExpiryAgingItems";
 import InventoryManagementStockValuationReport from "./InventoryManagementStockValuationReport";
 import InventoryManagementHierarchySalesReport from "./InventoryManagementHierarchySalesReport";
+import AdminSalesReport from "../Admin/Salesreport.jsx";
 import InventoryManagementItemAgingReport from "./InventoryManagementItemAgingReport";
 import InventoryManagementDailyStockMovement from "./InventoryManagementDailyStockMovement";
 import InventoryManagementWareHouseWizeStock from "./InventoryManagementWareHouseWizeStock";
@@ -75,6 +76,7 @@ function labelFromKey(key, storeName = "") {
     case "grn.supplierReturn":    return "Supplier Return Register";
 
     // Reports
+    case "reports.salesReport": return "Sales Report";
     case "reports.hierarchySales": return "Division/Section Sales Report";
     case "reports.valuation":     return "Stock Valuation Report";
     case "reports.itemAging":     return "Item Aging Report";
@@ -164,7 +166,7 @@ export default function InventoryManagement() {
   // specific tabs; leaving all unticked means "every tab," same as today.
   const inventoryTabIds = [
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
-    "grn.grc", "grn.grn", "grn.supplierReturn", "reports.hierarchySales",
+    "grn.grc", "grn.grn", "grn.supplierReturn", "reports.hierarchySales", "reports.salesReport",
   ];
   const selectedInventoryTabs = getStaffTabsFor("Inventory", inventoryTabIds);
   const isStaff = localStorage.getItem("auth_kind") === "staff";
@@ -314,6 +316,8 @@ export default function InventoryManagement() {
         return canReceiveAtStore && hasInventoryTab("grn.supplierReturn") ? <SupplierReturnRegister /> : <HQOnly />;
 
       // ── REPORTS (both — API scoped by store_id in JWT) ────────────────────
+      case "reports.salesReport":
+        return hasInventoryTab("reports.salesReport") ? <AdminSalesReport /> : <HQOnly />;
       case "reports.hierarchySales":
         return hasInventoryTab("reports.hierarchySales") ? <InventoryManagementHierarchySalesReport /> : <HQOnly />;
       case "reports.valuation":

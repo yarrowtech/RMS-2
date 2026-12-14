@@ -121,6 +121,7 @@ const DEPARTMENT_TAB_PERMISSIONS = {
     { id: "grn.grc", label: "Goods Return Challan (GRC)", desc: "Create, approve, or reject Goods Return Challans for stock sent back to a vendor." },
     { id: "grn.grn", label: "Goods Receipt Note (GRN)", desc: "Create, post, or cancel Goods Receipt Notes when stock arrives from a vendor." },
     { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
+    { id: "reports.salesReport", label: "Sales Report", desc: "The same detailed Sales Report the Admin side has — bill-level and line-level sales, filters, and Excel/PDF export. HQ-scoped only — never shown to a store-scoped login regardless of this tick." },
     { id: "reports.hierarchySales", label: "Division/Section Sales Report", desc: "RSP, qty sold, net sale and qty left rolled up by division/section/department, with Excel/PDF export. HQ-scoped only — never shown to a store-scoped login regardless of this tick." },
   ],
   // Merchandiser Buyer ids are the exact sidebar/render-switch keys

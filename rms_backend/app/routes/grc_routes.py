@@ -454,6 +454,7 @@ async def create_grc(
     grc_dict["_id"]       = ObjectId()
     grc_dict["createdAt"] = datetime.utcnow()
     grc_dict["updatedAt"] = datetime.utcnow()
+    grc_dict["createdBy"] = ctx.get("admin_name") or "Admin"
 
     await grc_collection.insert_one(grc_dict)
     grc_dict["id"] = str(grc_dict.pop("_id"))
@@ -752,7 +753,10 @@ async def approve_grc(
 
     await grc_collection.update_one(
         {"_id": ObjectId(grc_id), "tenant_id": ctx["tenant_id"]},
-        {"$set": {"status": "Approved", "updatedAt": datetime.utcnow()}}
+        {"$set": {
+            "status": "Approved", "updatedAt": datetime.utcnow(),
+            "approvedBy": ctx.get("admin_name") or "Admin", "approvedAt": datetime.utcnow(),
+        }}
     )
 
     # Build barcode → acceptedQty map from this GRC
@@ -854,6 +858,8 @@ async def reject_grc(
             "status":          "Rejected",
             "rejectionReason": reason,
             "updatedAt":       datetime.utcnow(),
+            "rejectedBy":      ctx.get("admin_name") or "Admin",
+            "rejectedAt":      datetime.utcnow(),
         }}
     )
     return {"message": f"GRC '{grc.get('grcNo')}' rejected.", "reason": reason}

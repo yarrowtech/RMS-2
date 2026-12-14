@@ -154,6 +154,11 @@ const emptyForm = (type = "garment") => ({
   category1:"", category2:"", category3:"", category4:"", category5:"", category6:"",
   division:"", department:"", section:"", reorderLevel:"",
   has_variants: false, variants:[],
+  // Only meaningful when creating a NEW product that supersedes an
+  // older, repriced one (the usual practice for an MRP change is a new
+  // barcode, not editing the old one in place) -- nothing else in the
+  // system links the two together without this.
+  replaces_barcode:"",
 });
 
 // ── sub-components ──────────────────────────────────────────────────────────────
@@ -257,6 +262,7 @@ export default function InventoryProductForm({ initialData = null, onSave, onCan
         variants: (initialData.variants || []).map(v => ({ ...emptyVariant(), ...v, _uid: uid() })) }
     : emptyForm("garment"));
   const [saving,  setSaving]  = useState(false);
+  const [generatingBarcode, setGeneratingBarcode] = useState(false);
 
   // ── Division / Section / Department — fetched from backend, cascading ────
   const [mapping, setMapping] = useState({});
@@ -293,6 +299,20 @@ export default function InventoryProductForm({ initialData = null, onSave, onCan
   // ── product type change ──────────────────────────────────────────────────
   const handleTypeChange = (newType) => {
     setForm(s => ({ ...s, product_type: newType, variants: [] }));
+  };
+
+  const handleAutoGenerateBarcode = async () => {
+    setGeneratingBarcode(true);
+    try {
+      const res = await authFetch(`${API}/inventory/products/new-barcode`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not generate a barcode.");
+      handleParentBarcodeChange(data.barcode);
+    } catch (e) {
+      toast.error(e.message || "Could not generate a barcode.");
+    } finally {
+      setGeneratingBarcode(false);
+    }
   };
 
   // ── parent barcode → update auto-generated variant barcodes ─────────────
@@ -463,9 +483,15 @@ export default function InventoryProductForm({ initialData = null, onSave, onCan
           subtitle="Core identity — shared across all variants">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <Field label="Master Barcode *" span={2}>
-              <input className={INP} value={form.barcode}
-                onChange={e => handleParentBarcodeChange(e.target.value)}
-                placeholder="e.g. 89909090" />
+              <div className="flex gap-2">
+                <input className={INP} value={form.barcode}
+                  onChange={e => handleParentBarcodeChange(e.target.value)}
+                  placeholder="e.g. 89909090" />
+                <button type="button" onClick={handleAutoGenerateBarcode} disabled={generatingBarcode}
+                  className="shrink-0 px-3 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-bold hover:bg-indigo-100 transition disabled:opacity-50 whitespace-nowrap">
+                  {generatingBarcode ? "…" : "Auto-generate"}
+                </button>
+              </div>
             </Field>
             <Field label="Rate / Cost (₹)">
               <input type="number" min="0" className={INP} value={form.rate}
@@ -475,6 +501,13 @@ export default function InventoryProductForm({ initialData = null, onSave, onCan
               <input type="number" min="0" className={INP} value={form.mrp}
                 onChange={f("mrp")} placeholder="0.00" />
             </Field>
+            {!isEdit && (
+              <Field label="Replaces Barcode (optional)" span={2}>
+                <input className={INP} value={form.replaces_barcode}
+                  onChange={f("replaces_barcode")}
+                  placeholder="Old barcode this repriced item replaces, e.g. C871411" />
+              </Field>
+            )}
             <Field label="Product Description *" span={2}>
               <input className={INP} value={form.description}
                 onChange={f("description")}

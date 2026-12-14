@@ -834,6 +834,7 @@ async def create_grn(
     grn_dict["_id"]       = ObjectId()
     grn_dict["createdAt"] = datetime.utcnow()
     grn_dict["updatedAt"] = datetime.utcnow()
+    grn_dict["createdBy"] = ctx.get("admin_name") or "Admin"
 
     await grn_collection.insert_one(grn_dict)
     grn_dict["id"] = str(grn_dict.pop("_id"))
@@ -1214,6 +1215,8 @@ async def post_grn(
             "receiving_store_name": destination["name"] if destination else "",
             "updatedAt": datetime.utcnow(),
             "receipt_warnings": receipt_warnings,
+            "postedBy": ctx.get("admin_name") or "Admin",
+            "postedAt": datetime.utcnow(),
         }}
     )
 
@@ -1240,7 +1243,8 @@ async def post_grn(
 @router.post("/{grn_id}/cancel")
 async def cancel_grn(
     grn_id: str,
-    payload: dict = Depends(get_receiving_tenant),
+    payload: dict = {},
+    ctx: dict = Depends(get_receiving_tenant),
     _tab: dict = Depends(require_staff_tab("grn.grn")),
 ):
     reason = (payload.get("reason") or "").strip()
@@ -1281,6 +1285,8 @@ async def cancel_grn(
             "status":             "Cancelled",
             "cancellationReason": reason,
             "updatedAt":          datetime.utcnow(),
+            "cancelledBy":        ctx.get("admin_name") or "Admin",
+            "cancelledAt":        datetime.utcnow(),
         }}
     )
     return {"message": f"GRN '{grn.get('grnNo')}' cancelled.", "reason": reason}

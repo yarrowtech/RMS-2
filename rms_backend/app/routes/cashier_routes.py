@@ -271,14 +271,54 @@ def _sale_product_snapshot(product: dict, variant: dict = None) -> dict:
     }
 
 
-async def _latest_grn_receipt_date(tenant_id: str, barcode: str, through_date: str) -> str:
+def _months_before(date_str: str, months: float) -> str:
+    """Calendar-month subtraction without pulling in a new dependency
+    (python-dateutil happens to be present via another package, but isn't
+    in requirements.txt -- not worth relying on for one date calc)."""
+    d = datetime.strptime(date_str, "%Y-%m-%d")
+    whole_months = int(months)
+    total = d.month - 1 - whole_months
+    year = d.year + total // 12
+    month = total % 12 + 1
+    day = min(d.day, [31, 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28,
+                      31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1])
+    return datetime(year, month, day).strftime("%Y-%m-%d")
+
+
+async def _ageing_fallback_from_data_hub(tenant_id: str, store_id: str, barcode: str, through_date: str) -> str:
+    """When there's no Posted GRN to date a barcode's receipt from (the
+    normal case for a Data-Hub-stocked tenant, which never goes through
+    the GRN workflow at all), fall back to the same Ageing/Category-6
+    figure the Raphaaa Data Hub stock import already collected and
+    Forecast Analytics' fresh/aged split already uses -- agedAvgMonths,
+    a qty-weighted average age in months for a barcode's aged portion.
+    Converted to an approximate receipt date so it slots into the exact
+    same day-count math _ageing_days() already does for a GRN-based date.
+    Blank (not "today") when there's no aged stock recorded at all --
+    same "never guess on data we don't have" rule _tenant_stock_ageing_map
+    already follows."""
+    collection = store_stock_collection if store_id else inventory_collection
+    doc = await collection.find_one(
+        {"tenant_id": tenant_id, "barcode": barcode, "source": "data_hub_import"},
+        {"agedAvgMonths": 1},
+    )
+    months = float((doc or {}).get("agedAvgMonths") or 0)
+    if months <= 0:
+        return ""
+    return _months_before(through_date, months)
+
+
+async def _latest_grn_receipt_date(tenant_id: str, barcode: str, through_date: str, store_id: str = "") -> str:
     next_day = (datetime.strptime(through_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
     grn = await grn_collection.find_one(
         {"tenant_id": tenant_id, "status": "Posted", "items.barcode": barcode,
          "grnDate": {"$lt": next_day}},
         {"grnDate": 1}, sort=[("grnDate", -1)],
     )
-    return str((grn or {}).get("grnDate") or "")[:10]
+    date_from_grn = str((grn or {}).get("grnDate") or "")[:10]
+    if date_from_grn:
+        return date_from_grn
+    return await _ageing_fallback_from_data_hub(tenant_id, store_id, barcode, through_date)
 
 
 def _bc_ci(barcode: str):
@@ -1206,7 +1246,7 @@ async def save_bill(
         bc = product_info.get("resolved_barcode") or bc
         original_line = original_items.get(bc, {}) if is_return else {}
         receipt_date = (original_line.get("ageing_receipt_date", "") if is_return
-                        else await _latest_grn_receipt_date(tenant_id, bc, now.strftime("%Y-%m-%d")))
+                        else await _latest_grn_receipt_date(tenant_id, bc, now.strftime("%Y-%m-%d"), store_id))
         identity = identity_fields({**product_info, **item, "barcode": bc})
         clean_items.append({
             "barcode": bc,
