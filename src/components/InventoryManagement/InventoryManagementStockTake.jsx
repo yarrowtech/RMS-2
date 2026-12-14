@@ -110,6 +110,11 @@ export default function InventoryManagementStockTake() {
   const [storeOptions, setStoreOptions] = useState([]);
   const [storeFilter, setStoreFilter] = useState("");
   const [tableFilter, setTableFilter] = useState({ division: "", section: "", department: "", q: "" });
+  const [reconSession, setReconSession] = useState(null);
+  const [reconData, setReconData] = useState(null);
+  const [reconLoading, setReconLoading] = useState(false);
+  const [reconError, setReconError] = useState("");
+  const [reconFilter, setReconFilter] = useState("all");
 
   useEffect(() => {
     const onClickAway = (e) => { if (productBoxRef.current && !productBoxRef.current.contains(e.target)) setShowProductResults(false); };
@@ -360,6 +365,22 @@ export default function InventoryManagementStockTake() {
     }
   };
 
+  const openReconciliation = async (sessionSummary) => {
+    setReconSession(sessionSummary);
+    setReconData(null);
+    setReconError("");
+    setReconFilter("all");
+    setReconLoading(true);
+    try {
+      const data = await api(`/stock-take/sessions/${sessionSummary.id}/reconciliation`);
+      setReconData(data);
+    } catch (e) {
+      setReconError(e.message);
+    } finally {
+      setReconLoading(false);
+    }
+  };
+
   const cancelSession = async () => {
     if (!activeSession) return;
     if (!window.confirm("Cancel this stock take? Nothing counted so far will be applied to stock.")) return;
@@ -600,6 +621,11 @@ export default function InventoryManagementStockTake() {
                       {s.status === "open" && (
                         <button onClick={() => loadDetail(s.id)} className="text-blue-600 hover:text-blue-800 font-bold" title="Resume">
                           Resume
+                        </button>
+                      )}
+                      {isHQ && s.status === "posted" && (
+                        <button onClick={() => openReconciliation(s)} className="text-indigo-600 hover:text-indigo-800 font-bold" title="View reconciliation: added / discarded / Data Hub vs live">
+                          View
                         </button>
                       )}
                       {isHQ && s.status === "posted" && (
@@ -959,6 +985,100 @@ export default function InventoryManagementStockTake() {
 
             <div className="flex justify-end mt-4">
               <button onClick={() => setShowNotCounted(false)} className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition">Close</button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {reconSession && createPortal(
+        <div className="fixed inset-0 z-[300] bg-black/50 flex items-center justify-center p-4" onClick={() => setReconSession(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-sm font-bold text-slate-800 mb-1">Reconciliation — {reconSession.store_name || "HQ / Central"}</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              What changed when this session was posted: system qty (and whether it came from a Data Hub import or live stock) vs. what was physically counted.
+            </p>
+
+            {reconLoading ? (
+              <p className="text-sm text-slate-400 py-8 text-center">Loading…</p>
+            ) : reconError ? (
+              <p className="text-sm font-semibold text-rose-600 py-8 text-center">{reconError}</p>
+            ) : reconData && (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+                  {[
+                    ["Added", reconData.summary.added, "text-emerald-700 bg-emerald-50"],
+                    ["Discarded", reconData.summary.discarded, "text-rose-700 bg-rose-50"],
+                    ["Matched", reconData.summary.matched, "text-slate-600 bg-slate-50"],
+                    ["Net variance", reconData.summary.net_variance > 0 ? `+${reconData.summary.net_variance}` : reconData.summary.net_variance, "text-indigo-700 bg-indigo-50"],
+                  ].map(([label, value, cls]) => (
+                    <div key={label} className={cn("rounded-xl px-3 py-2", cls)}>
+                      <p className="text-[10px] font-bold uppercase tracking-wide opacity-70">{label}</p>
+                      <p className="text-lg font-black">{value}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex gap-2 mb-3">
+                  {["all", "Added", "Discarded", "Matched"].map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => setReconFilter(f)}
+                      className={cn(
+                        "px-3 py-1 rounded-full text-[11px] font-bold",
+                        reconFilter === f ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                      )}
+                    >
+                      {f === "all" ? "All" : f}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="rounded-xl border border-slate-200 overflow-hidden">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        <th className="text-left px-3 py-2">Barcode</th>
+                        <th className="text-left px-3 py-2">Product</th>
+                        <th className="text-left px-3 py-2">Source</th>
+                        <th className="text-right px-3 py-2">System</th>
+                        <th className="text-right px-3 py-2">Counted</th>
+                        <th className="text-right px-3 py-2">Variance</th>
+                        <th className="text-left px-3 py-2"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reconData.data.filter((r) => reconFilter === "all" || r.label === reconFilter).map((r) => (
+                        <tr key={r.barcode} className="border-t border-slate-100">
+                          <td className="px-3 py-2 font-mono text-slate-600">{r.barcode}</td>
+                          <td className="px-3 py-2 text-slate-800 max-w-[220px] truncate">{r.product || "—"}</td>
+                          <td className="px-3 py-2">
+                            <span className={cn(
+                              "px-2 py-0.5 rounded-full text-[10px] font-bold",
+                              r.source === "Data Hub import" ? "bg-sky-50 text-sky-700" : r.source === "Live stock" ? "bg-slate-100 text-slate-600" : "bg-slate-50 text-slate-400"
+                            )}>
+                              {r.source}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-right text-slate-500">{r.system_qty}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-slate-700">{r.counted_qty}</td>
+                          <td className={cn(
+                            "px-3 py-2 text-right font-bold",
+                            r.variance > 0 ? "text-emerald-600" : r.variance < 0 ? "text-rose-600" : "text-slate-400"
+                          )}>
+                            {r.variance > 0 ? `+${r.variance}` : r.variance}
+                          </td>
+                          <td className="px-3 py-2 text-[10px] font-bold text-slate-400">{r.label}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            <div className="flex justify-end mt-4">
+              <button onClick={() => setReconSession(null)} className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition">Close</button>
             </div>
           </div>
         </div>,

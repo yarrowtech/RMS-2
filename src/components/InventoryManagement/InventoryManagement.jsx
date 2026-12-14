@@ -17,6 +17,7 @@ import InventoryManagementDamageAndReturn from "./InventoryManagementDamageAndRe
 import InventoryManagementStockSummeryOverview from "./InventoryManagementStockSummaryOverview";
 import InventoryManagemntExpiryAgingItems from "./InventoryManagementExpiryAgingItems";
 import InventoryManagementStockValuationReport from "./InventoryManagementStockValuationReport";
+import InventoryManagementHierarchySalesReport from "./InventoryManagementHierarchySalesReport";
 import InventoryManagementItemAgingReport from "./InventoryManagementItemAgingReport";
 import InventoryManagementDailyStockMovement from "./InventoryManagementDailyStockMovement";
 import InventoryManagementWareHouseWizeStock from "./InventoryManagementWareHouseWizeStock";
@@ -74,6 +75,7 @@ function labelFromKey(key, storeName = "") {
     case "grn.supplierReturn":    return "Supplier Return Register";
 
     // Reports
+    case "reports.hierarchySales": return "Division/Section Sales Report";
     case "reports.valuation":     return "Stock Valuation Report";
     case "reports.itemAging":     return "Item Aging Report";
     case "reports.dailyMovement": return "Daily Stock Movement";
@@ -312,6 +314,8 @@ export default function InventoryManagement() {
         return canReceiveAtStore && hasInventoryTab("grn.supplierReturn") ? <SupplierReturnRegister /> : <HQOnly />;
 
       // ── REPORTS (both — API scoped by store_id in JWT) ────────────────────
+      case "reports.hierarchySales":
+        return <InventoryManagementHierarchySalesReport />;
       case "reports.valuation":
         return <InventoryManagementStockValuationReport />;
       case "reports.itemAging":

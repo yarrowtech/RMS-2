@@ -832,7 +832,7 @@ async def _create_fabric_po_document(ctx: dict, payload: dict, plan: dict | None
         "createdAt": now,
         "updatedAt": now,
     }
-    calculate_po_totals(po)
+    await calculate_po_totals(po, ctx["tenant_id"])
     share_link = ""
     if vendor_type == "walkin":
         token = str(uuid.uuid4())

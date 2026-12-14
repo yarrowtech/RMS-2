@@ -1698,7 +1698,7 @@ async def vendor_submit_po(po_id: str, authorization: str = Header(None)):
 
     po_dict = dict(po)
     po_dict["items"] = merged_items
-    calculate_po_totals(po_dict)
+    await calculate_po_totals(po_dict, po["tenant_id"])
 
     await purchaseorders_collection.update_one(
         po_query,

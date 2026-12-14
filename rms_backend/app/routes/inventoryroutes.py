@@ -1,10 +1,10 @@
 
 from fastapi import APIRouter, Query, HTTPException, Depends
 from fastapi.responses import JSONResponse
-from typing import Optional
+from typing import Optional, Dict, Any
 from datetime import datetime, timezone
 from bson import ObjectId
-from ..db import product_collection, inventory_collection, grn_collection, vendors_collection, reorder_rules_collection, stock_adjustments_collection, damage_return_collection, store_stock_collection, barcode_label_settings_collection, citimart_stock_snapshot_collection
+from ..db import product_collection, inventory_collection, grn_collection, vendors_collection, reorder_rules_collection, stock_adjustments_collection, damage_return_collection, store_stock_collection, barcode_label_settings_collection, citimart_stock_snapshot_collection, sales_collection
 from .deps import get_hq_tenant, get_any_tenant, require_staff_tab
 from ..product_identity import identity_fields, stock_identity
 
@@ -2278,6 +2278,181 @@ async def get_stock_valuation(
     }
 
     return JSONResponse({"status": "success", "count": len(rows), "summary": summary, "data": rows})
+
+
+def _num(v) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+# ─────────────────────────────────────────────
+# GET /inventory/hierarchy-sales-report
+# ─────────────────────────────────────────────
+
+@router.get("/hierarchy-sales-report")
+async def get_hierarchy_sales_report(
+    as_on_date: str = Query(..., description="YYYY-MM-DD — qty left is reconstructed as it stood at the end of this date"),
+    date_from:  str = Query(..., description="YYYY-MM-DD — start of the sales window (inclusive)"),
+    date_to:    str = Query(..., description="YYYY-MM-DD — end of the sales window (inclusive)"),
+    store_id:   Optional[str] = Query(None, description="One store's own figures; omit for the all-store HQ rollup"),
+    division:   Optional[str] = Query(None),
+    section:    Optional[str] = Query(None),
+    department: Optional[str] = Query(None),
+    ctx:        dict          = Depends(get_any_tenant),
+):
+    """One division -> section -> department tree with, per item: RSP
+    (catalogue mrp), qty sold and net sale (sale+return netted, bill-level
+    discounts prorated in -- same convention _compute_design_performance in
+    forecast_analytics_routes.py already uses) over [date_from, date_to],
+    and qty left as reconstructed by /stock-as-on's own ledger math as of
+    as_on_date. Three separate existing building blocks stitched into one
+    rollup; none of their own math is duplicated or changed.
+
+    store_id scopes qty_left (and its ledger reconstruction) to that one
+    store's own stock. Omitted, qty_left reads central/Main Warehouse
+    stock only -- the same scope /stock-as-on itself already uses for
+    its HQ view, not a multi-store sum. qty_sold/net_sale, however, DO
+    roll up across every store when store_id is omitted (sales_collection
+    has no warehouse split the way stock does), so an HQ view with no
+    store picked shows company-wide sales against Main Warehouse's own
+    stock -- pick a store to see that one store's full, matched picture.
+    """
+    tenant_id = ctx["tenant_id"]
+    scoped_store_id = store_id or active_store_id(ctx)
+    product_master = await build_product_master(tenant_id)
+
+    # ── qty left, as of as_on_date (same ledger-reconstruction as /stock-as-on) ──
+    stock_map: Dict[str, dict] = {}
+    stock_source = store_stock_collection if scoped_store_id else inventory_collection
+    stock_query = {"tenant_id": tenant_id}
+    if scoped_store_id:
+        stock_query["store_id"] = scoped_store_id
+    async for doc in stock_source.find(stock_query):
+        bc = (doc.get("barcode") or "").strip()
+        if bc:
+            stock_map[bc] = {"stockQty": _num(doc.get("stockQty"))}
+
+    ledger_rows = await _collect_ledger_rows(tenant_id, scoped_store_id, ctx, product_master)
+    net_after: Dict[str, float] = {}
+    for r in ledger_rows:
+        if r["date"] > as_on_date:
+            net_after[r["barcode"]] = net_after.get(r["barcode"], 0.0) + (r["in_qty"] - r["out_qty"])
+
+    # ── qty sold + net sale over [date_from, date_to] ───────────────────────
+    sales_query: Dict[str, Any] = {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}}
+    if scoped_store_id:
+        sales_query["store_id"] = scoped_store_id
+    qty_sold: Dict[str, float] = {}
+    net_sale: Dict[str, float] = {}
+    cursor = sales_collection.find(sales_query, {"type": 1, "created_at": 1, "items": 1, "summary": 1, "store_id": 1})
+    async for sale in cursor:
+        created_at = sale.get("created_at")
+        if not isinstance(created_at, datetime):
+            continue
+        sale_date = created_at.strftime("%Y-%m-%d")
+        if sale_date < date_from or sale_date > date_to:
+            continue
+        sign = -1.0 if sale.get("type") == "return" else 1.0
+        bill_summary = sale.get("summary") or {}
+        bill_gross = _num(bill_summary.get("total_sale"))
+        bill_net = _num(bill_summary.get("net_payable"))
+        bill_discount_ratio = (bill_net / bill_gross) if bill_gross > 0 else 1.0
+        for item in sale.get("items") or []:
+            qty = abs(_num(item.get("qty") or item.get("quantity")))
+            if qty <= 0:
+                continue
+            bc = str(item.get("barcode") or "").strip()
+            if not bc:
+                continue
+            net_raw = item.get("net_amount", item.get("netAmount"))
+            if net_raw not in (None, ""):
+                net = max(0.0, _num(net_raw))
+            else:
+                gross_line = abs(_num(item.get("total"))) or qty * _num(item.get("price"))
+                net = gross_line * bill_discount_ratio
+            qty_sold[bc] = qty_sold.get(bc, 0.0) + sign * qty
+            net_sale[bc] = net_sale.get(bc, 0.0) + sign * net
+
+    all_barcodes = set(product_master.keys()) | set(stock_map.keys()) | set(net_after.keys()) | set(qty_sold.keys())
+
+    items = []
+    for bc in all_barcodes:
+        pm = product_master.get(bc, {})
+        stk = stock_map.get(bc, {})
+        current_qty = stk["stockQty"] if bc in stock_map else pm.get("initial_qty", 0)
+        qty_left = round(current_qty - net_after.get(bc, 0.0), 3)
+        division_v = pm.get("division", "")
+        section_v = pm.get("section", "")
+        department_v = pm.get("department", "")
+        if division and division_v != division:
+            continue
+        if section and section_v != section:
+            continue
+        if department and department_v != department:
+            continue
+        items.append({
+            "barcode": bc, "product": pm.get("product") or bc, "sku": pm.get("sku", ""),
+            "division": division_v or "Unclassified", "section": section_v or "Unclassified", "department": department_v or "Unclassified",
+            "rsp": round(pm.get("mrp", 0), 2),
+            "qty_sold": round(qty_sold.get(bc, 0.0), 3),
+            "net_sale": round(net_sale.get(bc, 0.0), 2),
+            "qty_left": qty_left,
+        })
+
+    # ── roll up division -> section -> department ───────────────────────────
+    tree: Dict[str, dict] = {}
+
+    def _bucket(total: dict) -> None:
+        total["qty_sold"] = 0.0
+        total["net_sale"] = 0.0
+        total["qty_left"] = 0.0
+
+    for it in items:
+        d = tree.setdefault(it["division"], {"division": it["division"], "sections": {}})
+        _bucket(d) if "qty_sold" not in d else None
+        s = d["sections"].setdefault(it["section"], {"section": it["section"], "departments": {}})
+        _bucket(s) if "qty_sold" not in s else None
+        dept = s["departments"].setdefault(it["department"], {"department": it["department"], "items": []})
+        _bucket(dept) if "qty_sold" not in dept else None
+        dept["items"].append(it)
+        for bucket in (d, s, dept):
+            bucket["qty_sold"] += it["qty_sold"]
+            bucket["net_sale"] += it["net_sale"]
+            bucket["qty_left"] += it["qty_left"]
+
+    def _finalize(bucket: dict) -> dict:
+        bucket["qty_sold"] = round(bucket["qty_sold"], 3)
+        bucket["net_sale"] = round(bucket["net_sale"], 2)
+        bucket["qty_left"] = round(bucket["qty_left"], 3)
+        return bucket
+
+    division_rows = []
+    for d in sorted(tree.values(), key=lambda x: x["division"]):
+        section_rows = []
+        for s in sorted(d["sections"].values(), key=lambda x: x["section"]):
+            dept_rows = []
+            for dept in sorted(s["departments"].values(), key=lambda x: x["department"]):
+                dept["items"].sort(key=lambda x: x["product"].lower())
+                dept_rows.append(_finalize(dept))
+            s["departments"] = dept_rows
+            section_rows.append(_finalize(s))
+        d["sections"] = section_rows
+        division_rows.append(_finalize(d))
+
+    summary = {
+        "divisions": len(division_rows),
+        "items": len(items),
+        "total_qty_sold": round(sum(it["qty_sold"] for it in items), 3),
+        "total_net_sale": round(sum(it["net_sale"] for it in items), 2),
+        "total_qty_left": round(sum(it["qty_left"] for it in items), 3),
+    }
+
+    return JSONResponse({
+        "status": "success", "as_on_date": as_on_date, "date_from": date_from, "date_to": date_to,
+        "store_id": scoped_store_id or "", "summary": summary, "data": division_rows,
+    })
 
 
 # ─────────────────────────────────────────────

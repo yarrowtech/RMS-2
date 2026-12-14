@@ -575,6 +575,66 @@ async def post_session(
     return resp
 
 
+@router.get("/sessions/{session_id}/reconciliation")
+async def session_reconciliation(
+    session_id: str,
+    ctx: TenantCtx = Depends(get_any_tenant),
+    _tab: dict = Depends(require_staff_tab("stock.stockTake")),
+):
+    """Per-item reconciliation for one POSTED session: system qty (and
+    whether that figure came from a Data Hub bulk import vs live/organic
+    stock), the physical count, and the resulting variance -- the "what
+    changed in this one count" close-up that complements /variance-report's
+    cross-session trend-finding. HQ-only, same reasoning as
+    _serialize_line/_serialize_session: a store login doing the physical
+    count must never see system_qty/variance, even after the fact."""
+    session = await _get_session(ctx, session_id)
+    if active_store_id(ctx):
+        raise HTTPException(status_code=403, detail="Not available to a store login.")
+    if session.get("status") != "posted":
+        raise HTTPException(status_code=400, detail="This session hasn't been posted yet.")
+
+    lines = [doc async for doc in stock_take_lines_collection.find({"session_id": session_id})]
+    barcodes = [l.get("barcode", "") for l in lines if l.get("barcode")]
+
+    store_id = session.get("store_id")
+    stock_collection = store_stock_collection if store_id else inventory_collection
+    source_query: Dict[str, Any] = {"tenant_id": ctx["tenant_id"], "barcode": {"$in": barcodes}}
+    if store_id:
+        source_query["store_id"] = store_id
+    source_map: Dict[str, str] = {}
+    async for doc in stock_collection.find(source_query, {"barcode": 1, "source": 1, "data_hub_batch_id": 1}):
+        bc = (doc.get("barcode") or "").strip()
+        if not bc:
+            continue
+        source_map[bc] = "Data Hub import" if (doc.get("source") == "data_hub_import" or doc.get("data_hub_batch_id")) else "Live stock"
+
+    rows = []
+    for l in lines:
+        bc = l.get("barcode", "")
+        counted_qty = float(l.get("counted_qty", 0))
+        system_qty = float(l.get("system_qty", 0))
+        variance = round(counted_qty - system_qty, 3)
+        rows.append({
+            "barcode": bc, "sku": l.get("sku", ""), "product": l.get("product", ""),
+            "division": l.get("division", ""), "section": l.get("section", ""), "department": l.get("department", ""),
+            "system_qty": system_qty, "source": source_map.get(bc, "Unknown"),
+            "counted_qty": counted_qty, "counted_by": l.get("counted_by", ""),
+            "variance": variance,
+            "label": "Added" if variance > 0.0001 else "Discarded" if variance < -0.0001 else "Matched",
+        })
+    rows.sort(key=lambda r: abs(r["variance"]), reverse=True)
+
+    summary = {
+        "lines": len(rows),
+        "added": sum(1 for r in rows if r["label"] == "Added"),
+        "discarded": sum(1 for r in rows if r["label"] == "Discarded"),
+        "matched": sum(1 for r in rows if r["label"] == "Matched"),
+        "net_variance": round(sum(r["variance"] for r in rows), 3),
+    }
+    return {"data": rows, "summary": summary}
+
+
 @router.get("/variance-report")
 async def variance_report(days: int = Query(180, ge=1, le=3650), ctx: TenantCtx = Depends(get_any_tenant)):
     """Chronic-variance finder across every POSTED stock take in the lookback
