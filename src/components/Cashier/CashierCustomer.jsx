@@ -438,9 +438,12 @@ export default function CashierCustomer() {
     } catch (e) { alert("Could not load bill: " + e.message); }
   }, []);
 
+  const [exportingExcel, setExportingExcel] = useState(false);
+
   /* ── Download Excel ── */
-  const downloadExcel = useCallback(() => {
+  const downloadExcel = useCallback(async () => {
     if (!bills.length) return;
+    setExportingExcel(true);
 
     // Sheet 1: Bills summary
     const billRows = bills.map(b => ({
@@ -495,11 +498,43 @@ export default function CashierCustomer() {
       });
     });
 
+    // Sheet 3: Sales Detail -- the exact column set the Admin side's own
+    // Sales Report exports (one row per bill LINE, not per bill), pulled
+    // from the same /cashier/reports/sales-detail endpoint Admin's export
+    // uses. That endpoint auto-scopes to this login's own store for a
+    // store-scoped (POS) login via _report_scope -- same filters already
+    // chosen on this screen, no separate store picker needed here.
+    let detailRows = [];
+    try {
+      const params = new URLSearchParams();
+      if (fromDate)             params.set("from_date", fromDate);
+      if (toDate)               params.set("to_date",   toDate);
+      if (typeFilter !== "all") params.set("type",      typeFilter);
+      if (payFilter  !== "all") params.set("payment_method", payFilter);
+      if (search.trim())        params.set("search",    search.trim());
+      params.set("limit", "200");
+      let next = 0;
+      do {
+        params.set("skip", String(next));
+        const res  = await cashierFetch(`${API_BASE}/cashier/reports/sales-detail?${params.toString()}`);
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.detail || "Failed to load sales detail");
+        detailRows.push(...(json.data || []));
+        next = json.next_skip;
+      } while (next !== null);
+    } catch (e) {
+      setError(e.message || "Could not build the Sales Detail sheet.");
+    }
+
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(billRows),  "Bills Summary");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(lineRows),  "Line Items");
+    if (detailRows.length) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailRows), "Sales Detail");
+    }
     XLSX.writeFile(wb, `Sales_Report_${fromDate}_to_${toDate}.xlsx`);
-  }, [bills, fromDate, toDate]);
+    setExportingExcel(false);
+  }, [bills, fromDate, toDate, typeFilter, payFilter, search]);
 
   /* ── Toggle inline expand ── */
   const toggleExpand = (id) => {
@@ -543,9 +578,9 @@ export default function CashierCustomer() {
               <FaSyncAlt style={{ fontSize:12, animation: loading?"spin 1s linear infinite":undefined }} />
               Refresh
             </button>
-            <button onClick={downloadExcel} disabled={!bills.length}
-              style={{ display:"flex", alignItems:"center", gap:7, padding:"9px 18px", borderRadius:10, border:"none", background: bills.length?"linear-gradient(135deg,#5B5FEF,#4347CC)":"#E4EAF3", color: bills.length?"#fff":"#7A8BA4", fontSize:13, fontWeight:700, cursor: bills.length?"pointer":"not-allowed" }}>
-              <FaDownload /> Download Excel
+            <button onClick={downloadExcel} disabled={!bills.length || exportingExcel}
+              style={{ display:"flex", alignItems:"center", gap:7, padding:"9px 18px", borderRadius:10, border:"none", background: bills.length?"linear-gradient(135deg,#5B5FEF,#4347CC)":"#E4EAF3", color: bills.length?"#fff":"#7A8BA4", fontSize:13, fontWeight:700, cursor: (bills.length && !exportingExcel)?"pointer":"not-allowed" }}>
+              <FaDownload /> {exportingExcel ? "Preparing…" : "Download Excel"}
             </button>
           </div>
         </div>

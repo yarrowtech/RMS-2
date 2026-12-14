@@ -219,6 +219,35 @@ async def list_staff_users(ctx: Dict[str, Any] = Depends(get_tenant)):
     return out
 
 
+class StaffUsernameUpdate(BaseModel):
+    username: str
+
+
+@router.patch("/staff-users/{staff_id}/username")
+async def update_staff_username(staff_id: str, payload: StaffUsernameUpdate, ctx: Dict[str, Any] = Depends(get_tenant)):
+    staff = await staff_users_collection.find_one({"_id": ObjectId(staff_id), **_staff_scope_filter(ctx)})
+    if not staff:
+        raise HTTPException(status_code=404, detail="Staff login not found.")
+
+    username = (payload.username or "").strip().lower()
+    if not username or " " in username:
+        raise HTTPException(status_code=400, detail="Username is required and cannot contain spaces.")
+
+    if username != staff.get("username"):
+        # Same global-uniqueness check as create_staff_user -- usernames are
+        # looked up with no tenant filter at login time, so they must stay
+        # unique across every tenant, not just this one.
+        existing = await staff_users_collection.find_one({"username": username, "_id": {"$ne": staff["_id"]}})
+        if existing:
+            raise HTTPException(status_code=409, detail="That username is already taken -- try adding your store initials.")
+
+    await staff_users_collection.update_one(
+        {"_id": staff["_id"]},
+        {"$set": {"username": username, "updated_at": datetime.utcnow()}},
+    )
+    return {"message": "Username updated.", "username": username}
+
+
 class StaffPermissionsUpdate(BaseModel):
     permissions: List[str]
     # None = leave the secondary department unchanged; "" = clear it.

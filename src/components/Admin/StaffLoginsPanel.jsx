@@ -121,6 +121,7 @@ const DEPARTMENT_TAB_PERMISSIONS = {
     { id: "grn.grc", label: "Goods Return Challan (GRC)", desc: "Create, approve, or reject Goods Return Challans for stock sent back to a vendor." },
     { id: "grn.grn", label: "Goods Receipt Note (GRN)", desc: "Create, post, or cancel Goods Receipt Notes when stock arrives from a vendor." },
     { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
+    { id: "reports.hierarchySales", label: "Division/Section Sales Report", desc: "RSP, qty sold, net sale and qty left rolled up by division/section/department, with Excel/PDF export. HQ-scoped only — never shown to a store-scoped login regardless of this tick." },
   ],
   "Customer CRM": [
     { id: "crm_customers", label: "Customers", desc: "View and edit customer profiles." },
@@ -355,12 +356,36 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
   const [secondaryDept, setSecondaryDept] = useState(staff.secondary_department || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [username, setUsername] = useState(staff.username || "");
+  const [usernameSaving, setUsernameSaving] = useState(false);
+  const [usernameError, setUsernameError] = useState("");
 
   const togglePerm = (id) => {
     setPermissions((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
   };
 
   const secondaryOptions = STAFF_DEPARTMENTS.filter((d) => d !== staff.department);
+
+  const handleSaveUsername = async () => {
+    const next = username.trim().toLowerCase();
+    if (!next || /\s/.test(next)) {
+      setUsernameError("Username is required and cannot contain spaces.");
+      return;
+    }
+    if (next === staff.username) return;
+    setUsernameError("");
+    setUsernameSaving(true);
+    try {
+      await api(`/staff-users/${staff.id}/username`, { method: "PATCH", body: JSON.stringify({ username: next }) });
+      toast.success(`Username changed to @${next}`);
+      staff.username = next;
+      onSaved();
+    } catch (e) {
+      setUsernameError(e.message || "Could not update username");
+    } finally {
+      setUsernameSaving(false);
+    }
+  };
 
   const handleSave = async () => {
     setError("");
@@ -387,7 +412,7 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
           <div className="relative flex items-center justify-between">
             <div>
               <h2 className="text-lg font-black text-white tracking-tight">Edit Access</h2>
-              <p className="text-[11px] text-emerald-100/90">@{staff.username} — {staff.store_name || staff.store_id}</p>
+              <p className="text-[11px] text-emerald-100/90">{staff.store_name || staff.store_id}</p>
             </div>
             <button onClick={onClose} className="text-emerald-100 hover:text-white hover:bg-white/10 rounded-full p-1.5 transition">
               <X className="w-5 h-5" />
@@ -396,7 +421,26 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
         </div>
 
         <div className="p-6 space-y-3">
-          <label className={LBL}>Tabs this login can use</label>
+          <label className={LBL}>Username</label>
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 text-sm font-bold">@</span>
+            <input
+              className={INP}
+              value={username}
+              onChange={(e) => setUsername(e.target.value.toLowerCase())}
+              onKeyDown={(e) => e.key === "Enter" && handleSaveUsername()}
+            />
+            <button
+              onClick={handleSaveUsername}
+              disabled={usernameSaving || username.trim().toLowerCase() === staff.username}
+              className="shrink-0 px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition disabled:opacity-50"
+            >
+              {usernameSaving ? "Saving…" : "Save"}
+            </button>
+          </div>
+          {usernameError && <p className="text-[11px] font-semibold text-rose-600">{usernameError}</p>}
+
+          <label className={`${LBL} mt-4`}>Tabs this login can use</label>
           <PermissionPicker permissions={permissions} onToggle={togglePerm} allowedPermissions={allowedPermissions} />
           {(permissions.includes("discount_manager") || permissions.includes("promotions_manager")) && (
             <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">

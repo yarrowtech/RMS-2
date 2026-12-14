@@ -164,7 +164,7 @@ export default function InventoryManagement() {
   // specific tabs; leaving all unticked means "every tab," same as today.
   const inventoryTabIds = [
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
-    "grn.grc", "grn.grn", "grn.supplierReturn",
+    "grn.grc", "grn.grn", "grn.supplierReturn", "reports.hierarchySales",
   ];
   const selectedInventoryTabs = getStaffTabsFor("Inventory", inventoryTabIds);
   const isStaff = localStorage.getItem("auth_kind") === "staff";
@@ -315,7 +315,7 @@ export default function InventoryManagement() {
 
       // ── REPORTS (both — API scoped by store_id in JWT) ────────────────────
       case "reports.hierarchySales":
-        return <InventoryManagementHierarchySalesReport />;
+        return hasInventoryTab("reports.hierarchySales") ? <InventoryManagementHierarchySalesReport /> : <HQOnly />;
       case "reports.valuation":
         return <InventoryManagementStockValuationReport />;
       case "reports.itemAging":

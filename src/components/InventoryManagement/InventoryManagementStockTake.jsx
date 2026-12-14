@@ -665,6 +665,13 @@ export default function InventoryManagementStockTake() {
               </div>
               <div className="flex items-center gap-2">
                 <button
+                  onClick={() => setActiveSession(null)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 transition"
+                  title="Back to the sessions list — this count stays open, nothing is lost"
+                >
+                  ← Sessions
+                </button>
+                <button
                   onClick={() => downloadCountSheet(activeSession, lines)}
                   disabled={lines.length === 0}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-50 transition disabled:opacity-50"
