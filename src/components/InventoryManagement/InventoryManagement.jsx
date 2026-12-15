@@ -167,6 +167,7 @@ export default function InventoryManagement() {
   const inventoryTabIds = [
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
     "grn.grc", "grn.grn", "grn.supplierReturn", "reports.hierarchySales", "reports.salesReport",
+    "stock.currentList", "stock.allocation",
   ];
   const selectedInventoryTabs = getStaffTabsFor("Inventory", inventoryTabIds);
   const isStaff = localStorage.getItem("auth_kind") === "staff";
@@ -266,7 +267,7 @@ export default function InventoryManagement() {
 
       // Central stock list — HQ only
       case "stock.currentList":
-        return isHQ ? <InventoryManagementCurrentStockList /> : <HQOnly />;
+        return isHQ && hasInventoryTab("stock.currentList") ? <InventoryManagementCurrentStockList /> : <HQOnly />;
 
       // Store stock — Store/Branch only
       case "stock.storeStock":
@@ -274,7 +275,7 @@ export default function InventoryManagement() {
 
       // Stock Allocation — HQ only (allocates FROM central TO store)
       case "stock.allocation":
-        return isHQ ? <InventoryManagementStockAllocation /> : <HQOnly />;
+        return isHQ && hasInventoryTab("stock.allocation") ? <InventoryManagementStockAllocation /> : <HQOnly />;
 
       // Which product went to which store, at a glance — central qty plus
       // a per-store column, searchable by barcode/product/SKU. Reuses the

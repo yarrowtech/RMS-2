@@ -7,7 +7,7 @@ from typing import Optional, List
 from datetime import datetime, timezone
 from bson import ObjectId
 from ..db import product_collection, inventory_collection, product_change_log_collection
-from .deps import get_hq_tenant
+from .deps import get_hq_tenant, require_staff_tab
 from ..utils import generate_tenant_barcode
 from fastapi.encoders import jsonable_encoder
 
@@ -162,6 +162,7 @@ async def list_products(
     limit:        int           = Query(200),
     skip:         int           = Query(0),
     ctx:          dict          = Depends(get_hq_tenant),
+    _tab:         dict          = Depends(require_staff_tab("stock.currentList")),
 ):
     """
     List all products with optional filters.
@@ -205,7 +206,7 @@ async def list_products(
 
 
 @router.get("/barcode/{barcode}")
-async def get_product_by_barcode(barcode: str, ctx: dict = Depends(get_hq_tenant)):
+async def get_product_by_barcode(barcode: str, ctx: dict = Depends(get_hq_tenant), _tab: dict = Depends(require_staff_tab("stock.currentList"))):
     """
     Look up a product by master barcode OR variant barcode.
     Returns full product including which variant matched.
@@ -242,7 +243,7 @@ async def get_product_by_barcode(barcode: str, ctx: dict = Depends(get_hq_tenant
 
 
 @router.post("/")
-async def create_product(payload: dict, ctx: dict = Depends(get_hq_tenant)):
+async def create_product(payload: dict, ctx: dict = Depends(get_hq_tenant), _tab: dict = Depends(require_staff_tab("stock.currentList"))):
     """
     Create a new product.
     Validates:
@@ -339,7 +340,7 @@ async def create_product(payload: dict, ctx: dict = Depends(get_hq_tenant)):
 
 
 @router.put("/{product_id}")
-async def update_product(product_id: str, payload: dict, ctx: dict = Depends(get_hq_tenant)):
+async def update_product(product_id: str, payload: dict, ctx: dict = Depends(get_hq_tenant), _tab: dict = Depends(require_staff_tab("stock.currentList"))):
     """
     Update an existing product.
     Recalculates total stock from variants.
@@ -424,7 +425,7 @@ async def update_product(product_id: str, payload: dict, ctx: dict = Depends(get
 
 
 @router.delete("/{product_id}")
-async def delete_product(product_id: str, ctx: dict = Depends(get_hq_tenant)):
+async def delete_product(product_id: str, ctx: dict = Depends(get_hq_tenant), _tab: dict = Depends(require_staff_tab("stock.currentList"))):
     """
     Delete a product and remove it from inventory_collection.
     Scoped to tenant.
@@ -638,7 +639,7 @@ def _is_real_manufacturer_barcode(bc: str) -> bool:
 
 
 @router.get("/new-barcode")
-async def preview_new_barcode(ctx: dict = Depends(get_hq_tenant)):
+async def preview_new_barcode(ctx: dict = Depends(get_hq_tenant), _tab: dict = Depends(require_staff_tab("stock.currentList"))):
     """A fresh, unused, tenant-prefixed barcode for the Add/Edit Product
     form's "Auto-generate" button -- read-only, saves nothing. For an
     EXISTING product that's missing a barcode, use POST
@@ -647,7 +648,7 @@ async def preview_new_barcode(ctx: dict = Depends(get_hq_tenant)):
 
 
 @router.post("/generate-barcode/{product_id}")
-async def generate_barcode_for_product(product_id: str, ctx: dict = Depends(get_hq_tenant)):
+async def generate_barcode_for_product(product_id: str, ctx: dict = Depends(get_hq_tenant), _tab: dict = Depends(require_staff_tab("stock.currentList"))):
     """
     Generate missing barcodes for one product, then re-sync inventory_collection
     so POS lookups work immediately.

@@ -122,6 +122,8 @@ const DEPARTMENT_TAB_PERMISSIONS = {
     { id: "grn.grn", label: "Goods Receipt Note (GRN)", desc: "Create, post, or cancel Goods Receipt Notes when stock arrives from a vendor." },
     { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
     { id: "reports.salesReport", label: "Sales Report", desc: "The same detailed Sales Report the Admin side has — bill-level and line-level sales, filters, and Excel/PDF export. HQ-scoped only — never shown to a store-scoped login regardless of this tick." },
+    { id: "stock.currentList", label: "Central Stock List", desc: "Add/edit products, generate barcodes, reprice items — the full catalogue tool. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "stock.allocation", label: "Stock Allocation", desc: "Central vs. store stock summary views and item-level comparison across stores. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
     { id: "reports.hierarchySales", label: "Division/Section Sales Report", desc: "RSP, qty sold, net sale and qty left rolled up by division/section/department, with Excel/PDF export. HQ-scoped only — never shown to a store-scoped login regardless of this tick." },
   ],
   // Merchandiser Buyer ids are the exact sidebar/render-switch keys
@@ -552,7 +554,8 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
     }
     setSaving(true);
     try {
-      await api("/staff-users", { method: "POST", body: JSON.stringify(form) });
+      const payload = { ...form, store_id: form.store_id === "__HQ__" ? "" : form.store_id };
+      await api("/staff-users", { method: "POST", body: JSON.stringify(payload) });
       toast.success(`Staff login "${form.username}" created`);
       onCreated();
       onClose();
@@ -617,11 +620,17 @@ function AddStaffModal({ stores, fixedStoreId, fixedStoreName, allowedPermission
               <label className={LBL}>Store</label>
               <select className={INP} value={form.store_id} onChange={(e) => setForm((f) => ({ ...f, store_id: e.target.value }))}>
                 <option value="">Select a store…</option>
+                <option value="__HQ__">HQ-wide (no single store — full central reach)</option>
                 {stores.map((s) => (
                   <option key={s.id} value={s.id}>{s.name}{s.code ? ` (${s.code})` : ""}</option>
                 ))}
               </select>
-              {stores.length === 0 && (
+              {form.store_id === "__HQ__" && (
+                <p className="mt-1.5 text-[11px] text-indigo-700 font-medium">
+                  This login won't be tied to one store — it can reach HQ-level Inventory tabs (Central Stock List, Stock Allocation, GRC/GRN/Supplier Return, Sales Report), narrowed to whichever tabs are ticked below.
+                </p>
+              )}
+              {stores.length === 0 && form.store_id !== "__HQ__" && (
                 <p className="mt-1.5 text-[11px] text-amber-600 font-medium">No stores found for this tenant yet — create a store first under Stores & Admins.</p>
               )}
             </div>

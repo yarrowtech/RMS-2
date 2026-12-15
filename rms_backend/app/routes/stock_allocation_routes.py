@@ -154,6 +154,7 @@ async def get_central_stock(authorization: str = Header(None)):
     tenant_id = store.get("tenant_id")
     if not tenant_id:
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
+    assert_staff_tab(store, "stock.allocation")
 
     rows = []
     async for doc in inventory_collection.find({"tenant_id": tenant_id}):
@@ -183,6 +184,7 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
     if not tenant_id:
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
     _assert_store_access(store, store_id)
+    assert_staff_tab(store, "stock.allocation")
     is_single_store = await _is_single_store_tenant(tenant_id)
 
     store_docs = await store_stock_collection.find({"store_id": store_id, "tenant_id": tenant_id}).to_list(None)
@@ -254,6 +256,7 @@ async def get_store_stock_summary(authorization: str = Header(None)):
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
     if store.get("scope") == "store":
         raise HTTPException(status_code=403, detail="Store-wise summary is an HQ view.")
+    assert_staff_tab(store, "stock.allocation")
     is_single_store = await _is_single_store_tenant(tenant_id)
 
     # Multi-store retailers price stock from the central product master —
@@ -362,6 +365,7 @@ async def get_item_matrix(
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
     if store.get("scope") == "store":
         raise HTTPException(status_code=403, detail="Item-level store comparison is an HQ view.")
+    assert_staff_tab(store, "stock.allocation")
     limit = max(1, min(limit, 1000))
 
     stores_list = []
@@ -693,6 +697,7 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
     tenant_id = store.get("tenant_id")
     if not tenant_id:
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
+    assert_staff_tab(store, "stock.allocation")
 
     query = {"tenant_id": tenant_id}
     if store_id:

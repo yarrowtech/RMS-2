@@ -15,7 +15,7 @@ from ..db import db, product_collection, inventory_collection, sales_collection,
 from .promotions_routes import evaluate_promotions, _within_window as _promo_within_window, _promo_applies_to_store
 from .loyalty_routes import get_customer_loyalty_context, get_loyalty_settings, earn_points, redeem_points
 from ..retailer_plans import retailer_plan_config
-from .store_helper import get_store_context
+from .store_helper import get_store_context, assert_staff_tab
 from ..error_log import log_error
 from ..email_utils import send_customer_pos_invoice_email
 from ..whatsapp_bill_utils import send_bill_whatsapp, whatsapp_bill_configured
@@ -2687,6 +2687,13 @@ async def reports_sales_detail(from_date: str = Query(...), to_date: str = Query
                                skip: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=500),
                                authorization: str = Header(None)):
     ctx = await _require_report_context(authorization)
+    # Only ever narrows a login whose OWN ticked permissions happen to be
+    # Inventory tab ids (i.e. this is the Inventory department's "Sales
+    # Report" tab calling in) -- a Cashier-department staff login's own
+    # permissions (pointOfSale, dashboard, ...) never intersect
+    # INVENTORY_TAB_PERMISSION_IDS, so CashierCustomer.jsx/CashierReport.jsx
+    # calling this same shared endpoint is completely unaffected.
+    assert_staff_tab(ctx, "reports.salesReport")
     await _enforce_terminal_restriction(ctx, terminal_id)
     try:
         datetime.strptime(from_date, "%Y-%m-%d")

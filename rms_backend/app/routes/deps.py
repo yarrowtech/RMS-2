@@ -313,6 +313,12 @@ async def get_any_tenant(ctx: Dict[str, Any] = Depends(get_tenant)) -> Dict[str,
 INVENTORY_TAB_PERMISSION_IDS = {
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
     "grn.grc", "grn.grn", "grn.supplierReturn",
+    # HQ-level tabs -- only ever reachable at all by an HQ-scoped staff
+    # login (get_hq_tenant/the HQ fast-path in get_receiving_tenant), but
+    # must still be in this set or an HQ-scoped login that only ticked one
+    # of these would compute an EMPTY granted_tabs intersection below and
+    # be treated as "every tab allowed" instead of actually narrowed.
+    "stock.currentList", "stock.allocation", "reports.hierarchySales", "reports.salesReport",
 }
 
 

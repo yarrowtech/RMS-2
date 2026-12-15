@@ -68,7 +68,12 @@ async def staff_login(request: Request, req: StaffLoginRequest):
             "store_id":   staff.get("store_id"),
             "store_name": staff.get("store_name"),
             "store_type": staff.get("store_type"),
-            "scope":      "store",
+            # ⚠️ FIXED: this was hardcoded to "store" regardless of the
+            # staff doc's own scope -- an HQ-scoped staff login (see
+            # create_staff_user's store_id-optional path) would always get
+            # issued a store-scoped token no matter what, silently
+            # downgrading it back to store-only on every single login.
+            "scope":      staff.get("scope", "store"),
             "sid":        session_id,
         },
         expires_minutes=STAFF_SESSION_MINUTES,
@@ -84,6 +89,7 @@ async def staff_login(request: Request, req: StaffLoginRequest):
         "name":                 staff.get("name") or staff.get("username", ""),
         "store_id":             staff.get("store_id", ""),
         "store_name":           staff.get("store_name", ""),
+        "scope":                staff.get("scope", "store"),
         "permissions":          staff.get("permissions", []),
     }
 
@@ -96,7 +102,14 @@ class StaffCreateRequest(BaseModel):
     name: str
     username: str
     password: str
-    store_id: str
+    # Optional: omitted (or blank) means an HQ-scoped staff login -- no
+    # single store, full central reach (Central Stock List, Stock
+    # Allocation, GRC/GRN/Supplier Return, HQ-level reports), narrowed to
+    # whichever tabs are ticked in `permissions` same as a store-scoped
+    # login already is. Only an HQ admin can create one (enforced below,
+    # separately from _assert_can_manage_staff's store-admin path, which
+    # has nothing to check a store id against here).
+    store_id: Optional[str] = None
     department: str = ""
     secondary_department: str = ""
     permissions: List[str] = Field(default_factory=list)
@@ -152,17 +165,29 @@ async def create_staff_user(payload: StaffCreateRequest, ctx: Dict[str, Any] = D
     if len(payload.password or "") < 4:
         raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
 
-    try:
-        store = await stores_collection.find_one({"_id": ObjectId(payload.store_id), "tenant_id": ctx["tenant_id"]})
-    except Exception:
+    store_id = (payload.store_id or "").strip()
+    is_hq_scoped = not store_id
+
+    if is_hq_scoped:
+        # Only a true HQ admin can hand out HQ-wide reach -- a store/
+        # department admin creating staff is already capped to their own
+        # store by _assert_can_manage_staff below, which has no store id
+        # to check against here, so this has to be enforced up front.
+        if ctx["scope"] != "hq":
+            raise HTTPException(status_code=403, detail="Only an HQ admin can create an HQ-scoped staff login.")
         store = None
-    if not store:
-        raise HTTPException(status_code=404, detail="Store not found for this tenant.")
+    else:
+        try:
+            store = await stores_collection.find_one({"_id": ObjectId(store_id), "tenant_id": ctx["tenant_id"]})
+        except Exception:
+            store = None
+        if not store:
+            raise HTTPException(status_code=404, detail="Store not found for this tenant.")
 
     if payload.secondary_department and payload.secondary_department == payload.department:
         raise HTTPException(status_code=400, detail="Secondary department must be different from the primary department.")
 
-    _assert_can_manage_staff(ctx, payload.store_id, payload.permissions, [payload.department, payload.secondary_department])
+    _assert_can_manage_staff(ctx, store_id, payload.permissions, [payload.department, payload.secondary_department])
 
     existing = await staff_users_collection.find_one({"username": username})
     if existing:
@@ -170,10 +195,10 @@ async def create_staff_user(payload: StaffCreateRequest, ctx: Dict[str, Any] = D
 
     doc = {
         "tenant_id":            ctx["tenant_id"],
-        "store_id":             payload.store_id,
-        "store_name":           store.get("name", ""),
-        "store_type":           store.get("type", ""),
-        "scope":                "store",
+        "store_id":             None if is_hq_scoped else store_id,
+        "store_name":           "" if is_hq_scoped else store.get("name", ""),
+        "store_type":           "" if is_hq_scoped else store.get("type", ""),
+        "scope":                "hq" if is_hq_scoped else "store",
         "department":           payload.department or ctx.get("department", ""),
         "secondary_department": payload.secondary_department or "",
         "name":                 payload.name.strip(),
@@ -192,6 +217,7 @@ async def create_staff_user(payload: StaffCreateRequest, ctx: Dict[str, Any] = D
         "username":             doc["username"],
         "store_id":             doc["store_id"],
         "store_name":           doc["store_name"],
+        "scope":                doc["scope"],
         "department":           doc["department"],
         "secondary_department": doc["secondary_department"],
         "permissions":          doc["permissions"],
@@ -210,6 +236,7 @@ async def list_staff_users(ctx: Dict[str, Any] = Depends(get_tenant)):
             "username":             s.get("username", ""),
             "store_id":             s.get("store_id", ""),
             "store_name":           s.get("store_name", ""),
+            "scope":                s.get("scope", "store"),
             "department":           s.get("department", ""),
             "secondary_department": s.get("secondary_department", ""),
             "permissions":          s.get("permissions", []),

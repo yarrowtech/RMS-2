@@ -52,8 +52,14 @@ export default function StaffLogin() {
       localStorage.setItem("admin_token", data.access_token);
       localStorage.setItem("auth_kind", "staff");
       localStorage.setItem("admin_name", data.name || "");
-      localStorage.setItem("admin_scope", "store");
-      localStorage.setItem("scope", "store");
+      // ⚠️ FIXED: hardcoded to "store" regardless of what the backend
+      // actually returned -- an HQ-scoped staff login (see StaffLoginsPanel's
+      // "HQ-wide" option / staff_routes.py's store_id-optional path) would
+      // always get downgraded back to store scope here, losing access to
+      // every HQ-level tab it was actually granted.
+      const resolvedScope = data.scope || "store";
+      localStorage.setItem("admin_scope", resolvedScope);
+      localStorage.setItem("scope", resolvedScope);
       if (data.store_id) {
         localStorage.setItem("store_id", data.store_id);
         localStorage.setItem("admin_store_id", data.store_id);

@@ -291,8 +291,8 @@ export default function RMSInventorySidebar({
           <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
 
             {/* HQ sees central stock list + allocation */}
-            {isHQ && childItem("stock.currentList", <FaListAlt />,  "Central Stock List")}
-            {isHQ && childItem("stock.allocation",  <FaBoxOpen />,  "Stock Allocation")}
+            {isHQ && hasInventoryTab("stock.currentList") && childItem("stock.currentList", <FaListAlt />,  "Central Stock List")}
+            {isHQ && hasInventoryTab("stock.allocation") && childItem("stock.allocation",  <FaBoxOpen />,  "Stock Allocation")}
             {isHQ && childItem("stock.storeOverview", <FaMapMarkedAlt />, "Store Allocation Overview")}
 
             {/* Store sees their own store stock */}

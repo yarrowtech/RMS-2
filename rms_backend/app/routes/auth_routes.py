@@ -413,7 +413,11 @@ async def get_admin_me(authorization: str = Header(None)):
             "store_id":           staff.get("store_id"),
             "store_name":         staff.get("store_name"),
             "store_type":         staff.get("store_type"),
-            "scope":              "store",
+            # ⚠️ FIXED: hardcoded regardless of the staff doc's own scope --
+            # same bug as staff_login's token claim and StaffLogin.jsx's
+            # localStorage write (both already fixed); this is the third
+            # copy of the same mistake, for an HQ-scoped staff login.
+            "scope":              staff.get("scope", "store"),
             "account_type":       "department_retailer",
         }
 
