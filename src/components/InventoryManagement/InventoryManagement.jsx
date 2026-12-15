@@ -148,16 +148,24 @@ export default function InventoryManagement() {
     }
   })();
   // Discount Manager and Promotions are tenant-wide tools (a change here
-  // applies at every store, not just this one) — HQ always has access to
-  // both; a store admin only gets whichever HQ has explicitly granted.
+  // applies at every store, not just this one) — a true HQ ADMIN account
+  // always has access to both; a store admin, or an HQ-SCOPED STAFF login,
+  // only gets whichever HQ has explicitly granted (StaffLoginsPanel.jsx's
+  // top-level permission picker, separate from the department-tab picker).
   // These are two SEPARATE permissions ("discount_manager",
   // "promotions_manager" — see Hqadminmanagement.jsx's PERMISSIONS list and
   // deps.get_hq_or_discount_manager_tenant / get_hq_or_promotions_manager_tenant
   // on the backend) — HQ can grant one, both, or neither. Cached in
   // admin_login_data by DepartmentRouteGuard on every route verify, so this
   // reads instantly with no extra network call.
-  const canManageDiscounts = isHQ || cachedPermissions.includes("discount_manager");
-  const canManagePromotions = isHQ || cachedPermissions.includes("promotions_manager");
+  //
+  // isStaff is read here (not just below) because an HQ-scoped staff login
+  // also satisfies isHQ (store_id: null) -- without excluding it, isHQ alone
+  // would silently hand every HQ-scoped staff login BOTH tenant-wide tools
+  // regardless of what was actually ticked for them.
+  const isStaff = localStorage.getItem("auth_kind") === "staff";
+  const canManageDiscounts = (isHQ && !isStaff) || cachedPermissions.includes("discount_manager");
+  const canManagePromotions = (isHQ && !isStaff) || cachedPermissions.includes("promotions_manager");
   // A staff login (username+password, no email — StaffLoginsPanel.jsx) can
   // optionally be narrowed to specific Inventory tabs by whoever created it
   // (the ids match the sidebar's own keys, e.g. "stock.storeStock"). An
@@ -174,7 +182,6 @@ export default function InventoryManagement() {
     "reports.warehouseWise", "reports.poGrnVariance", "reports.stockVarianceTrend",
   ];
   const selectedInventoryTabs = getStaffTabsFor("Inventory", inventoryTabIds);
-  const isStaff = localStorage.getItem("auth_kind") === "staff";
   const hasSpecialInventoryGrant = cachedPermissions.includes("discount_manager") || cachedPermissions.includes("promotions_manager");
   const hasInventoryTab = (tab) => !isStaff ||
     (selectedInventoryTabs.length === 0 && !hasSpecialInventoryGrant) || selectedInventoryTabs.includes(tab);

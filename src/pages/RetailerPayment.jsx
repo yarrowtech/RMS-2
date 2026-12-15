@@ -15,6 +15,12 @@ export default function RetailerPayment() {
   const paymentLinkId = query.get("razorpay_payment_link_id");
   // Razorpay may append its query parameters without preserving the status flag.
   const isProcessing = status === "processing" || Boolean(paymentLinkId);
+  // A fresh signup has no session yet, so it can only ever be told by email
+  // once activated. A renewal is paid by an already-logged-in tenant, whose
+  // browser still holds that session -- the effect below polls and redirects
+  // it straight back into /admin once the webhook confirms payment, with no
+  // email involved at all. The two cases need different copy below.
+  const hasSession = Boolean(getAdminToken());
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -73,7 +79,11 @@ export default function RetailerPayment() {
           {isProcessing ? <>
             <CheckCircle2 className="text-emerald-600" size={42} />
             <h2 className="mt-5 text-2xl font-black text-slate-950">We are confirming your payment</h2>
-            <p className="mt-3 text-sm leading-6 text-slate-600">Razorpay has returned you to RMS. Your workspace is activated only after the signed Razorpay webhook confirms the payment. We will send the set-password email to your registered business email once that is complete.</p>
+            <p className="mt-3 text-sm leading-6 text-slate-600">
+              {hasSession
+                ? "Razorpay has returned you to RMS. Your renewal is confirmed only after the signed Razorpay webhook verifies the payment — once that happens (usually a few seconds), you'll be redirected straight back into your admin workspace automatically. No action needed; keep this tab open."
+                : "Razorpay has returned you to RMS. Your workspace is activated only after the signed Razorpay webhook confirms the payment. We will send the set-password email to your registered business email once that is complete."}
+            </p>
             {message && <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{message}</p>}
           </> : <>
             <ShieldCheck className="text-emerald-600" size={42} />

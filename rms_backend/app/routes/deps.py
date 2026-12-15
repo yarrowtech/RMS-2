@@ -223,12 +223,15 @@ def _hq_or_permission_tenant_factory(permission: str):
     unlock. This factory keeps both dependencies' logic identical and only
     the permission id they check apart."""
     async def _dep(ctx: Dict[str, Any] = Depends(get_tenant)) -> Dict[str, Any]:
-        if ctx["scope"] == "hq":
+        # A true HQ ADMIN (not a staff login) always passes -- but an
+        # HQ-scoped STAFF login also has scope=="hq" (store_id: None) now
+        # that those exist, so it must NOT get this auto-bypass too; it
+        # needs the permission explicitly ticked, same as a store admin.
+        if ctx["scope"] == "hq" and not ctx.get("_is_staff"):
             return ctx
-        if ctx["scope"] in ("store", "branch"):
-            permissions = set(ctx.get("_permissions") or [])
-            if permission in permissions:
-                return ctx
+        permissions = set(ctx.get("_permissions") or [])
+        if permission in permissions:
+            return ctx
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="HQ access only. Store admins cannot access this resource.",
