@@ -117,6 +117,37 @@ async def get_payment_return_status(
         "redirect_path": "/admin" if verified and ctx.get("scope") == "hq" else None,
     }
 
+
+@router.get("/public-payment-status")
+async def get_public_payment_status(payment_link_id: str, reference: str):
+    """Session-less counterpart to /payment-return-status, for the Razorpay
+    return page (RetailerPayment.jsx) when the browser that pays isn't the
+    one already logged into HQ Admin -- e.g. the link was opened from an
+    email on a different device/browser, or the admin had logged out. Both
+    payment_link_id and the full reference string (already sitting in the
+    return URL's own query params, not secret) must match the SAME payment
+    record, so this can't be used to probe other tenants' payment status by
+    link id alone. Deliberately returns nothing beyond "captured or not" --
+    no tenant/amount/plan details -- since this is reachable with no auth
+    at all."""
+    payment_link_id = str(payment_link_id or "").strip()
+    reference = str(reference or "").strip()
+    if not payment_link_id or not reference:
+        raise HTTPException(status_code=400, detail="payment_link_id and reference are required.")
+
+    payment = await retailer_subscription_payments_collection.find_one(
+        {
+            "razorpay_payment_link_id": payment_link_id,
+            "razorpay_payment_link_reference": reference,
+        },
+        {"status": 1},
+    )
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment link was not found.")
+
+    return {"captured": payment.get("status") == "captured"}
+
+
 @router.post("/renew")
 async def create_retailer_renewal_link(ctx: dict = Depends(get_tenant)):
     """Create a short-lived Razorpay-hosted renewal link for the current plan."""

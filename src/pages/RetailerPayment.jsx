@@ -13,41 +13,54 @@ export default function RetailerPayment() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
   const status = query.get("status");
   const paymentLinkId = query.get("razorpay_payment_link_id");
+  const reference = query.get("razorpay_payment_link_reference_id") || "";
   // Razorpay may append its query parameters without preserving the status flag.
   const isProcessing = status === "processing" || Boolean(paymentLinkId);
   // A fresh signup has no session yet, so it can only ever be told by email
-  // once activated. A renewal is paid by an already-logged-in tenant, whose
-  // browser still holds that session -- the effect below polls and redirects
-  // it straight back into /admin once the webhook confirms payment, with no
-  // email involved at all. The two cases need different copy below.
+  // once activated. A renewal is identified by its own reference prefix
+  // (RMS-RENEW-...), set by create_retailer_renewal_link regardless of
+  // whether THIS browser happens to still hold that tenant's login token --
+  // Razorpay can return the payer to any browser/device, logged in or not.
   const hasSession = Boolean(getAdminToken());
+  const isRenewal = reference.startsWith("RMS-RENEW-");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
     if (!isProcessing || !paymentLinkId) return undefined;
     const token = getAdminToken();
-    // New onboarding has no admin session. It must wait for the secure setup email.
-    if (!token) return undefined;
+
+    // Fresh signup, no session: nothing to poll with -- it's activated by
+    // the signup webhook's own set-password email instead. Leave as-is.
+    if (!token && !isRenewal) return undefined;
 
     let cancelled = false;
     let attempts = 0;
     const checkVerifiedPayment = async () => {
       try {
-        const response = await fetch(
-          `${API_BASE_URL}/api/retailer-subscriptions/payment-return-status?payment_link_id=${encodeURIComponent(paymentLinkId)}`,
-          { headers: { Authorization: `Bearer ${token}` } },
-        );
+        // Prefer the authenticated check when this browser DOES still hold
+        // a valid session (it can redirect straight into /admin, no extra
+        // login step) -- otherwise fall back to the session-less renewal
+        // check, which only ever reports back "captured or not".
+        const url = token
+          ? `${API_BASE_URL}/api/retailer-subscriptions/payment-return-status?payment_link_id=${encodeURIComponent(paymentLinkId)}`
+          : `${API_BASE_URL}/api/retailer-subscriptions/public-payment-status?payment_link_id=${encodeURIComponent(paymentLinkId)}&reference=${encodeURIComponent(reference)}`;
+        const response = await fetch(url, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
         if (!response.ok) return;
         const data = await response.json();
         if (cancelled) return;
-        if (data.verified && data.redirect_path) {
-          setMessage("Payment verified. Opening your HQ Admin workspace...");
-          window.setTimeout(() => window.location.replace(data.redirect_path), 650);
+
+        const captured = token ? data.verified : data.captured;
+        if (captured) {
+          if (token && data.redirect_path) {
+            setMessage("Payment verified. Opening your HQ Admin workspace...");
+            window.setTimeout(() => window.location.replace(data.redirect_path), 650);
+          } else {
+            setMessage("Renewal confirmed! Redirecting you to log in...");
+            window.setTimeout(() => window.location.replace("/admin/login"), 1200);
+          }
           return;
         }
-        if (!data.verified) {
-          setMessage("Payment received. Waiting for secure verification - this normally takes a few seconds.");
-        }
+        setMessage("Payment received. Waiting for secure verification - this normally takes a few seconds.");
       } catch {
         // Keep waiting: a temporary network problem must never mark payment as verified.
       }
@@ -63,7 +76,7 @@ export default function RetailerPayment() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [isProcessing, paymentLinkId]);
+  }, [isProcessing, paymentLinkId, isRenewal, reference]);
 
   return (
     <main className="grid min-h-screen place-items-center bg-[radial-gradient(circle_at_top,rgba(99,102,241,.18),transparent_32%),#f8fafc] p-4">
@@ -80,8 +93,10 @@ export default function RetailerPayment() {
             <CheckCircle2 className="text-emerald-600" size={42} />
             <h2 className="mt-5 text-2xl font-black text-slate-950">We are confirming your payment</h2>
             <p className="mt-3 text-sm leading-6 text-slate-600">
-              {hasSession
-                ? "Razorpay has returned you to RMS. Your renewal is confirmed only after the signed Razorpay webhook verifies the payment — once that happens (usually a few seconds), you'll be redirected straight back into your admin workspace automatically. No action needed; keep this tab open."
+              {isRenewal
+                ? (hasSession
+                    ? "Razorpay has returned you to RMS. Your renewal is confirmed only after the signed Razorpay webhook verifies the payment — once that happens (usually a few seconds), you'll be redirected straight back into your admin workspace automatically. No action needed; keep this tab open."
+                    : "Razorpay has returned you to RMS. Your renewal is confirmed only after the signed Razorpay webhook verifies the payment — once that happens (usually a few seconds), we'll send you straight to the login page. No email is sent for a renewal; keep this tab open.")
                 : "Razorpay has returned you to RMS. Your workspace is activated only after the signed Razorpay webhook confirms the payment. We will send the set-password email to your registered business email once that is complete."}
             </p>
             {message && <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{message}</p>}
