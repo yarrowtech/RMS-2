@@ -1113,6 +1113,7 @@ async def get_reorder_rules(
     search:     Optional[str] = Query(None),
     low_only:   bool          = Query(False),
     ctx:        dict          = Depends(get_hq_tenant),
+    _tab:       dict          = Depends(require_staff_tab("stock.reorderLevel")),
 ):
     tenant_id = ctx["tenant_id"]
 
@@ -1192,7 +1193,8 @@ async def get_reorder_rules(
 
 
 @router.post("/reorder-rules", status_code=201)
-async def create_reorder_rule(payload: dict, ctx: dict = Depends(get_hq_tenant)):
+async def create_reorder_rule(payload: dict, ctx: dict = Depends(get_hq_tenant),
+                               _tab: dict = Depends(require_staff_tab("stock.reorderLevel"))):
     tenant_id = ctx["tenant_id"]
     barcode = (payload.get("barcode") or "").strip()
     sku     = (payload.get("sku") or "").strip()
@@ -1237,7 +1239,8 @@ async def create_reorder_rule(payload: dict, ctx: dict = Depends(get_hq_tenant))
 
 
 @router.put("/reorder-rules/{rule_id}")
-async def update_reorder_rule(rule_id: str, payload: dict, ctx: dict = Depends(get_hq_tenant)):
+async def update_reorder_rule(rule_id: str, payload: dict, ctx: dict = Depends(get_hq_tenant),
+                               _tab: dict = Depends(require_staff_tab("stock.reorderLevel"))):
     try:
         oid = ObjectId(rule_id)
     except Exception:
@@ -1272,7 +1275,8 @@ async def update_reorder_rule(rule_id: str, payload: dict, ctx: dict = Depends(g
 
 
 @router.delete("/reorder-rules/{rule_id}")
-async def delete_reorder_rule(rule_id: str, ctx: dict = Depends(get_hq_tenant)):
+async def delete_reorder_rule(rule_id: str, ctx: dict = Depends(get_hq_tenant),
+                               _tab: dict = Depends(require_staff_tab("stock.reorderLevel"))):
     try:
         oid = ObjectId(rule_id)
     except Exception:
@@ -1482,6 +1486,7 @@ async def get_damage_return(
     department:  Optional[str] = Query(None),
     search:      Optional[str] = Query(None),
     ctx:         dict          = Depends(get_hq_tenant),
+    _tab:        dict          = Depends(require_staff_tab("stock.damagedReturned")),
 ):
     rows = []
     async for doc in damage_return_collection.find({"tenant_id": ctx["tenant_id"]}).sort("created_at", -1):
@@ -1528,7 +1533,8 @@ async def get_damage_return(
 
 
 @router.post("/damage-return", status_code=201)
-async def create_damage_return(payload: dict, ctx: dict = Depends(get_hq_tenant)):
+async def create_damage_return(payload: dict, ctx: dict = Depends(get_hq_tenant),
+                                _tab: dict = Depends(require_staff_tab("stock.damagedReturned"))):
     tenant_id = ctx["tenant_id"]
     rec_type = (payload.get("type") or "Damage").strip()
     if rec_type not in ("Damage", "Return"):
@@ -2052,6 +2058,7 @@ async def get_item_aging(
     bucket:     Optional[str] = Query(None),   # "0-30" | "31-60" | "61-90" | "90+"
     search:     Optional[str] = Query(None),
     ctx:        dict          = Depends(get_hq_tenant),
+    _tab:       dict          = Depends(require_staff_tab("reports.itemAging")),
 ):
     """
     Ages every currently-stocked item by days since it was received —
@@ -2195,6 +2202,7 @@ async def get_stock_valuation(
     warehouse:  Optional[str] = Query(None),
     search:     Optional[str] = Query(None),
     ctx:        dict          = Depends(get_hq_tenant),
+    _tab:       dict          = Depends(require_staff_tab("reports.valuation")),
 ):
     """
     Stock value = stockQty × cost rate, combined across central inventory
@@ -2464,6 +2472,7 @@ async def get_warehouse_stock(
     warehouse: Optional[str] = Query(None),
     search:    Optional[str] = Query(None),
     ctx:       dict          = Depends(get_hq_tenant),
+    _tab:      dict          = Depends(require_staff_tab("reports.warehouseWise")),
 ):
     """
     Current stock quantity per item, broken down by warehouse/store.
@@ -2554,6 +2563,7 @@ async def get_daily_stock_movement(
     to_date:   Optional[str] = Query(None),
     search:    Optional[str] = Query(None),
     ctx:       dict          = Depends(get_any_tenant),
+    _tab:      dict          = Depends(require_staff_tab("reports.dailyMovement")),
 ):
     """
     Same underlying events as /stock-ledger (GRN in/out + adjustments),

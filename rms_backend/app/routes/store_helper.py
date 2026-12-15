@@ -190,6 +190,8 @@ INVENTORY_TAB_PERMISSION_IDS = {
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
     "grn.grc", "grn.grn", "grn.supplierReturn",
     "stock.currentList", "stock.allocation", "reports.hierarchySales", "reports.salesReport",
+    "stock.reorderLevel", "stock.damagedReturned", "reports.valuation", "reports.itemAging",
+    "reports.dailyMovement", "reports.warehouseWise", "reports.poGrnVariance", "reports.stockVarianceTrend",
 }
 
 

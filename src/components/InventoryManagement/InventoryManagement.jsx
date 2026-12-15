@@ -168,6 +168,9 @@ export default function InventoryManagement() {
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
     "grn.grc", "grn.grn", "grn.supplierReturn", "reports.hierarchySales", "reports.salesReport",
     "stock.currentList", "stock.allocation",
+    "stock.reorderLevel", "stock.damagedReturned",
+    "reports.valuation", "reports.itemAging", "reports.dailyMovement",
+    "reports.warehouseWise", "reports.poGrnVariance", "reports.stockVarianceTrend",
   ];
   const selectedInventoryTabs = getStaffTabsFor("Inventory", inventoryTabIds);
   const isStaff = localStorage.getItem("auth_kind") === "staff";
@@ -282,14 +285,17 @@ export default function InventoryManagement() {
       // same page already built for the Admin dashboard (same endpoints),
       // just surfaced here too since this is where Inventory HQ users
       // actually work day to day.
+      // Reuses stock-allocation's own backend endpoints (store-summary,
+      // item-matrix) under the hood, so it shares that tab's permission
+      // id rather than a separate unenforceable one.
       case "stock.storeOverview":
-        return isHQ ? <AdminStoreWiseInventory /> : <HQOnly />;
+        return isHQ && hasInventoryTab("stock.allocation") ? <AdminStoreWiseInventory /> : <HQOnly />;
 
       // These show for BOTH — API is store-aware via JWT
       case "stock.ledger":
         return hasInventoryTab("stock.ledger") ? <InventoryManagementStockLedgerMovement /> : <HQOnly />;
       case "stock.reorderLevel":
-        return <InventoryManagementReorderLevelSetup />;
+        return hasInventoryTab("stock.reorderLevel") ? <InventoryManagementReorderLevelSetup /> : <HQOnly />;
       case "stock.adjustment":
         return hasInventoryTab("stock.adjustment") ? <InventoryManagementStockAdjustment /> : <HQOnly />;
       case "stock.stockTake":
@@ -300,7 +306,7 @@ export default function InventoryManagement() {
           ? <MinimalPlaceholder title="Stock Transfer is not needed" subtitle="This business has one store and no separate central inventory. Use Stock Ledger for receipts, sales and adjustments." />
           : <InventoryManagementStockTransfer />;
       case "stock.damagedReturned":
-        return <InventoryManagementDamageAndReturn />;
+        return hasInventoryTab("stock.damagedReturned") ? <InventoryManagementDamageAndReturn /> : <HQOnly />;
       case "stock.discounts":
         return canManageDiscounts ? <InventoryManagementDiscountManager /> : <HQOnly />;
       case "stock.promotions":
@@ -322,26 +328,26 @@ export default function InventoryManagement() {
       case "reports.hierarchySales":
         return hasInventoryTab("reports.hierarchySales") ? <InventoryManagementHierarchySalesReport /> : <HQOnly />;
       case "reports.valuation":
-        return <InventoryManagementStockValuationReport />;
+        return hasInventoryTab("reports.valuation") ? <InventoryManagementStockValuationReport /> : <HQOnly />;
       case "reports.itemAging":
-        return <InventoryManagementItemAgingReport />;
+        return hasInventoryTab("reports.itemAging") ? <InventoryManagementItemAgingReport /> : <HQOnly />;
       case "reports.dailyMovement":
-        return <InventoryManagementDailyStockMovement />;
+        return hasInventoryTab("reports.dailyMovement") ? <InventoryManagementDailyStockMovement /> : <HQOnly />;
       case "reports.warehouseWise":
         // Keyed on the drill-down context so clicking a DIFFERENT store/status
         // card while already on this tab remounts it with the new filter —
         // initialWarehouse/initialStatus only seed state on first mount.
-        return (
+        return hasInventoryTab("reports.warehouseWise") ? (
           <InventoryManagementWareHouseWizeStock
             key={`${navContext?.warehouse || ""}|${navContext?.status || ""}`}
             initialWarehouse={navContext?.warehouse || ""}
             initialStatus={navContext?.status || ""}
           />
-        );
+        ) : <HQOnly />;
       case "reports.poGrnVariance":
-        return <InventoryManagementPoGrnVariance />;
+        return hasInventoryTab("reports.poGrnVariance") ? <InventoryManagementPoGrnVariance /> : <HQOnly />;
       case "reports.stockVarianceTrend":
-        return <InventoryManagementStockVarianceTrend />;
+        return hasInventoryTab("reports.stockVarianceTrend") ? <InventoryManagementStockVarianceTrend /> : <HQOnly />;
 
       // ── SETTINGS (both) ───────────────────────────────────────────────────
       case "support":

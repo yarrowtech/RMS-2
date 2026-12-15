@@ -636,7 +636,8 @@ async def session_reconciliation(
 
 
 @router.get("/variance-report")
-async def variance_report(days: int = Query(180, ge=1, le=3650), ctx: TenantCtx = Depends(get_any_tenant)):
+async def variance_report(days: int = Query(180, ge=1, le=3650), ctx: TenantCtx = Depends(get_any_tenant),
+                           _tab: dict = Depends(require_staff_tab("reports.stockVarianceTrend"))):
     """Chronic-variance finder across every POSTED stock take in the lookback
     window -- a single count going negative is normal shrink/damage noise,
     but the same barcode landing short across MULTIPLE separate counts is

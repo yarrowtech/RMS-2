@@ -293,14 +293,14 @@ export default function RMSInventorySidebar({
             {/* HQ sees central stock list + allocation */}
             {isHQ && hasInventoryTab("stock.currentList") && childItem("stock.currentList", <FaListAlt />,  "Central Stock List")}
             {isHQ && hasInventoryTab("stock.allocation") && childItem("stock.allocation",  <FaBoxOpen />,  "Stock Allocation")}
-            {isHQ && childItem("stock.storeOverview", <FaMapMarkedAlt />, "Store Allocation Overview")}
+            {isHQ && hasInventoryTab("stock.allocation") && childItem("stock.storeOverview", <FaMapMarkedAlt />, "Store Allocation Overview")}
 
             {/* Store sees their own store stock */}
             {isStore && hasInventoryTab("stock.storeStock") && childItem("stock.storeStock", <FaStore />, "Store Stock")}
 
             {/* Store users get the operational essentials only. */}
             {hasInventoryTab("stock.ledger") && childItem("stock.ledger", <FaExchangeAlt />, "Stock Ledger / Movement")}
-            {isHQ && childItem("stock.reorderLevel", <FaClipboardList />, "Reorder Level Setup")}
+            {isHQ && hasInventoryTab("stock.reorderLevel") && childItem("stock.reorderLevel", <FaClipboardList />, "Reorder Level Setup")}
             {hasInventoryTab("stock.adjustment") && childItem("stock.adjustment", <FaExchangeAlt />, "Stock Adjustment")}
             {hasInventoryTab("stock.stockTake") && childItem("stock.stockTake", <FaClipboardCheck />, "Stock Take")}
             {!isSingleStore && hasInventoryTab("stock.transfer") && childItem(
@@ -308,7 +308,7 @@ export default function RMSInventorySidebar({
               <FaWarehouse />,
               isHQ ? "Stock Transfer" : "Return Stock to Central"
             )}
-            {isHQ && childItem("stock.damagedReturned", <FaExclamationTriangle />, "Damaged / Returned Stock")}
+            {isHQ && hasInventoryTab("stock.damagedReturned") && childItem("stock.damagedReturned", <FaExclamationTriangle />, "Damaged / Returned Stock")}
             {/* Tenant-wide tools — hidden entirely from a store admin HQ
                 hasn't explicitly granted them to, rather than shown as a
                 dead-end tab that 403s on every action. Two separate
@@ -346,12 +346,12 @@ export default function RMSInventorySidebar({
               <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
                 {hasInventoryTab("reports.salesReport") && childItem("reports.salesReport",     <FaFileInvoiceDollar />, "Sales Report")}
                 {hasInventoryTab("reports.hierarchySales") && childItem("reports.hierarchySales",<FaSitemap />,     "Division/Section Sales Report")}
-                {childItem("reports.valuation",    <FaChartLine />,    "Stock Valuation Report")}
-                {childItem("reports.itemAging",    <FaClock />,        "Item Aging Report")}
-                {childItem("reports.dailyMovement",<FaExchangeAlt />,  "Daily Stock Movement")}
-                {childItem("reports.warehouseWise",<FaWarehouse />,    "Warehouse Wise Stock")}
-                {childItem("reports.poGrnVariance",<FaBalanceScale />, "PO vs GRN Variance")}
-                {childItem("reports.stockVarianceTrend",<FaExclamationTriangle />, "Stock Variance Trend")}
+                {hasInventoryTab("reports.valuation") && childItem("reports.valuation",    <FaChartLine />,    "Stock Valuation Report")}
+                {hasInventoryTab("reports.itemAging") && childItem("reports.itemAging",    <FaClock />,        "Item Aging Report")}
+                {hasInventoryTab("reports.dailyMovement") && childItem("reports.dailyMovement",<FaExchangeAlt />,  "Daily Stock Movement")}
+                {hasInventoryTab("reports.warehouseWise") && childItem("reports.warehouseWise",<FaWarehouse />,    "Warehouse Wise Stock")}
+                {hasInventoryTab("reports.poGrnVariance") && childItem("reports.poGrnVariance",<FaBalanceScale />, "PO vs GRN Variance")}
+                {hasInventoryTab("reports.stockVarianceTrend") && childItem("reports.stockVarianceTrend",<FaExclamationTriangle />, "Stock Variance Trend")}
               </div>
             )}
           </>

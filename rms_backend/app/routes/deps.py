@@ -319,6 +319,8 @@ INVENTORY_TAB_PERMISSION_IDS = {
     # of these would compute an EMPTY granted_tabs intersection below and
     # be treated as "every tab allowed" instead of actually narrowed.
     "stock.currentList", "stock.allocation", "reports.hierarchySales", "reports.salesReport",
+    "stock.reorderLevel", "stock.damagedReturned", "reports.valuation", "reports.itemAging",
+    "reports.dailyMovement", "reports.warehouseWise", "reports.poGrnVariance", "reports.stockVarianceTrend",
 }
 
 

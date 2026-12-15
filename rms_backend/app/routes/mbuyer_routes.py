@@ -2,7 +2,7 @@
 
 
 from fastapi import APIRouter, HTTPException, Query, Depends
-from .deps import get_hq_tenant
+from .deps import get_hq_tenant, require_staff_tab
 from fastapi.responses import JSONResponse
 from typing import Optional, Any
 from datetime import datetime, timedelta, timezone
@@ -1787,7 +1787,8 @@ async def delete_calendar_event(event_id: str, ctx: dict = Depends(get_hq_tenant
 
 
 @router.get("/po-item-explorer")
-async def get_po_item_explorer(search: Optional[str] = Query(None), ctx: dict = Depends(get_hq_tenant)):
+async def get_po_item_explorer(search: Optional[str] = Query(None), ctx: dict = Depends(get_hq_tenant),
+                                _tab: dict = Depends(require_staff_tab("reports.poGrnVariance"))):
     """Read-only buyer view of lines from real purchase orders; never creates duplicate items."""
     rows = []
     async for po in purchaseorders_collection.find({"tenant_id": ctx["tenant_id"]}).sort("createdAt", -1):

@@ -123,8 +123,16 @@ const DEPARTMENT_TAB_PERMISSIONS = {
     { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
     { id: "reports.salesReport", label: "Sales Report", desc: "The same detailed Sales Report the Admin side has — bill-level and line-level sales, filters, and Excel/PDF export. HQ-scoped only — never shown to a store-scoped login regardless of this tick." },
     { id: "stock.currentList", label: "Central Stock List", desc: "Add/edit products, generate barcodes, reprice items — the full catalogue tool. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
-    { id: "stock.allocation", label: "Stock Allocation", desc: "Central vs. store stock summary views and item-level comparison across stores. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "stock.allocation", label: "Stock Allocation", desc: "Central vs. store stock summary views and item-level comparison across stores — also unlocks the Store Allocation Overview page, which reuses this same data. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
     { id: "reports.hierarchySales", label: "Division/Section Sales Report", desc: "RSP, qty sold, net sale and qty left rolled up by division/section/department, with Excel/PDF export. HQ-scoped only — never shown to a store-scoped login regardless of this tick." },
+    { id: "stock.reorderLevel", label: "Reorder Level Setup", desc: "Set per-product reorder thresholds. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "stock.damagedReturned", label: "Damaged / Returned Stock", desc: "Log and track damaged or returned stock. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "reports.valuation", label: "Stock Valuation Report", desc: "Stock-on-hand valued at cost/MRP across the tenant. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "reports.itemAging", label: "Item Aging Report", desc: "How long stock has sat unsold, by item. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "reports.dailyMovement", label: "Daily Stock Movement", desc: "Day-by-day stock-in/stock-out activity. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "reports.warehouseWise", label: "Warehouse Wise Stock", desc: "Stock broken down by warehouse/store location. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "reports.poGrnVariance", label: "PO vs GRN Variance", desc: "Compares what was ordered against what was actually received. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "reports.stockVarianceTrend", label: "Stock Variance Trend", desc: "Trend of stock-take variances over time. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
   ],
   // Merchandiser Buyer ids are the exact sidebar/render-switch keys
   // mbuyer.jsx and Sidedbar.jsx already use (e.g. "quick-order") -- see
