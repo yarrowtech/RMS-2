@@ -149,12 +149,15 @@ async def get_store_context(authorization: Optional[str] = None) -> dict:
         store_id   = admin.get("store_id")   or None
         store_name = admin.get("store_name") or None
         store_type = admin.get("store_type") or None
-        # Staff logins are always store-scoped by design (never HQ); for a
-        # full admin, trust its own stored "scope" field (the authoritative
-        # Level choice made at creation -- see auth_routes.py's _store_info),
-        # falling back to the old store_id-based inference only for legacy
-        # admin records created before that field existed.
-        scope = "store" if is_staff else (admin.get("scope") or ("hq" if not store_id else "store"))
+        # Staff logins can now be HQ-scoped too (no store_id) -- trust the
+        # account's own stored "scope" field for both staff and full admins,
+        # falling back to store_id-based inference only for legacy records
+        # created before "scope" existed. (This was previously hardcoded to
+        # "store" for every staff login, which is wrong since HQ-scoped staff
+        # logins were introduced -- that silently forced them back into
+        # store scope here even though staff_login()/get_admin_me() already
+        # correctly report "hq".)
+        scope = admin.get("scope") or ("hq" if not store_id else "store")
     else:
         store_id   = payload.get("store_id")   or None
         store_name = payload.get("store_name") or None
