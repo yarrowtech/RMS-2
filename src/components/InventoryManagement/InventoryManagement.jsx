@@ -168,6 +168,7 @@ export default function InventoryManagement() {
     "stock.storeStock", "stock.ledger", "stock.adjustment", "stock.stockTake", "stock.transfer",
     "grn.grc", "grn.grn", "grn.supplierReturn", "reports.hierarchySales", "reports.salesReport",
     "stock.currentList", "stock.allocation",
+    "dashboard.summary", "dashboard.aging",
     "stock.reorderLevel", "stock.damagedReturned",
     "reports.valuation", "reports.itemAging", "reports.dailyMovement",
     "reports.warehouseWise", "reports.poGrnVariance", "reports.stockVarianceTrend",
@@ -262,9 +263,9 @@ export default function InventoryManagement() {
 
       // ── DASHBOARD (HQ only) ───────────────────────────────────────────────
       case "dashboard.summary":
-        return isHQ ? <InventoryManagementStockSummeryOverview onNavigate={navigateTo} /> : <HQOnly />;
+        return isHQ && hasInventoryTab("dashboard.summary") ? <InventoryManagementStockSummeryOverview onNavigate={navigateTo} /> : <HQOnly />;
       case "dashboard.aging":
-        return isHQ ? <InventoryManagemntExpiryAgingItems /> : <HQOnly />;
+        return isHQ && hasInventoryTab("dashboard.aging") ? <InventoryManagemntExpiryAgingItems /> : <HQOnly />;
 
       // ── STOCK MANAGEMENT ─────────────────────────────────────────────────
 

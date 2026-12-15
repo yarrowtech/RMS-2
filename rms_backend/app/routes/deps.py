@@ -321,6 +321,7 @@ INVENTORY_TAB_PERMISSION_IDS = {
     "stock.currentList", "stock.allocation", "reports.hierarchySales", "reports.salesReport",
     "stock.reorderLevel", "stock.damagedReturned", "reports.valuation", "reports.itemAging",
     "reports.dailyMovement", "reports.warehouseWise", "reports.poGrnVariance", "reports.stockVarianceTrend",
+    "dashboard.summary", "dashboard.aging",
 }
 
 

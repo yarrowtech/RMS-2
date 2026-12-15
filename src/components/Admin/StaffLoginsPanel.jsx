@@ -113,6 +113,8 @@ const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((g) => g.items);
 // staff login's department is also narrowable, not only a full admin's.
 const DEPARTMENT_TAB_PERMISSIONS = {
   "Inventory": [
+    { id: "dashboard.summary", label: "Stock Summary Overview", desc: "The Dashboard landing page — stock KPIs and quick links. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
+    { id: "dashboard.aging", label: "Expiry & Aging Items", desc: "Products nearing/past expiry, tracked from GRN inward records. HQ-scoped only — a store-scoped login never sees this regardless of this tick." },
     { id: "stock.storeStock", label: "Store Stock", desc: "View/adjust the stock quantities physically held at this staff's store." },
     { id: "stock.ledger", label: "Stock Ledger / Movement", desc: "View stock movement history. Read-only — there's no write action to gate here." },
     { id: "stock.adjustment", label: "Stock Adjustment", desc: "Create manual stock adjustments (damage, correction, write-off, etc.)." },

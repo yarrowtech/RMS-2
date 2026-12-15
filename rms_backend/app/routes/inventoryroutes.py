@@ -1645,7 +1645,8 @@ async def create_damage_return(payload: dict, ctx: dict = Depends(get_hq_tenant)
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/dashboard")
-async def get_inventory_dashboard(ctx: dict = Depends(get_hq_tenant)):
+async def get_inventory_dashboard(ctx: dict = Depends(get_hq_tenant),
+                                   _tab: dict = Depends(require_staff_tab("dashboard.summary"))):
     """
     Single endpoint that returns all data needed for the inventory dashboard.
     """
@@ -1880,6 +1881,7 @@ async def get_expiry_aging(
     status:     Optional[str] = Query(None),   # "Expired" | "Expiring Soon" | "OK"
     min_aging:  Optional[int] = Query(None),   # filter rows with aging >= this value
     ctx:        dict          = Depends(get_hq_tenant),
+    _tab:       dict          = Depends(require_staff_tab("dashboard.aging")),
 ):
     """
     Returns all GRN items that have an expiryDate set.

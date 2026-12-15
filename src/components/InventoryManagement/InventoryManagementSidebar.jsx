@@ -272,22 +272,41 @@ export default function RMSInventorySidebar({
           "[-webkit-overflow-scrolling:touch]"
         )}
       >
-        {/* ── Dashboard (HQ only — store doesn't need summary/expiry) ── */}
-        {isHQ && (
-          <>
-            {groupHeader(<FaChartPie />, "Dashboard", dashOpen, "dash", String(active).startsWith("dashboard."))}
-            {dashOpen && (
-              <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
-                {childItem("dashboard.summary", <FaChartPie />, "Stock Summary Overview")}
-                {childItem("dashboard.aging",   <FaClock />,    "Expiry & Aging Items")}
-              </div>
-            )}
-          </>
-        )}
-
-        {/* ── Stock Management ── */}
-        {groupHeader(<FaBoxes />, "Stock Management", stockOpen, "stock", String(active).startsWith("stock."))}
-        {stockOpen && (
+        {/* A group header is only worth showing if at least one of its own
+            child tabs would actually render for this login -- otherwise a
+            staff login narrowed to e.g. just Sales Report would still see
+            empty, dead-end "Dashboard"/"Stock Management"/"GRC /GRN
+            Management" dropdowns with nothing inside them. */}
+        {(() => {
+          const dashboardVisible = isHQ && (hasInventoryTab("dashboard.summary") || hasInventoryTab("dashboard.aging"));
+          const stockVisible =
+            (isHQ && (hasInventoryTab("stock.currentList") || hasInventoryTab("stock.allocation") || hasInventoryTab("stock.reorderLevel") || hasInventoryTab("stock.damagedReturned"))) ||
+            (isStore && hasInventoryTab("stock.storeStock")) ||
+            hasInventoryTab("stock.ledger") || hasInventoryTab("stock.adjustment") || hasInventoryTab("stock.stockTake") ||
+            (!isSingleStore && hasInventoryTab("stock.transfer")) ||
+            canManageDiscounts || canManagePromotions;
+          const grnVisible = canReceive && (hasInventoryTab("grn.grc") || hasInventoryTab("grn.grn") || hasInventoryTab("grn.supplierReturn"));
+          const reportsVisible = isHQ && (
+            hasInventoryTab("reports.salesReport") || hasInventoryTab("reports.hierarchySales") ||
+            hasInventoryTab("reports.valuation") || hasInventoryTab("reports.itemAging") ||
+            hasInventoryTab("reports.dailyMovement") || hasInventoryTab("reports.warehouseWise") ||
+            hasInventoryTab("reports.poGrnVariance") || hasInventoryTab("reports.stockVarianceTrend")
+          );
+          return (
+            <>
+              {dashboardVisible && (
+                <>
+                  {groupHeader(<FaChartPie />, "Dashboard", dashOpen, "dash", String(active).startsWith("dashboard."))}
+                  {dashOpen && (
+                    <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
+                      {hasInventoryTab("dashboard.summary") && childItem("dashboard.summary", <FaChartPie />, "Stock Summary Overview")}
+                      {hasInventoryTab("dashboard.aging") && childItem("dashboard.aging",   <FaClock />,    "Expiry & Aging Items")}
+                    </div>
+                  )}
+                </>
+              )}
+              {stockVisible && groupHeader(<FaBoxes />, "Stock Management", stockOpen, "stock", String(active).startsWith("stock."))}
+              {stockVisible && stockOpen && (
           <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
 
             {/* HQ sees central stock list + allocation */}
@@ -318,44 +337,47 @@ export default function RMSInventorySidebar({
           </div>
         )}
 
-        {/* ── GRN / GRC (HQ and single-store receiving) ── */}
-        {canReceive && (
-          <>
-            {groupHeader(
-              <FaTruckLoading />,
-              "GRC /GRN Management",
-              grnOpen,
-              "grn",
-              String(active).startsWith("grn.")
-            )}
-            {grnOpen && (
-              <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
-                {hasInventoryTab("grn.grc") && childItem("grn.grc",           <FaExchangeAlt />, "Goods Return Challan (GRC)")}
-                {hasInventoryTab("grn.grn") && childItem("grn.grn",           <FaTruckLoading />, "Goods Receipt Note (GRN)")}
-                {canReceive && hasInventoryTab("grn.supplierReturn") && childItem("grn.supplierReturn",<FaMapMarkedAlt />, "Supplier Return Register")}
-              </div>
-            )}
-          </>
-        )}
+              {/* ── GRN / GRC (HQ and single-store receiving) ── */}
+              {grnVisible && (
+                <>
+                  {groupHeader(
+                    <FaTruckLoading />,
+                    "GRC /GRN Management",
+                    grnOpen,
+                    "grn",
+                    String(active).startsWith("grn.")
+                  )}
+                  {grnOpen && (
+                    <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
+                      {hasInventoryTab("grn.grc") && childItem("grn.grc",           <FaExchangeAlt />, "Goods Return Challan (GRC)")}
+                      {hasInventoryTab("grn.grn") && childItem("grn.grn",           <FaTruckLoading />, "Goods Receipt Note (GRN)")}
+                      {hasInventoryTab("grn.supplierReturn") && childItem("grn.supplierReturn",<FaMapMarkedAlt />, "Supplier Return Register")}
+                    </div>
+                  )}
+                </>
+              )}
 
-        {/* Reports remain an HQ responsibility; store users use the ledger. */}
-        {isHQ && (
-          <>
-            {groupHeader(<FaFileAlt />, "Reports", reportsOpen, "reports", String(active).startsWith("reports."))}
-            {reportsOpen && (
-              <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
-                {hasInventoryTab("reports.salesReport") && childItem("reports.salesReport",     <FaFileInvoiceDollar />, "Sales Report")}
-                {hasInventoryTab("reports.hierarchySales") && childItem("reports.hierarchySales",<FaSitemap />,     "Division/Section Sales Report")}
-                {hasInventoryTab("reports.valuation") && childItem("reports.valuation",    <FaChartLine />,    "Stock Valuation Report")}
-                {hasInventoryTab("reports.itemAging") && childItem("reports.itemAging",    <FaClock />,        "Item Aging Report")}
-                {hasInventoryTab("reports.dailyMovement") && childItem("reports.dailyMovement",<FaExchangeAlt />,  "Daily Stock Movement")}
-                {hasInventoryTab("reports.warehouseWise") && childItem("reports.warehouseWise",<FaWarehouse />,    "Warehouse Wise Stock")}
-                {hasInventoryTab("reports.poGrnVariance") && childItem("reports.poGrnVariance",<FaBalanceScale />, "PO vs GRN Variance")}
-                {hasInventoryTab("reports.stockVarianceTrend") && childItem("reports.stockVarianceTrend",<FaExclamationTriangle />, "Stock Variance Trend")}
-              </div>
-            )}
-          </>
-        )}
+              {/* Reports remain an HQ responsibility; store users use the ledger. */}
+              {reportsVisible && (
+                <>
+                  {groupHeader(<FaFileAlt />, "Reports", reportsOpen, "reports", String(active).startsWith("reports."))}
+                  {reportsOpen && (
+                    <div className={cn("space-y-2", sidebarOpen && "ml-4 border-l border-emerald-300/15 pl-3")}>
+                      {hasInventoryTab("reports.salesReport") && childItem("reports.salesReport",     <FaFileInvoiceDollar />, "Sales Report")}
+                      {hasInventoryTab("reports.hierarchySales") && childItem("reports.hierarchySales",<FaSitemap />,     "Division/Section Sales Report")}
+                      {hasInventoryTab("reports.valuation") && childItem("reports.valuation",    <FaChartLine />,    "Stock Valuation Report")}
+                      {hasInventoryTab("reports.itemAging") && childItem("reports.itemAging",    <FaClock />,        "Item Aging Report")}
+                      {hasInventoryTab("reports.dailyMovement") && childItem("reports.dailyMovement",<FaExchangeAlt />,  "Daily Stock Movement")}
+                      {hasInventoryTab("reports.warehouseWise") && childItem("reports.warehouseWise",<FaWarehouse />,    "Warehouse Wise Stock")}
+                      {hasInventoryTab("reports.poGrnVariance") && childItem("reports.poGrnVariance",<FaBalanceScale />, "PO vs GRN Variance")}
+                      {hasInventoryTab("reports.stockVarianceTrend") && childItem("reports.stockVarianceTrend",<FaExclamationTriangle />, "Stock Variance Trend")}
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          );
+        })()}
 
         <div className="h-6" />
       </nav>
