@@ -38,26 +38,46 @@ export default function RetailerPayment() {
     const checkVerifiedPayment = async () => {
       try {
         // Prefer the authenticated check when this browser DOES still hold
-        // a valid session (it can redirect straight into /admin, no extra
-        // login step) -- otherwise fall back to the session-less renewal
-        // check, which only ever reports back "captured or not".
-        const url = token
-          ? `${API_BASE_URL}/api/retailer-subscriptions/payment-return-status?payment_link_id=${encodeURIComponent(paymentLinkId)}`
-          : `${API_BASE_URL}/api/retailer-subscriptions/public-payment-status?payment_link_id=${encodeURIComponent(paymentLinkId)}&reference=${encodeURIComponent(reference)}`;
-        const response = await fetch(url, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
-        if (!response.ok) return;
-        const data = await response.json();
+        // a session token -- it can redirect straight into /admin with no
+        // extra login step. But a present token isn't necessarily a VALID
+        // one (expired/stale from an earlier session) -- if that call
+        // fails for any reason, still fall back to the session-less
+        // renewal check below rather than getting stuck, so a genuinely
+        // logged-in HQ admin is never wrongly sent to the login page, and
+        // a stale-token tab still resolves via the public check instead of
+        // silently doing nothing forever.
+        let captured = false;
+        let redirectPath = null;
+        if (token) {
+          const response = await fetch(
+            `${API_BASE_URL}/api/retailer-subscriptions/payment-return-status?payment_link_id=${encodeURIComponent(paymentLinkId)}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          );
+          if (response.ok) {
+            const data = await response.json();
+            captured = Boolean(data.verified);
+            redirectPath = data.redirect_path || null;
+          }
+        }
+        if (!captured && !redirectPath && isRenewal) {
+          const response = await fetch(
+            `${API_BASE_URL}/api/retailer-subscriptions/public-payment-status?payment_link_id=${encodeURIComponent(paymentLinkId)}&reference=${encodeURIComponent(reference)}`,
+          );
+          if (response.ok) {
+            const data = await response.json();
+            captured = Boolean(data.captured);
+          }
+        }
         if (cancelled) return;
 
-        const captured = token ? data.verified : data.captured;
+        if (redirectPath) {
+          setMessage("Payment verified. Opening your HQ Admin workspace...");
+          window.setTimeout(() => window.location.replace(redirectPath), 650);
+          return;
+        }
         if (captured) {
-          if (token && data.redirect_path) {
-            setMessage("Payment verified. Opening your HQ Admin workspace...");
-            window.setTimeout(() => window.location.replace(data.redirect_path), 650);
-          } else {
-            setMessage("Renewal confirmed! Redirecting you to log in...");
-            window.setTimeout(() => window.location.replace("/admin/login"), 1200);
-          }
+          setMessage("Renewal confirmed! Redirecting you to log in...");
+          window.setTimeout(() => window.location.replace("/admin/login"), 1200);
           return;
         }
         setMessage("Payment received. Waiting for secure verification - this normally takes a few seconds.");
