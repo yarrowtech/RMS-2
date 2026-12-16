@@ -1,12 +1,12 @@
 import { API_BASE_URL as APP_API_URL } from "../../config/api.js";
 
 
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import toast from "react-hot-toast";
 import {
   FaWarehouse, FaHistory, FaSearch, FaPlus, FaSave, FaTrash, FaTimes,
   FaSync, FaArrowRight, FaBoxOpen, FaTruck, FaCheckCircle, FaClock,
-  FaInbox,
+  FaInbox, FaBarcode,
 } from "react-icons/fa";
 
 const API = APP_API_URL;
@@ -169,6 +169,37 @@ export default function InventoryManagementStockAllocation() {
 
  const addDispatchLine = () =>
     setDispatchLines((l) => [...l, { lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0 }]);
+
+  // Scan-to-add: scanning (or typing + Enter) a barcode bumps an existing
+  // line's qty by 1 or fills/appends a fresh line, so a physical scanner can
+  // build the whole dispatch without clicking "Add Item" or hunting for a
+  // specific row's box each time.
+  const [scanDispatch, setScanDispatch] = useState("");
+  const scanDispatchRef = useRef(null);
+  const addOrIncrementDispatchLine = (rawCode) => {
+    const code = rawCode.trim();
+    if (!code) return;
+    setDispatchLines((lines) => {
+      const existing = lines.find((l) => l.barcode === code);
+      if (existing) {
+        return lines.map((l) => l.lineId === existing.lineId
+          ? { ...l, qty: Math.min(Number(l.available) || 0, (Number(l.qty) || 0) + 1) }
+          : l);
+      }
+      const found = sourceStock.find((r) => r.barcode === code);
+      if (!found) toast.error(`Barcode ${code} not found in ${isHQ ? "central" : "store"} stock.`);
+      const blankIdx = lines.findIndex((l) => !l.barcode.trim());
+      const newLine = {
+        lineId: cryptoId(), barcode: code,
+        product: found ? (found.description || code) : "",
+        available: found ? (found.available ?? found.stockQty ?? 0) : 0,
+        qty: 1, rate: found ? (found.rate || 0) : 0,
+      };
+      return blankIdx >= 0 ? lines.map((l, i) => (i === blankIdx ? newLine : l)) : [...lines, newLine];
+    });
+    setScanDispatch("");
+    scanDispatchRef.current?.focus();
+  };
 
 
   const removeDispatchLine = (lineId) => {
@@ -414,6 +445,19 @@ export default function InventoryManagementStockAllocation() {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition">
                 <FaPlus size={10} /> Add Item
               </button>
+            </div>
+            <div className="px-4 pt-3 bg-slate-50/60">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-700 mb-1">
+                <FaBarcode /> Scan barcode to add / +1 qty
+              </label>
+              <input
+                ref={scanDispatchRef}
+                value={scanDispatch}
+                onChange={(e) => setScanDispatch(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addOrIncrementDispatchLine(scanDispatch); } }}
+                placeholder="Scan or type a barcode, then press Enter"
+                className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 text-sm font-mono text-indigo-900 placeholder:text-indigo-300 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              />
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm min-w-[700px]">

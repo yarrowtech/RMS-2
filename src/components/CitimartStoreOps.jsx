@@ -559,6 +559,13 @@ export default function CitimartStoreOps() {
   const ownStoreCode = STORES.find((s) => normalize(s.name) === normalize(ownStoreName))?.code || "";
 
   const [accessError, setAccessError] = useState("");
+  // Must be declared before any early return below -- React requires every
+  // hook to run on every render, and `blocked`/the store-mismatch branch can
+  // each become true only after the first render (inside the effect below),
+  // so a hook declared after those `return`s would be skipped on that later
+  // render and throw "Rendered fewer hooks than expected", crashing to a
+  // blank white page.
+  const [view, setView] = useState(scope === "store" ? ownStoreCode : "ALL");
   useEffect(() => {
     api(`/live?store=${ownStoreCode || "NM"}&date=${todayISO()}`).catch((e) => {
       // Only a genuine "wrong tenant" 404 should show the generic blocked
@@ -575,7 +582,6 @@ export default function CitimartStoreOps() {
     return <div className="p-8 text-center text-sm text-slate-500">{accessError || "Your login isn't assigned to a recognised Citimart store yet (New Market / Hatibagan / Chowringhee). Ask HQ to reassign your store in Admin Management."}</div>;
   }
 
-  const [view, setView] = useState(scope === "store" ? ownStoreCode : "ALL");
   const navBtn = (active) => `flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-sm font-bold transition ${active ? "bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white shadow" : "text-slate-600 hover:bg-violet-50"}`;
   const storeChoices = scope === "store" ? STORES.filter((s) => s.code === ownStoreCode) : STORES;
 
