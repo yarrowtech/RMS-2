@@ -6,6 +6,7 @@ from typing import List, Optional
 from datetime import datetime
 from io import BytesIO
 from html import escape
+import re
 import secrets
 from bson import ObjectId
 
@@ -51,6 +52,7 @@ class GRCItemModel(BaseModel):
     gsm:               str = ""
     width:             str = ""
     color:             str = ""
+    size:              str = ""
     unit:              str = ""
     image_url:         str = ""
     catalogue_item_id: str = ""
@@ -265,12 +267,49 @@ async def resolve_real_barcode_for_grc(item: dict, tenant_id: str) -> str:
                 print(f"[GRC resolve_barcode] '{desc}' → '{real_bc}'")
                 return real_bc
         else:
-            variants = prod.get("variants", [])
-            if variants:
-                real_bc = (variants[0].get("barcode") or "").strip()
-                if real_bc:
-                    print(f"[GRC resolve_barcode] '{desc}' (variant) → '{real_bc}'")
+            variants = [v for v in (prod.get("variants") or []) if (v.get("barcode") or "").strip()]
+            if not variants:
+                print(f"[GRC resolve_barcode] '{desc}' → no product match, keeping '{bc}'")
+                return bc
+
+            # A variant product (e.g. S/M/L/XL) can't be resolved from the
+            # description alone -- every size shares the same product_name.
+            # Match on the size/color the GRC line actually carries; only
+            # fall back to "the one variant" when there's genuinely just one.
+            size  = (item.get("size") or "").strip().lower()
+            color = (item.get("color") or "").strip().lower()
+            if size or color:
+                matches = [
+                    v for v in variants
+                    if (not size or (v.get("size_label") or "").strip().lower() == size)
+                    and (not color or (v.get("color") or "").strip().lower() == color)
+                ]
+                if len(matches) == 1:
+                    real_bc = matches[0]["barcode"].strip()
+                    print(f"[GRC resolve_barcode] '{desc}' (variant size={size!r} color={color!r}) → '{real_bc}'")
                     return real_bc
+                if len(matches) > 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"'{desc}' has more than one matching size/colour variant. Pick the exact item from the product search instead of typing a description.",
+                    )
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"'{desc}' has no variant matching size '{item.get('size') or ''}' / colour '{item.get('color') or ''}'. Pick the exact item from the product search.",
+                )
+
+            if len(variants) == 1:
+                real_bc = variants[0]["barcode"].strip()
+                print(f"[GRC resolve_barcode] '{desc}' (single variant) → '{real_bc}'")
+                return real_bc
+
+            # Multiple sizes/colours exist and nothing on the line says
+            # which one this is -- guessing variants[0] here used to silently
+            # mis-tag every size as whichever variant happened to be first.
+            raise HTTPException(
+                status_code=400,
+                detail=f"'{desc}' has {len(variants)} size/colour variants (S/M/L/XL etc.) -- pick the exact item from the product search instead of typing a description, so the right barcode is used.",
+            )
 
     print(f"[GRC resolve_barcode] '{desc}' → no product match, keeping '{bc}'")
     return bc
@@ -477,6 +516,45 @@ async def create_grc(
 async def generate_barcode(ctx: dict = Depends(get_receiving_tenant)):
     """Return a new tenant-specific RMS barcode for a GRC item row."""
     return {"barcode": await generate_rms_barcode(ctx["tenant_id"])}
+
+
+@router.get("/product-search")
+async def search_products_for_grc(q: str = Query(..., min_length=1), ctx: dict = Depends(get_receiving_tenant)):
+    """Variant-aware product lookup for Direct/Walk-in GRC.
+
+    Every size/colour variant is expanded into its own row (with its own
+    real barcode) so the person entering a walk-in receipt can pick the
+    exact item instead of typing a free-text description -- which is what
+    let resolve_real_barcode_for_grc silently guess the wrong size's
+    barcode for variant products.
+    """
+    tenant_id = ctx["tenant_id"]
+    regex = {"$regex": re.escape(q), "$options": "i"}
+    results = []
+    async for p in product_collection.find({
+        "tenant_id": tenant_id,
+        "$or": [{"product_name": regex}, {"barcode": regex}, {"variants.barcode": regex}],
+    }).limit(30):
+        if not p.get("has_variants"):
+            bc = (p.get("barcode") or "").strip()
+            if bc:
+                results.append({
+                    "barcode": bc, "product_name": p.get("product_name", ""),
+                    "size": "", "color": "",
+                })
+        else:
+            for v in p.get("variants", []):
+                bc = (v.get("barcode") or "").strip()
+                if not bc:
+                    continue
+                label = " | ".join(filter(None, [p.get("product_name", ""), v.get("size_label", ""), v.get("color", "")]))
+                results.append({
+                    "barcode": bc, "product_name": label,
+                    "size": v.get("size_label", ""), "color": v.get("color", ""),
+                })
+        if len(results) >= 25:
+            break
+    return {"data": results}
 
 
 # ─────────────────────────────────────────────

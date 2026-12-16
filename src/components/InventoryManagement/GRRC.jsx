@@ -1115,7 +1115,7 @@ import { API_BASE_URL as APP_API_URL } from "../../config/api.js";
 
 
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 
 /* ─── API ──── */
@@ -1181,6 +1181,11 @@ const EMPTY_ITEM = (poItem = {}) => ({
   shelf_life_days: poItem.shelf_life_days || 0,
   barcode_policy:  poItem.barcode_policy || "",
   stock_identity:  poItem.stock_identity || "",
+  // Size/colour of the specific variant this line is for (S/M/L/XL etc.) --
+  // only set when picked from the Direct GRC product search, so the backend
+  // can resolve the correct variant barcode instead of guessing variants[0].
+  size:            poItem.size  || "",
+  color:           poItem.color || "",
 });
 
 /* ─── Status config ────────────────────────────────────────────── */
@@ -1753,16 +1758,27 @@ function GRCForm({ initialGRC, onClose, onSave }) {
   };
 
   /* Item update */
-  const updateItem = (idx, k, v) => {
+  const updateItemFields = (idx, patch) => {
     setItems((prev) => {
       const next = [...prev];
-      const row  = { ...next[idx], [k]: v };
+      const row  = { ...next[idx], ...patch };
       const rec  = clamp0(row.receivedQty);
       const rej  = Math.min(clamp0(row.rejectedQty), rec);
       row.rejectedQty = rej;
       row.acceptedQty = Math.max(0, rec - rej);
       next[idx] = row;
       return next;
+    });
+  };
+  const updateItem = (idx, k, v) => updateItemFields(idx, { [k]: v });
+
+  // Picking a result from the Direct GRC product search sets the barcode
+  // directly from the chosen size/colour variant, instead of leaving the
+  // backend to guess it from the typed description (resolve_real_barcode_for_grc).
+  const pickSearchedProduct = (idx, r) => {
+    updateItemFields(idx, {
+      barcode: r.barcode, description: r.product_name,
+      size: r.size || "", color: r.color || "",
     });
   };
 
@@ -2069,7 +2085,15 @@ function GRCForm({ initialGRC, onClose, onSave }) {
                           <div style={{ marginTop: 4 }}><ICell value={it.barcodeMismatchReason} onChange={(e) => updateItem(idx, "barcodeMismatchReason", e.target.value)} placeholder="Mismatch reason required" /></div>
                         )}
                       </td>
-                      <td style={{ padding: "4px 6px" }}><ICell value={it.description}  onChange={(e) => updateItem(idx, "description", e.target.value)} wide /></td>
+                      <td style={{ padding: "4px 6px" }}>
+                        {isPoLinked
+                          ? <ICell value={it.description} onChange={(e) => updateItem(idx, "description", e.target.value)} wide />
+                          : <ProductPickerCell
+                              value={it.description} size={it.size} color={it.color}
+                              onChangeText={(v) => updateItem(idx, "description", v)}
+                              onPick={(r) => pickSearchedProduct(idx, r)}
+                            />}
+                      </td>
                       {isPoLinked && (
                         <td style={{ padding: "4px 10px", fontFamily: "'DM Mono',monospace", fontSize: 12, color: "#64748B", whiteSpace: "nowrap" }}>{n0(it.poQty).toFixed(3)}</td>
                       )}
@@ -2309,6 +2333,67 @@ function ICell({ value, onChange, placeholder, wide }) {
       placeholder={placeholder}
       style={{ height: 32, width: wide ? 160 : 110, borderRadius: 6, border: "1px solid #E2E8F0", padding: "0 8px", fontSize: 12, fontFamily: "inherit", background: "#fff" }}
     />
+  );
+}
+
+// Direct/Walk-in GRC description cell with a live product search dropdown.
+// Picking a result fills barcode + size/color directly from that exact
+// variant, instead of leaving the backend to guess the right size from
+// a typed description alone (see resolve_real_barcode_for_grc).
+function ProductPickerCell({ value, size, color, onChangeText, onPick }) {
+  const [results, setResults] = useState([]);
+  const [open,    setOpen]    = useState(false);
+  const boxRef       = useRef(null);
+  const debounceRef  = useRef(null);
+
+  useEffect(() => {
+    const onClickAway = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", onClickAway);
+    return () => document.removeEventListener("mousedown", onClickAway);
+  }, []);
+
+  const search = (text) => {
+    clearTimeout(debounceRef.current);
+    if (!text || text.trim().length < 2) { setResults([]); return; }
+    debounceRef.current = setTimeout(async () => {
+      try {
+        const res  = await authFetch(`${GRC_API}/product-search?q=${encodeURIComponent(text.trim())}`);
+        const data = await res.json();
+        setResults(Array.isArray(data.data) ? data.data : []);
+      } catch { setResults([]); }
+    }, 300);
+  };
+
+  return (
+    <div ref={boxRef} style={{ position: "relative" }}>
+      <input
+        value={value || ""}
+        onChange={(e) => { onChangeText(e.target.value); setOpen(true); search(e.target.value); }}
+        onFocus={() => results.length > 0 && setOpen(true)}
+        placeholder="Type to find product (shows each size/colour)"
+        style={{ height: 32, width: 220, borderRadius: 6, border: "1px solid #E2E8F0", padding: "0 8px", fontSize: 12, fontFamily: "inherit", background: "#fff" }}
+      />
+      {(size || color) && (
+        <div style={{ fontSize: 10.5, color: "#0369A1", marginTop: 2, fontWeight: 600 }}>
+          {[size, color].filter(Boolean).join(" · ")}
+        </div>
+      )}
+      {open && results.length > 0 && (
+        <div style={{ position: "absolute", zIndex: 30, top: "100%", left: 0, minWidth: 260, maxHeight: 220, overflowY: "auto", background: "#fff", border: "1px solid #C7D2FE", borderRadius: 8, boxShadow: "0 8px 20px rgba(0,0,0,.12)", marginTop: 3 }}>
+          {results.map((r, i) => (
+            <button
+              key={`${r.barcode}-${i}`}
+              type="button"
+              onMouseDown={(e) => { e.preventDefault(); onPick(r); setOpen(false); }}
+              style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 10px", fontSize: 12, border: "none", borderBottom: "1px solid #F1F5F9", background: "none", cursor: "pointer" }}
+            >
+              <div style={{ fontWeight: 600, color: "#334155" }}>{r.product_name}</div>
+              <div style={{ fontSize: 10.5, color: "#94A3B8", fontFamily: "'DM Mono',monospace" }}>{r.barcode}</div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
