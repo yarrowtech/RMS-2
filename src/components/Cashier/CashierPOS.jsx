@@ -350,16 +350,60 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
   const [voiding, setVoiding] = useState(false);
   const [voidDone, setVoidDone] = useState(false);
 
+  // Self-verification: for stores with no separate HQ-level "manager"
+  // account on hand at the counter, a login that HQ has explicitly granted
+  // "pointOfSale.voidAuth" (or a full store admin account, never narrowed
+  // this way to begin with) can re-enter ITS OWN password instead of an
+  // HQ admin's. Defaults to self-verify when eligible; the "Use an HQ
+  // manager instead" link still covers whoever isn't.
+  const canSelfVerifyVoid = useMemo(() => {
+    if (localStorage.getItem("auth_kind") !== "staff") return true;
+    try {
+      const login = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+      return Array.isArray(login.permissions) && login.permissions.includes("pointOfSale.voidAuth");
+    } catch {
+      return false;
+    }
+  }, []);
+  const [voidUseManager, setVoidUseManager] = useState(false);
+  const [voidSelfPass, setVoidSelfPass] = useState("");
+  const [voidSelfVerifying, setVoidSelfVerifying] = useState(false);
+
   useEffect(() => {
     if (open) {
       setInvoiceNo(""); setError(""); setFoundBill(null); setSelected({});
       setVoidMode(false); setVoidReason(""); setVoidManagerUser(""); setVoidManagerPass("");
       setVoidManagerError(""); setVoidManagerVerifiedName(""); setVoidDone(false);
+      setVoidUseManager(false); setVoidSelfPass("");
       setTimeout(() => inputRef.current?.focus(), 80);
     }
     document.body.style.overflow = open ? "hidden" : "";
     return () => { document.body.style.overflow = ""; };
   }, [open]);
+
+  const verifySelfVoid = async () => {
+    if (!voidSelfPass) {
+      setVoidManagerError("Enter your password to confirm.");
+      return;
+    }
+    setVoidSelfVerifying(true);
+    setVoidManagerError("");
+    try {
+      const res = await cashierFetch(`${API_BASE}/cashier/verify-void-authorization`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: voidSelfPass }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Verification failed");
+      setVoidManagerVerifiedName(data.manager_name || "You");
+      setVoidSelfPass("");
+    } catch (e) {
+      setVoidManagerError(e.message || "Verification failed");
+    } finally {
+      setVoidSelfVerifying(false);
+    }
+  };
 
   const verifyVoidManager = async () => {
     if (!voidManagerUser.trim() || !voidManagerPass) {
@@ -552,6 +596,27 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
                     <div className="mt-3 flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-black text-emerald-700">
                       <FaCheckCircle /> Approved by {voidManagerVerifiedName}
                     </div>
+                  ) : canSelfVerifyVoid && !voidUseManager ? (
+                    <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3">
+                      <p className="mb-2 flex items-center gap-2 text-xs font-black text-amber-800">
+                        <FaLock size={11} /> Confirm with your own password to void this bill
+                      </p>
+                      <input
+                        type="password" placeholder="Your password"
+                        value={voidSelfPass} onChange={e => setVoidSelfPass(e.target.value)}
+                        onKeyDown={e => e.key === "Enter" && verifySelfVoid()}
+                        className="h-10 w-full rounded-lg border border-amber-200 bg-white px-3 text-xs font-bold outline-none focus:border-amber-500"
+                      />
+                      <button
+                        type="button" onClick={verifySelfVoid} disabled={voidSelfVerifying}
+                        className="mt-2 w-full rounded-lg bg-amber-600 py-2 text-xs font-black uppercase tracking-widest text-white hover:bg-amber-700 disabled:opacity-60"
+                      >
+                        {voidSelfVerifying ? "Verifying…" : "Confirm"}
+                      </button>
+                      <button type="button" onClick={() => setVoidUseManager(true)} className="mt-2 text-[11px] font-bold text-amber-700 hover:text-amber-900">
+                        Use an HQ manager account instead
+                      </button>
+                    </div>
                   ) : (
                     <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3">
                       <p className="mb-2 flex items-center gap-2 text-xs font-black text-amber-800">
@@ -576,6 +641,11 @@ function InvoiceLookupModal({ open, onClose, onLoadItems }) {
                       >
                         {voidManagerVerifying ? "Verifying…" : "Verify manager"}
                       </button>
+                      {canSelfVerifyVoid && (
+                        <button type="button" onClick={() => setVoidUseManager(false)} className="mt-2 text-[11px] font-bold text-amber-700 hover:text-amber-900">
+                          ← Use my own password instead
+                        </button>
+                      )}
                     </div>
                   )}
                   {voidManagerError && <p className="mt-2 text-xs font-bold text-rose-600">{voidManagerError}</p>}

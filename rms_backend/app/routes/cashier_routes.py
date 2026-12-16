@@ -11,7 +11,7 @@ import os
 import secrets
 import re
 
-from ..db import db, product_collection, inventory_collection, sales_collection, store_stock_collection, admins_collection, tenants_collection, grn_collection, stores_collection, promotions_collection
+from ..db import db, product_collection, inventory_collection, sales_collection, store_stock_collection, admins_collection, tenants_collection, grn_collection, stores_collection, promotions_collection, staff_users_collection
 from .promotions_routes import evaluate_promotions, _within_window as _promo_within_window, _promo_applies_to_store
 from .loyalty_routes import get_customer_loyalty_context, get_loyalty_settings, earn_points, redeem_points
 from ..retailer_plans import retailer_plan_config
@@ -1041,6 +1041,54 @@ async def verify_manager(payload: dict, authorization: str = Header(None)):
     return {"status": "success", "manager_name": admin.get("name") or username}
 
 
+# POST /cashier/verify-void-authorization
+# ═══════════════════════════════════════════════════════════════════════════════
+# Many stores have no separate HQ-level "manager" account on hand at the
+# counter -- forcing them to use /verify-manager (which requires a real HQ
+# admin's own username+password) just to void a same-day bill. This is the
+# self-verification alternative: a store-scoped login that HQ has
+# explicitly granted the "pointOfSale.voidAuth" permission (Staff Logins
+# panel, Cashier department) re-enters ITS OWN password here -- never
+# someone else's -- to confirm. No new account/role needed; HQ decides per
+# login who is trusted to self-approve a void. Returns the same shape as
+# /verify-manager so the frontend can treat either path identically.
+
+@router.post("/verify-void-authorization")
+async def verify_void_authorization(payload: dict, authorization: str = Header(None)):
+    ctx = await _require_store_context(authorization)
+    password = str(payload.get("password") or "")
+    if not password:
+        raise HTTPException(status_code=400, detail="Your password is required to confirm.")
+
+    # A full store admin account (not a staff login) is never narrowed by
+    # the tab/permission system elsewhere in this codebase either -- it's
+    # already the account actually responsible for that store, so it can
+    # always self-verify. Only a STAFF login needs the explicit grant.
+    if ctx.get("is_staff"):
+        permissions = set(ctx.get("permissions") or [])
+        if "pointOfSale.voidAuth" not in permissions:
+            raise HTTPException(
+                status_code=403,
+                detail="This login is not authorized to void bills. Ask HQ to grant void authorization, or use HQ to void it remotely.",
+            )
+
+    admin_id = ctx.get("admin_id")
+    try:
+        oid = ObjectId(admin_id)
+    except Exception:
+        oid = None
+    user = None
+    if oid is not None:
+        collection = staff_users_collection if ctx.get("is_staff") else admins_collection
+        user = await collection.find_one({"_id": oid})
+    if not user or not verify_password(password, user.get("hashed_password") or ""):
+        raise HTTPException(status_code=401, detail="Incorrect password.")
+
+    manager_name = user.get("name") or user.get("username") or ""
+    await _audit_pos(ctx, "void_self_verified", {"by": manager_name})
+    return {"status": "success", "manager_name": manager_name}
+
+
 # POST /cashier/bill
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -1988,16 +2036,38 @@ async def get_bill_by_invoice(invoice_no: str, authorization: str = Header(None)
 
 @router.post("/bill/{invoice_no:path}/void")
 async def void_bill(invoice_no: str, payload: dict, authorization: str = Header(None)):
-    store = await _require_store_context(authorization)
+    ctx = await get_store_context(authorization)
+    if not ctx.get("tenant_id"):
+        raise HTTPException(status_code=401, detail="Valid tenant authentication is required.")
+
+    # A true HQ ADMIN (never a staff login -- an HQ-scoped staff login also
+    # has scope=="hq" now that those exist, and must NOT get this free
+    # bypass just by virtue of scope, same lesson as every other HQ-scope
+    # check fixed elsewhere this session) can void any bill in the tenant
+    # directly from their own session, remotely, with no manager/self
+    # re-verification step -- being logged in as HQ already IS that
+    # authority. Every other caller (store admin, cashier, any staff login)
+    # still needs managerVerified, from either /verify-manager (HQ
+    # password) or /verify-void-authorization (self, via an explicit
+    # "pointOfSale.voidAuth" grant) -- unchanged from before.
+    is_hq_admin = ctx.get("scope") == "hq" and not ctx.get("is_staff")
+    if is_hq_admin:
+        tenant_filter = {"tenant_id": ctx["tenant_id"]}
+        manager_name = str(payload.get("managerName") or "").strip() or ctx.get("admin_name") or "HQ Admin"
+    else:
+        if ctx.get("scope") != "store" or not ctx.get("store_id"):
+            raise HTTPException(status_code=403, detail="Cashier POS is available only to store-assigned users.")
+        if not payload.get("managerVerified"):
+            raise HTTPException(status_code=403, detail="Manager verification is required to void a bill.")
+        tenant_filter = _store_scope(ctx)
+        manager_name = str(payload.get("managerName") or "").strip()
+
     invoice_no = invoice_no.strip()
     reason = str(payload.get("reason") or "").strip()
     if not reason:
         raise HTTPException(status_code=400, detail="A reason is required to void a bill.")
-    if not payload.get("managerVerified"):
-        raise HTTPException(status_code=403, detail="Manager verification is required to void a bill.")
-    manager_name = str(payload.get("managerName") or "").strip()
 
-    doc = await sales_collection.find_one({"invoice_no": invoice_no, "type": "sale", **_store_scope(store)})
+    doc = await sales_collection.find_one({"invoice_no": invoice_no, "type": "sale", **tenant_filter})
     if not doc:
         raise HTTPException(status_code=404, detail="This bill was not found, or has already been voided.")
 
@@ -2006,10 +2076,16 @@ async def void_bill(invoice_no: str, payload: dict, authorization: str = Header(
         raise HTTPException(status_code=409, detail="Only a bill from today can be voided. Use Return for an older bill.")
 
     has_return = await sales_collection.find_one(
-        {"type": "return", "original_invoice": invoice_no, **_store_scope(store)}, {"_id": 1}
+        {"type": "return", "original_invoice": invoice_no, **tenant_filter}, {"_id": 1}
     )
     if has_return:
         raise HTTPException(status_code=409, detail="This bill already has a return/credit note against it and can't be voided directly.")
+
+    # The bill's own recorded store is always the right target for the
+    # stock reversal -- for the HQ-direct path ctx itself carries no
+    # store_id at all, so it must come from the document, not the caller.
+    bill_store_id = doc.get("store_id") or ctx.get("store_id")
+    bill_store_name = doc.get("store_name") or ctx.get("store_name")
 
     now = datetime.utcnow()
     for item in doc.get("items", []):
@@ -2018,8 +2094,8 @@ async def void_bill(invoice_no: str, payload: dict, authorization: str = Header(
         if not barcode or qty <= 0:
             continue
         await _apply_stock_change(
-            bc=barcode, qty_change=qty, invoice_no=invoice_no, cashier_name=store.get("admin_name") or "POS",
-            is_return=True, now=now, store_id=store["store_id"], store_name=store["store_name"], tenant_id=store["tenant_id"],
+            bc=barcode, qty_change=qty, invoice_no=invoice_no, cashier_name=manager_name or "POS",
+            is_return=True, now=now, store_id=bill_store_id, store_name=bill_store_name, tenant_id=ctx["tenant_id"],
         )
 
     # This bill may itself have spent an earlier return's credit note --
@@ -2028,7 +2104,7 @@ async def void_bill(invoice_no: str, payload: dict, authorization: str = Header(
     exchange_against = str(doc.get("exchange_against_invoice") or "").strip()
     if exchange_against:
         await sales_collection.update_one(
-            {"invoice_no": exchange_against, "exchange_consumed_by_invoice": invoice_no, **_store_scope(store)},
+            {"invoice_no": exchange_against, "exchange_consumed_by_invoice": invoice_no, **tenant_filter},
             {"$unset": {"exchange_consumed": "", "exchange_consumed_by_invoice": "", "exchange_consumed_amount": ""}},
         )
 
@@ -2036,10 +2112,13 @@ async def void_bill(invoice_no: str, payload: dict, authorization: str = Header(
         {"_id": doc["_id"]},
         {"$set": {
             "type": "voided", "status": "voided", "voided_at": now,
-            "voided_by": manager_name or store.get("admin_name") or "", "void_reason": reason,
+            "voided_by": manager_name or "", "void_reason": reason,
         }},
     )
-    await _audit_pos(store, "bill_voided", {"invoice_no": invoice_no, "reason": reason, "manager_name": manager_name})
+    await _audit_pos(
+        {"tenant_id": ctx["tenant_id"], "store_id": bill_store_id, "store_name": bill_store_name, "admin_name": manager_name},
+        "bill_voided", {"invoice_no": invoice_no, "reason": reason, "manager_name": manager_name},
+    )
     return {"status": "success", "message": "Bill voided and stock reversed.", "invoice_no": invoice_no}
 
 
@@ -2396,6 +2475,7 @@ async def get_sales_report(
     authorization: str = Header(None),
 ):
     ctx = await _require_report_context(authorization)
+    assert_staff_tab(ctx, "reports.salesReport")
     await _enforce_terminal_restriction(ctx, terminal_id)
 
     query: dict = _report_scope(ctx)

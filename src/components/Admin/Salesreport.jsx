@@ -62,10 +62,38 @@ function PayBadge({ method }) {
 }
 
 /* ─── Bill Row (expandable) ─── */
-function BillRow({ bill, idx, showStore }) {
+function BillRow({ bill, idx, showStore, onVoided }) {
   const [open, setOpen] = useState(false);
+  const [voiding, setVoiding] = useState(false);
   const isReturn = bill.type === "return";
   const s        = bill.summary;
+  // Mirrors the backend's own "today only" rule (void_bill, cashier_routes.py)
+  // -- just for showing/hiding the button; the backend still enforces it
+  // for real regardless of what this check decides.
+  const isToday  = typeof bill.date === "string" && bill.date.slice(0, 10) === todayStr();
+  const canVoidHere = isTrueHQAdmin() && bill.type === "sale" && isToday;
+
+  const handleVoid = async (e) => {
+    e.stopPropagation();
+    const reason = window.prompt("Reason for voiding this bill (wrong customer, duplicate entry, billed by mistake, etc.):");
+    if (!reason || !reason.trim()) return;
+    if (!window.confirm(`Void bill ${bill.invoice_no}? Its stock will be put back and it will be removed from today's sales totals. This cannot be undone.`)) return;
+    setVoiding(true);
+    try {
+      const res = await fetch(`${API_BASE}/cashier/bill/${encodeURIComponent(bill.invoice_no)}/void`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ reason: reason.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not void this bill.");
+      onVoided?.();
+    } catch (err) {
+      window.alert(err.message || "Could not void this bill.");
+    } finally {
+      setVoiding(false);
+    }
+  };
 
   return (
     <>
@@ -149,6 +177,15 @@ function BillRow({ bill, idx, showStore }) {
                 </div>
               ))}
             </div>
+
+            {canVoidHere && (
+              <button
+                type="button" onClick={handleVoid} disabled={voiding}
+                style={{ marginTop: 10, border: "1px solid #FECACA", background: "#FEF2F2", color: "#DC2626", borderRadius: 8, padding: "8px 14px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+              >
+                {voiding ? "Voiding…" : "Void this bill (billed by mistake, not a real return)"}
+              </button>
+            )}
           </td>
         </tr>
       )}
@@ -233,6 +270,13 @@ function StoreSummaryTable({ fromDate, toDate }) {
 
 /* ═══════════════════════════════════════════════════════════════════════════ */
 const isHQ = () => localStorage.getItem("admin_scope") === "hq";
+// An HQ-scoped STAFF login also reads admin_scope "hq" now that those
+// exist (store_id: null) -- but the backend's void-bill HQ bypass is
+// deliberately a true-admin-only power (see cashier_routes.py's void_bill:
+// `ctx.scope == "hq" and not ctx.get("is_staff")`), so the Void button
+// here must only ever show for a real HQ admin, never an HQ-scoped staff
+// login, or it would just 403 on click.
+const isTrueHQAdmin = () => isHQ() && localStorage.getItem("auth_kind") !== "staff";
 
 export default function SalesReport() {
   const showStoreColumn = isHQ();
@@ -567,7 +611,7 @@ export default function SalesReport() {
                   </td>
                 </tr>
               ) : (
-                bills.map((bill, i) => <BillRow key={bill.id} bill={bill} idx={i} showStore={showStoreColumn} />)
+                bills.map((bill, i) => <BillRow key={bill.id} bill={bill} idx={i} showStore={showStoreColumn} onVoided={() => fetchData(skip)} />)
               )}
             </tbody>
           </table>

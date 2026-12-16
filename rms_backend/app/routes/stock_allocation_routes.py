@@ -154,7 +154,11 @@ async def get_central_stock(authorization: str = Header(None)):
     tenant_id = store.get("tenant_id")
     if not tenant_id:
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
-    assert_staff_tab(store, "stock.allocation")
+    # Shared read used by BOTH Stock Allocation ("stock.allocation") and
+    # Stock Transfer ("stock.transfer") -- a single-tab gate here would
+    # wrongly block a staff login granted only one of the two. Each page's
+    # own primary action is gated on its own specific tab elsewhere; this
+    # underlying data read stays open to any staff login that reached it.
 
     rows = []
     async for doc in inventory_collection.find({"tenant_id": tenant_id}):
@@ -184,7 +188,12 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
     if not tenant_id:
         raise HTTPException(status_code=403, detail="No tenant assigned to this account.")
     _assert_store_access(store, store_id)
-    assert_staff_tab(store, "stock.allocation")
+    # Shared read used by Stock Allocation, Store Stock ("stock.storeStock"),
+    # Stock Adjustment, and Stock Transfer alike -- _assert_store_access
+    # above is the check that actually matters here (a store-scoped login
+    # can only ever read its OWN store regardless); gating this specific
+    # read on just "stock.allocation" would wrongly 403 a store's own Store
+    # Stock page for a staff login that was never granted that tab at all.
     is_single_store = await _is_single_store_tenant(tenant_id)
 
     store_docs = await store_stock_collection.find({"store_id": store_id, "tenant_id": tenant_id}).to_list(None)

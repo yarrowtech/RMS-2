@@ -181,6 +181,7 @@ const DEPARTMENT_TAB_PERMISSIONS = {
     { id: "customer", label: "Customer", desc: "Look up and manage customer profiles from the counter." },
     { id: "finance", label: "Finance", desc: "Cash drawer, settlements, and finance records for this store." },
     { id: "reports", label: "Reports", desc: "Sales and shift reports for this store." },
+    { id: "pointOfSale.voidAuth", label: "Void Bill Authorization", desc: "Lets this login self-approve voiding a same-day bill (re-entering their own password) without needing an HQ admin's password at the counter. Not a tab — a capability only, for stores with no separate manager account." },
   ],
   // Matches MARKETING_TAB_IDS in Marketing.jsx exactly. "settings" is never
   // gated there, same convention as Inventory/Cashier's always-on settings.
