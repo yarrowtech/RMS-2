@@ -41,6 +41,15 @@ function SearchableSelect({ value, onChange, options, placeholder, disabled }) {
         placeholder={placeholder}
         onChange={(e) => { onChange(e.target.value); setOpen(true); }}
         onFocus={() => setOpen(true)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          // Enter commits the top filtered suggestion (closest match to what
+          // was typed) so this field is usable purely from the keyboard,
+          // same as clicking it -- without requiring an exact-case match.
+          if (filtered.length) onChange(filtered[0]);
+          setOpen(false);
+        }}
       />
       {value && !disabled && (
         <button type="button" onMouseDown={(e) => { e.preventDefault(); onChange(""); }}
