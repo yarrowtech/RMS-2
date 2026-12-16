@@ -886,13 +886,13 @@ import { API_BASE_URL as APP_API_URL } from "../../config/api.js";
 
 
 
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import toast from "react-hot-toast";
 import {
   FaExchangeAlt, FaWarehouse, FaLayerGroup, FaFilter,
   FaBuilding, FaSearch, FaPlus, FaSave, FaTrash,
   FaEdit, FaFilePdf, FaTimes, FaChevronDown, FaChevronUp,
-  FaSync, FaInbox, FaClock, FaCheckCircle,
+  FaSync, FaInbox, FaClock, FaCheckCircle, FaBarcode,
 } from "react-icons/fa";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -1148,6 +1148,41 @@ export default function StockTransfer() {
     })
   }));
 
+  /* ── scan-to-add (Dispatch) — scanning (or typing + Enter) a barcode either
+     bumps an existing line's qty by 1 or appends a fresh line for it, so a
+     physical scanner can drive the whole Items table without touching a
+     mouse. Falls back to an empty line with just the barcode filled in when
+     the code isn't found in stock, so the operator can still complete it by
+     hand instead of losing the scan. ── */
+  const [scanOut, setScanOut] = useState("");
+  const scanOutRef = useRef(null);
+  const addOrIncrementOutLine = (rawCode) => {
+    const code = rawCode.trim();
+    if (!code) return;
+    setFormOut(s => {
+      const existing = s.lines.find(l => l.barcode === code);
+      if (existing) {
+        return { ...s, lines: s.lines.map(l => l.lineId === existing.lineId
+          ? { ...l, qty: (Number(l.qty) || 0) + 1, value: ((Number(l.qty) || 0) + 1) * (Number(l.rate) || 0) }
+          : l) };
+      }
+      const found = stockLookup.find(r => r.barcode === code);
+      if (!found) toast.error(`Barcode ${code} not found in stock — add it manually.`);
+      const blankIdx = s.lines.findIndex(l => !l.barcode.trim() && !l.product.trim());
+      const newLine = {
+        lineId: cryptoId(), sku: found?.sku || "", barcode: code,
+        product: found?.description || found?.product || "", available: found?.available ?? found?.stockQty ?? 0,
+        qty: 1, rate: found?.rate || 0, value: found?.rate || 0, ledgerName: "", subLedgerName: "", remarks: "",
+      };
+      const lines = blankIdx >= 0
+        ? s.lines.map((l, i) => i === blankIdx ? newLine : l)
+        : [...s.lines, newLine];
+      return { ...s, lines };
+    });
+    setScanOut("");
+    scanOutRef.current?.focus();
+  };
+
   /* ── save (Dispatch — creates a Transfer Out, deducts source immediately) ── */
   const handleSave = async () => {
     if (isHQ && !formOut.to_store_id) { toast.error("Select a destination store."); return; }
@@ -1244,6 +1279,31 @@ export default function StockTransfer() {
   const setReceiveLineQty = (transferId, barcode, receivedQty) => setReceiveDrafts(cur => ({ ...cur, [transferId]: { ...cur[transferId], lines: { ...cur[transferId]?.lines, [barcode]: { ...cur[transferId]?.lines?.[barcode], receivedQty } } } }));
   const setReceiveLineReason = (transferId, barcode, reason) => setReceiveDrafts(cur => ({ ...cur, [transferId]: { ...cur[transferId], lines: { ...cur[transferId]?.lines, [barcode]: { ...cur[transferId]?.lines?.[barcode], reason } } } }));
   const setReceiveRemarks = (transferId, remarks) => setReceiveDrafts(cur => ({ ...cur, [transferId]: { ...cur[transferId], remarks } }));
+
+  // Scan-to-confirm receiving: a physical scan bumps that line's received qty
+  // by 1 (capped at what was dispatched) instead of the operator eyeballing
+  // and typing every quantity by hand. A barcode that isn't part of THIS
+  // dispatch is flagged instead of silently ignored, so a wrong-item-sent
+  // mistake actually gets caught here rather than at the next stock count.
+  const [receiveScan, setReceiveScan] = useState({});
+  const scanReceiveLine = (tr, rawCode) => {
+    const code = rawCode.trim();
+    if (!code) return;
+    const line = (tr.lines || []).find(l => l.barcode === code);
+    if (!line) {
+      toast.error(`${code} isn't on this dispatch — check you're scanning the right consignment.`);
+    } else {
+      // Starts the count at 0 on the first scan for a line (not the
+      // dispatched default) -- scanning is "count what's physically here",
+      // separate from the manual qty box's "assume all arrived, edit down
+      // if short" default.
+      const draft = receiveDrafts[tr.id] || {};
+      const existing = draft.lines?.[line.barcode]?.receivedQty;
+      const current = existing === undefined ? 0 : Number(existing);
+      setReceiveLineQty(tr.id, line.barcode, Math.max(0, Math.min(line.qty, current + 1)));
+    }
+    setReceiveScan(cur => ({ ...cur, [tr.id]: "" }));
+  };
 
   const handleReceive = async (tr) => {
     const transferId = tr.id;
@@ -1553,6 +1613,18 @@ export default function StockTransfer() {
                 </div>
                 <div className="p-4">
                   <p className="mb-2 text-[11px] text-slate-400">Received qty defaults to what was dispatched — change a line only if the actual count differs, and add a reason so Central can review it.</p>
+                  <div className="mb-3">
+                    <label className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 mb-1">
+                      <FaBarcode /> Scan each item as it's unloaded — first scan of a line starts its count at 1
+                    </label>
+                    <input
+                      value={receiveScan[tr.id] || ""}
+                      onChange={(e) => setReceiveScan(cur => ({ ...cur, [tr.id]: e.target.value }))}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); scanReceiveLine(tr, receiveScan[tr.id] || ""); } }}
+                      placeholder="Scan or type a barcode, then press Enter"
+                      className="w-full rounded-lg border border-emerald-200 bg-emerald-50/40 px-3 py-2 text-sm font-mono text-emerald-900 placeholder:text-emerald-300 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                    />
+                  </div>
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="text-slate-400 uppercase font-bold">
@@ -1728,6 +1800,20 @@ export default function StockTransfer() {
 
           {/* Transfer Lines */}
           <LineBox title="Items to Dispatch" onAdd={() => setFormOut(s=>({...s,lines:[...s.lines,{lineId:cryptoId(),sku:"",barcode:"",product:"",available:0,qty:"",rate:0,value:0,ledgerName:"",subLedgerName:"",remarks:""}]}))}>
+            <div className="px-3 pt-3">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-700 mb-1">
+                <FaBarcode /> Scan barcode to add / +1 qty
+              </label>
+              <input
+                ref={scanOutRef}
+                autoFocus
+                value={scanOut}
+                onChange={(e) => setScanOut(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addOrIncrementOutLine(scanOut); } }}
+                placeholder="Scan or type a barcode, then press Enter"
+                className="w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 text-sm font-mono text-indigo-900 placeholder:text-indigo-300 placeholder:font-sans focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              />
+            </div>
             <div className="max-h-[35vh] overflow-auto">
               <table className="w-full text-sm min-w-[1200px]">
                 <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 z-10">
