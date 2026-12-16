@@ -1663,6 +1663,130 @@ async def get_raphaaa_design_daily_sales(
     return await _design_daily_sales(ctx["tenant_id"], design_no, date_from, date_to)
 
 
+def _iso_week_key(d: datetime) -> str:
+    iso = d.isocalendar()
+    return f"{iso[0]}-W{iso[1]:02d}"
+
+
+async def _design_weekly_sales(tenant_id: str, weeks: int) -> dict:
+    """Real sales (never a forecast), summed per Design No. per calendar
+    week (Mon-Sun), for every design at once -- same matching + bill-discount
+    proration as _compute_design_performance, just a weekly bucket across
+    the whole catalog instead of a yearly one or a single design's
+    day-by-day drill-down. Rows carry the same division/section/department/
+    brand/vendor_name fields as the yearly table so the existing Design
+    filters panel works unchanged against this data too."""
+    now = datetime.utcnow()
+    product_metadata = await _raphaaa_product_metadata(tenant_id)
+    designs: Dict[str, dict] = {}
+
+    this_monday = now - timedelta(days=now.weekday())
+    week_starts = sorted(this_monday - timedelta(weeks=i) for i in range(weeks))
+    week_defs = [
+        {"key": _iso_week_key(ws), "start": ws.strftime("%Y-%m-%d"), "end": (ws + timedelta(days=6)).strftime("%Y-%m-%d")}
+        for ws in week_starts
+    ]
+    week_keys = [w["key"] for w in week_defs]
+    earliest_start = week_starts[0]
+
+    def entry(key: str, design_no: str) -> dict:
+        return designs.setdefault(key, {
+            "design_key": key, "design_no": design_no, "name": "", "division": "", "section": "",
+            "department": "", "brand": "", "vendor_name": "", "weeks": defaultdict(lambda: {"qty": 0.0, "net": 0.0}),
+        })
+
+    def fill_meta(row: dict, master: dict, fallback: Optional[dict] = None) -> None:
+        fallback = fallback or {}
+        if master:
+            context = _raphaaa_master_context(master)
+            row["name"] = row["name"] or context.get("name", "")
+            row["division"] = row["division"] or context.get("division", "")
+            row["section"] = row["section"] or context.get("section", "")
+            row["department"] = row["department"] or context.get("department", "")
+            row["brand"] = row["brand"] or context.get("brand", "")
+            row["vendor_name"] = row["vendor_name"] or context.get("vendor_name", "")
+        row["name"] = row["name"] or str(fallback.get("name") or "").strip()
+
+    bills_scanned = 0
+    cursor = sales_collection.find(
+        {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}, "created_at": {"$gte": earliest_start}},
+        {"type": 1, "created_at": 1, "items": 1, "summary": 1},
+    )
+    async for sale in cursor:
+        created_at = sale.get("created_at")
+        if not isinstance(created_at, datetime):
+            continue
+        bills_scanned += 1
+        week_key = _iso_week_key(created_at)
+        if week_key not in week_keys:
+            continue
+        sign = -1.0 if sale.get("type") == "return" else 1.0
+        bill_summary = sale.get("summary") or {}
+        bill_gross = _number(bill_summary.get("total_sale"))
+        bill_net = _number(bill_summary.get("net_payable"))
+        bill_discount_ratio = (bill_net / bill_gross) if bill_gross > 0 else 1.0
+        for item in sale.get("items") or []:
+            qty = abs(_number(item.get("qty") or item.get("quantity")))
+            if qty <= 0:
+                continue
+            barcode = str(item.get("barcode") or "").strip()
+            master = product_metadata.get(barcode) or {}
+            design_no = str(item.get("design_no") or master.get("design_no") or master.get("category1") or "").strip()
+            key = _design_key(design_no)
+            if not key:
+                continue
+            net_raw = item.get("net_amount", item.get("netAmount"))
+            if net_raw not in (None, ""):
+                net = max(0.0, _number(net_raw))
+            else:
+                gross_line = abs(_number(item.get("total"))) or qty * _number(item.get("price"))
+                net = gross_line * bill_discount_ratio
+            row = entry(key, design_no)
+            bucket = row["weeks"][week_key]
+            bucket["qty"] += sign * qty
+            bucket["net"] += sign * net
+            fill_meta(row, master, item)
+
+    rows: List[dict] = []
+    for row in designs.values():
+        by_week = {wk: round(max(0.0, row["weeks"].get(wk, {}).get("qty", 0.0)), 2) for wk in week_keys}
+        net_by_week = {wk: round(max(0.0, row["weeks"].get(wk, {}).get("net", 0.0)), 2) for wk in week_keys}
+        total_qty = sum(by_week.values())
+        if total_qty <= 0:
+            continue
+        current_week_qty = by_week.get(week_keys[-1], 0.0) if week_keys else 0.0
+        previous_week_qty = by_week.get(week_keys[-2], 0.0) if len(week_keys) > 1 else 0.0
+        delta_pct = round(((current_week_qty - previous_week_qty) / previous_week_qty) * 100, 1) if previous_week_qty > 0 else None
+        rows.append({
+            "design_key": row["design_key"], "design_no": row["design_no"], "name": row["name"],
+            "division": row["division"], "section": row["section"], "department": row["department"],
+            "brand": row["brand"], "vendor_name": row["vendor_name"],
+            "weeks": {wk: {"qty": by_week[wk], "net": net_by_week[wk]} for wk in week_keys},
+            "total_qty": round(total_qty, 2), "total_net": round(sum(net_by_week.values()), 2),
+            "current_week_qty": current_week_qty, "previous_week_qty": previous_week_qty,
+            "delta_pct": delta_pct,
+        })
+    rows.sort(key=lambda r: (-r["current_week_qty"], -r["total_qty"]))
+
+    return {
+        "status": "success", "tenant_id": tenant_id, "generated_at": now,
+        "weeks": week_defs, "current_week": week_keys[-1] if week_keys else None,
+        "previous_week": week_keys[-2] if len(week_keys) > 1 else None,
+        "data_quality": {"bills_scanned": bills_scanned},
+        "rows": rows,
+    }
+
+
+@router.get("/design-performance/raphaaa/weekly")
+async def get_raphaaa_design_weekly_sales(
+    weeks: int = Query(8, ge=2, le=26),
+    ctx: TenantCtx = Depends(_require_forecast_context),
+):
+    if not is_raphaaa_tenant(ctx["tenant_id"]):
+        raise HTTPException(status_code=404, detail="Design Performance is available only for the Raphaaa tenant.")
+    return await _design_weekly_sales(ctx["tenant_id"], weeks)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # THEME PLANNING (Raphaaa) — Design Performance grouped by theme
 # ═══════════════════════════════════════════════════════════════════════════

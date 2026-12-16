@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import {
   FaBarcode, FaPlus, FaCheckCircle, FaTimesCircle, FaBan,
   FaClipboardCheck, FaSyncAlt, FaTrash, FaHistory, FaSearch, FaFileUpload,
-  FaCamera, FaDownload,
+  FaCamera, FaDownload, FaFileExcel,
 } from "react-icons/fa";
 import Papa from "papaparse";
 import jsPDF from "jspdf";
@@ -330,6 +330,19 @@ export default function InventoryManagementStockTake() {
     doc.save(`stock-take-count-sheet_${session.id}.pdf`);
   };
 
+  // Same blind count sheet as above, as an actual .xlsx instead of a PDF --
+  // reuses the "xlsx" package already bundled for the CSV/Excel import
+  // further down, so this adds no new dependency.
+  const downloadCountSheetExcel = async (session, sessionLines) => {
+    const XLSX = await import("xlsx");
+    const sheet = XLSX.utils.json_to_sheet(
+      sessionLines.map((l) => ({ Barcode: l.barcode, Product: l.product || "", "Counted Qty": l.counted_qty }))
+    );
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Count Sheet");
+    XLSX.writeFile(workbook, `stock-take-count-sheet_${session.id}.xlsx`);
+  };
+
   // The final audit record -- HQ only, only once a session is posted
   // (before that, "variance" is a moving, unposted number -- nothing has
   // actually been adjusted in real stock yet). Fetches the session fresh
@@ -360,6 +373,29 @@ export default function InventoryManagementStockTake() {
         headStyles: { fillColor: [185, 28, 28], textColor: [255, 255, 255] },
       });
       doc.save(`stock-take-reconciliation_${session.id}.pdf`);
+    } catch (e) {
+      setScanError(e.message);
+    }
+  };
+
+  // Same reconciliation data as above, as an .xlsx -- useful for whoever
+  // wants to pivot/filter the variance list in a spreadsheet instead of
+  // reading a fixed PDF layout.
+  const downloadReconciliationExcel = async (sessionSummary) => {
+    try {
+      const data = await api(`/stock-take/sessions/${sessionSummary.id}`);
+      const { session, lines: sessionLines } = data;
+      const XLSX = await import("xlsx");
+      const sheet = XLSX.utils.json_to_sheet(
+        sessionLines.map((l) => ({
+          Barcode: l.barcode, Product: l.product || "",
+          "System Qty": l.system_qty ?? "", "Counted Qty": l.counted_qty,
+          Variance: l.variance ?? "",
+        }))
+      );
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, "Reconciliation");
+      XLSX.writeFile(workbook, `stock-take-reconciliation_${session.id}.xlsx`);
     } catch (e) {
       setScanError(e.message);
     }
@@ -629,8 +665,13 @@ export default function InventoryManagementStockTake() {
                         </button>
                       )}
                       {isHQ && s.status === "posted" && (
-                        <button onClick={() => downloadReconciliationReport(s)} className="text-rose-600 hover:text-rose-800 font-bold" title="Download reconciliation report">
+                        <button onClick={() => downloadReconciliationReport(s)} className="text-rose-600 hover:text-rose-800 font-bold" title="Download reconciliation report (PDF)">
                           Report
+                        </button>
+                      )}
+                      {isHQ && s.status === "posted" && (
+                        <button onClick={() => downloadReconciliationExcel(s)} className="text-emerald-600 hover:text-emerald-800 font-bold inline-flex items-center gap-1" title="Download reconciliation report (Excel)">
+                          <FaFileExcel size={11} /> Excel
                         </button>
                       )}
                       {s.status !== "posted" && (
@@ -675,9 +716,17 @@ export default function InventoryManagementStockTake() {
                   onClick={() => downloadCountSheet(activeSession, lines)}
                   disabled={lines.length === 0}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-50 transition disabled:opacity-50"
-                  title="Blind count sheet — barcode, product, counted qty only, no system quantity"
+                  title="Blind count sheet (PDF) — barcode, product, counted qty only, no system quantity"
                 >
                   <FaDownload /> Count Sheet
+                </button>
+                <button
+                  onClick={() => downloadCountSheetExcel(activeSession, lines)}
+                  disabled={lines.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 text-emerald-700 text-xs font-bold hover:bg-emerald-50 transition disabled:opacity-50"
+                  title="Blind count sheet (Excel) — barcode, product, counted qty only, no system quantity"
+                >
+                  <FaFileExcel /> Excel
                 </button>
                 <button onClick={loadNotCounted} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 text-amber-700 text-xs font-bold hover:bg-amber-50 transition">
                   <FaSearch /> Not Counted

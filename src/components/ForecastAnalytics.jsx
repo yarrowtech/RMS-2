@@ -1778,7 +1778,140 @@ function downloadDesignPerformance(rows, years, hasRange) {
   URL.revokeObjectURL(url);
 }
 
+const WEEKLY_DESIGN_FILTERS = BASIC_PRODUCT_FILTERS;
+
+function downloadDesignWeekly(rows, weeks) {
+  const headers = ["Design No.", "Product", "Division", "Section", "Department", "Vendor",
+    ...weeks.map((w) => `${w.start} to ${w.end} qty`), ...weeks.map((w) => `${w.start} to ${w.end} net`),
+    "Total qty (window)", "Total net (window)", "Current week qty", "Previous week qty", "Week-on-week change %"];
+  const values = rows.map((row) => [
+    row.design_no, row.name, row.division, row.section, row.department, row.vendor_name || "Unavailable",
+    ...weeks.map((w) => row.weeks?.[w.key]?.qty ?? 0), ...weeks.map((w) => row.weeks?.[w.key]?.net ?? 0),
+    row.total_qty, row.total_net, row.current_week_qty, row.previous_week_qty, row.delta_pct ?? "",
+  ]);
+  const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const csv = [headers, ...values].map((row) => row.map(escape).join(",")).join("\n");
+  const url = URL.createObjectURL(new Blob([`﻿${csv}`], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url; link.download = "raphaaa-design-weekly-sales.csv"; link.click();
+  URL.revokeObjectURL(url);
+}
+
+function DesignWeeklyView() {
+  const [weeksCount, setWeeksCount] = useState(8);
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState({});
+
+  const load = useCallback(async () => {
+    setLoading(true); setError(null);
+    try {
+      setData(await faFetch(`/api/forecast-analytics/design-performance/raphaaa/weekly?weeks=${weeksCount}`));
+    } catch (e) { setError(e.message); } finally { setLoading(false); }
+  }, [weeksCount]);
+  useEffect(() => { load(); }, [load]);
+
+  const rows = React.useMemo(() => data?.rows || [], [data]);
+  const weeks = data?.weeks || [];
+  const visibleRows = React.useMemo(
+    () => filterProductRows(rows, search, filters, WEEKLY_DESIGN_FILTERS),
+    [rows, search, filters],
+  );
+  const movers = React.useMemo(
+    () => [...rows].filter((r) => r.delta_pct != null).sort((a, b) => b.delta_pct - a.delta_pct).slice(0, 5),
+    [rows],
+  );
+
+  return (
+    <div className="space-y-5">
+      <ErrorBanner message={error} />
+      <div className="fa-panel p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-3xl">
+            <h4 className="text-base font-black text-slate-900">Weekly sales — by Design No.</h4>
+            <p className="mt-1 text-sm text-slate-600">Real sales only (no forecasting), summed per calendar week (Mon–Sun) for every design, so a weekly reviewer can see what's moving right now without waiting for the financial-year view.</p>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-xs font-bold text-slate-600">Weeks shown
+              <select value={weeksCount} onChange={(e) => setWeeksCount(Number(e.target.value))} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm">
+                {[4, 6, 8, 12, 16, 26].map((value) => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+            <button onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"><RefreshCw size={14} />{loading ? "Calculating…" : "Recalculate"}</button>
+          </div>
+        </div>
+        {data && <p className="mt-3 text-xs text-slate-500">Weeks compared: {weeks[0]?.start} to {weeks[weeks.length - 1]?.end} · current week: {data.current_week} · {data.data_quality?.bills_scanned || 0} bills scanned.</p>}
+      </div>
+
+      <ProductFilterPanel rows={rows} search={search} setSearch={setSearch} filters={filters} setFilters={setFilters} fields={WEEKLY_DESIGN_FILTERS} title="Design filters" description="The table and CSV export below use this same filtered set of designs." />
+
+      {data && <>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <StatTile label="Designs with sales in window" value={rows.length.toLocaleString("en-IN")} />
+          <StatTile label="Sold this week" value={rows.reduce((s, r) => s + (r.current_week_qty || 0), 0).toLocaleString("en-IN")} tone="emerald" />
+          <StatTile label="Sold last week" value={rows.reduce((s, r) => s + (r.previous_week_qty || 0), 0).toLocaleString("en-IN")} />
+        </div>
+
+        {movers.length > 0 && (
+          <div className="fa-panel p-4">
+            <p className="text-xs font-black uppercase tracking-wide text-slate-500">Biggest week-on-week gainers</p>
+            <div className="mt-2 grid gap-2 sm:grid-cols-5">
+              {movers.map((r) => (
+                <div key={r.design_key} className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="truncate text-sm font-black text-slate-900" title={r.design_no}>{r.design_no}</p>
+                  <p className="text-xs font-bold text-emerald-700">{r.current_week_qty.toLocaleString("en-IN")} this week</p>
+                  <p className="text-[10px] text-emerald-600">+{r.delta_pct}% vs last week</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="fa-panel overflow-hidden">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+            <div><h4 className="text-sm font-black text-slate-900">Every design, week by week</h4><p className="mt-1 text-xs text-slate-500">Sorted by this week's qty, highest first.</p></div>
+            <button type="button" onClick={() => downloadDesignWeekly(visibleRows, weeks)} disabled={!visibleRows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />Export filtered CSV</button>
+          </div>
+          <div className="max-h-[560px] overflow-auto">
+            <table className="min-w-[1200px] w-full text-xs">
+              <thead className="sticky top-0 z-10"><tr>
+                {["Design / hierarchy", "Vendor", ...weeks.map((w) => w.start), "Total", "This week", "Last week", "WoW change"].map((heading) => (
+                  <th key={heading} className="whitespace-nowrap px-3 py-3 text-left font-black uppercase">{heading}</th>
+                ))}
+              </tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {!visibleRows.length ? (
+                  <tr><td colSpan={7 + weeks.length} className="px-4 py-10 text-center text-slate-400">{loading ? "Calculating…" : "No designs sold in this window match the selected filters."}</td></tr>
+                ) : visibleRows.map((row) => (
+                  <tr key={row.design_key}>
+                    <td className="px-3 py-3"><p className="max-w-[220px] font-bold text-slate-900">{row.design_no}{row.name ? ` · ${row.name}` : ""}</p><p className="mt-0.5 text-[10px] text-slate-500">{[row.division, row.section, row.department].filter(Boolean).join(" / ")}</p></td>
+                    <td className="px-3 py-3">{row.vendor_name || "Unavailable"}</td>
+                    {weeks.map((w) => <td key={w.key} className="px-3 py-3">{Number(row.weeks?.[w.key]?.qty || 0).toLocaleString("en-IN")}</td>)}
+                    <td className="px-3 py-3 font-bold">{row.total_qty.toLocaleString("en-IN")}</td>
+                    <td className="px-3 py-3 font-bold">{row.current_week_qty.toLocaleString("en-IN")}</td>
+                    <td className="px-3 py-3">{row.previous_week_qty.toLocaleString("en-IN")}</td>
+                    <td className="px-3 py-3">
+                      {row.delta_pct == null ? <span className="text-slate-400">—</span> : (
+                        <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${row.delta_pct > 0 ? "bg-emerald-50 text-emerald-700 border-emerald-200" : row.delta_pct < 0 ? "bg-rose-50 text-rose-700 border-rose-200" : "bg-slate-100 text-slate-600 border-slate-200"}`}>
+                          {row.delta_pct > 0 ? <TrendingUp size={11} /> : row.delta_pct < 0 ? <TrendingDown size={11} /> : <Minus size={11} />}{row.delta_pct > 0 ? "+" : ""}{row.delta_pct}%
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </>}
+    </div>
+  );
+}
+
 function DesignPerformanceView() {
+  const [innerTab, setInnerTab] = useState("yearly");
   const [historyYears, setHistoryYears] = useState(2);
   const [goodTopPct, setGoodTopPct] = useState(30);
   const [maxDeclinePct, setMaxDeclinePct] = useState(50);
@@ -1845,6 +1978,12 @@ function DesignPerformanceView() {
 
   return (
     <div className="space-y-5">
+      <div className="flex gap-1 rounded-xl bg-slate-100 p-1 w-max">
+        <button type="button" onClick={() => setInnerTab("yearly")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "yearly" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>By Financial Year</button>
+        <button type="button" onClick={() => setInnerTab("weekly")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "weekly" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>Weekly Trend</button>
+      </div>
+      {innerTab === "weekly" && <DesignWeeklyView />}
+      {innerTab !== "weekly" && <>
       <ErrorBanner message={error} />
       {dailyDesign && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setDailyDesign(null)}>
@@ -2050,6 +2189,7 @@ function DesignPerformanceView() {
             </table>
           </div>
         </div>}
+      </>}
       </>}
     </div>
   );
