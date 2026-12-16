@@ -17,6 +17,55 @@ const cryptoId = () => `id_${Math.random().toString(16).slice(2)}_${Date.now()}`
 const INP = "w-full bg-white rounded-lg px-3 py-2 text-sm text-slate-900 border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none placeholder:text-slate-400 transition";
 const RO  = "bg-slate-100 cursor-not-allowed text-slate-600 border-slate-200 focus:ring-0";
 
+// A typeable, searchable dropdown -- same pattern Stock Take already uses
+// for its Division/Section/Department scope pickers. Types to filter
+// `options`, click or Enter to pick one, blur closes it.
+function SearchableSelect({ value, onChange, options, placeholder, disabled }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    const onClickAway = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", onClickAway);
+    return () => document.removeEventListener("mousedown", onClickAway);
+  }, []);
+
+  const filtered = (options || []).filter((o) => !value || o.toLowerCase().includes(value.toLowerCase()));
+
+  return (
+    <div className="relative" ref={boxRef}>
+      <input
+        className={INP}
+        value={value}
+        disabled={disabled}
+        placeholder={placeholder}
+        onChange={(e) => { onChange(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+      />
+      {value && !disabled && (
+        <button type="button" onMouseDown={(e) => { e.preventDefault(); onChange(""); }}
+          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+          <FaTimes size={11} />
+        </button>
+      )}
+      {open && !disabled && filtered.length > 0 && (
+        <div className="absolute z-20 mt-1 w-full max-h-52 overflow-y-auto rounded-xl border border-indigo-200 bg-white shadow-lg">
+          {filtered.map((o) => (
+            <button
+              key={o}
+              type="button"
+              onMouseDown={(e) => { e.preventDefault(); onChange(o); setOpen(false); }}
+              className="block w-full text-left px-3 py-2 text-sm text-slate-700 hover:bg-indigo-50"
+            >
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ══════════════════════════════════════════════════════════════════
    MAIN COMPONENT
    Tabs: Stock View | Dispatch | Pending Receipts | History
@@ -57,6 +106,8 @@ export default function InventoryManagementStockAllocation() {
 
   const [search, setSearch] = useState("");
   const [histSearch, setHistSearch] = useState("");
+  const [catFilter, setCatFilter] = useState({ division: "", section: "", department: "" });
+  const [dispatchCatFilter, setDispatchCatFilter] = useState({ division: "", section: "", department: "" });
 
   const fetchCentralStock = useCallback(async () => {
     try {
@@ -117,16 +168,42 @@ export default function InventoryManagementStockAllocation() {
   }, [activeTab]);
 
   const sourceStock = isHQ ? centralStock : storeStock;
+
+  // Division/Section/Department cascading options, derived live from
+  // whatever stock is actually loaded -- same approach Stock Take already
+  // uses for its own scope pickers, instead of a hardcoded category list.
+  const makeCatOptions = (stock, filter) => ({
+    divisionOptions: [...new Set(stock.map((r) => r.division).filter(Boolean))].sort(),
+    sectionOptions: [...new Set(stock.filter((r) => !filter.division || r.division === filter.division).map((r) => r.section).filter(Boolean))].sort(),
+    departmentOptions: [...new Set(stock.filter((r) => (!filter.division || r.division === filter.division) && (!filter.section || r.section === filter.section)).map((r) => r.department).filter(Boolean))].sort(),
+  });
+  const matchesCatFilter = (r, filter) =>
+    (!filter.division || r.division === filter.division) &&
+    (!filter.section || r.section === filter.section) &&
+    (!filter.department || r.department === filter.department);
+
+  const { divisionOptions, sectionOptions, departmentOptions } = useMemo(
+    () => makeCatOptions(sourceStock, catFilter), [sourceStock, catFilter.division, catFilter.section]
+  );
   const filteredStock = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return sourceStock;
-    return sourceStock.filter(
-      (r) =>
-        (r.barcode || "").toLowerCase().includes(q) ||
+    return sourceStock.filter((r) => {
+      if (!matchesCatFilter(r, catFilter)) return false;
+      if (!q) return true;
+      return (r.barcode || "").toLowerCase().includes(q) ||
         (r.description || "").toLowerCase().includes(q) ||
-        (r.sku || "").toLowerCase().includes(q)
-    );
-  }, [sourceStock, search]);
+        (r.sku || "").toLowerCase().includes(q);
+    });
+  }, [sourceStock, search, catFilter]);
+
+  const dispatchCatOptions = useMemo(
+    () => makeCatOptions(sourceStock, dispatchCatFilter), [sourceStock, dispatchCatFilter.division, dispatchCatFilter.section]
+  );
+  const dispatchCatMatches = useMemo(() => {
+    const hasFilter = dispatchCatFilter.division || dispatchCatFilter.section || dispatchCatFilter.department;
+    if (!hasFilter) return [];
+    return sourceStock.filter((r) => matchesCatFilter(r, dispatchCatFilter) && (r.available ?? r.stockQty ?? 0) > 0);
+  }, [sourceStock, dispatchCatFilter]);
 
   const filteredHistory = useMemo(() => {
     const q = histSearch.trim().toLowerCase();
@@ -355,25 +432,48 @@ export default function InventoryManagementStockAllocation() {
             {search && <button onClick={() => setSearch("")} className="text-slate-400 hover:text-slate-600"><FaTimes size={12} /></button>}
           </div>
 
+          <div className="bg-white rounded-xl shadow-sm p-3 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <SearchableSelect
+              placeholder="Filter: Division"
+              value={catFilter.division}
+              options={divisionOptions}
+              onChange={(v) => setCatFilter((f) => ({ ...f, division: v, section: "", department: "" }))}
+            />
+            <SearchableSelect
+              placeholder={catFilter.division ? "Filter: Section" : "Any section"}
+              value={catFilter.section}
+              options={sectionOptions}
+              disabled={!catFilter.division}
+              onChange={(v) => setCatFilter((f) => ({ ...f, section: v, department: "" }))}
+            />
+            <SearchableSelect
+              placeholder={catFilter.section ? "Filter: Department" : "Any department"}
+              value={catFilter.department}
+              options={departmentOptions}
+              disabled={!catFilter.section}
+              onChange={(v) => setCatFilter((f) => ({ ...f, department: v }))}
+            />
+          </div>
+
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
             <div className="overflow-auto max-h-[56vh]">
               <table className="w-full text-sm min-w-[700px]">
                 <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200">
                   <tr>
-                    {["Barcode", "SKU", "Description", "Stock Qty", "Division"].map((h) => (
+                    {["Barcode", "SKU", "Description", "Stock Qty", "Division", "Section", "Department"].map((h) => (
                       <th key={h} className="px-3 py-2.5 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wide whitespace-nowrap">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-50">
                   {loading ? (
-                    <tr><td colSpan={5} className="py-16 text-center text-slate-400">
+                    <tr><td colSpan={7} className="py-16 text-center text-slate-400">
                       <div className="flex items-center justify-center gap-2">
                         <div className="w-5 h-5 border-2 border-slate-200 border-t-indigo-600 rounded-full animate-spin" /> Loading…
                       </div>
                     </td></tr>
                   ) : filteredStock.length === 0 ? (
-                    <tr><td colSpan={5} className="py-16 text-center text-slate-400">No stock found.</td></tr>
+                    <tr><td colSpan={7} className="py-16 text-center text-slate-400">No stock found.</td></tr>
                   ) : filteredStock.map((row) => (
                     <tr key={row.barcode} className="hover:bg-slate-50 transition-colors">
                       <td className="px-3 py-2.5 font-mono text-xs text-slate-600">{row.barcode}</td>
@@ -388,6 +488,8 @@ export default function InventoryManagementStockAllocation() {
                         </span>
                       </td>
                       <td className="px-3 py-2.5 text-xs text-slate-500">{row.division || "—"}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-500">{row.section || "—"}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-500">{row.department || "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -435,6 +537,66 @@ export default function InventoryManagementStockAllocation() {
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">Notes (optional)</label>
               <input className={INP} value={dispatchNotes} onChange={(e) => setDispatchNotes(e.target.value)} placeholder="e.g. Season stock dispatch" />
+            </div>
+          </div>
+
+          <div className="border border-slate-200 rounded-xl overflow-hidden mb-4">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
+              <span className="font-bold text-sm text-slate-800">Browse by category &amp; bulk add</span>
+              <p className="text-[11px] text-slate-500 mt-0.5">Narrow to one Division / Section / Department to see everything in it, then add individual items or all of them at once.</p>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <SearchableSelect
+                  placeholder="Division"
+                  value={dispatchCatFilter.division}
+                  options={dispatchCatOptions.divisionOptions}
+                  onChange={(v) => setDispatchCatFilter((f) => ({ ...f, division: v, section: "", department: "" }))}
+                />
+                <SearchableSelect
+                  placeholder={dispatchCatFilter.division ? "Section" : "Division first"}
+                  value={dispatchCatFilter.section}
+                  options={dispatchCatOptions.sectionOptions}
+                  disabled={!dispatchCatFilter.division}
+                  onChange={(v) => setDispatchCatFilter((f) => ({ ...f, section: v, department: "" }))}
+                />
+                <SearchableSelect
+                  placeholder={dispatchCatFilter.section ? "Department" : "Section first"}
+                  value={dispatchCatFilter.department}
+                  options={dispatchCatOptions.departmentOptions}
+                  disabled={!dispatchCatFilter.section}
+                  onChange={(v) => setDispatchCatFilter((f) => ({ ...f, department: v }))}
+                />
+              </div>
+              {dispatchCatMatches.length > 0 && (
+                <div className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="flex items-center justify-between px-3 py-2 bg-indigo-50 border-b border-indigo-100">
+                    <span className="text-xs font-bold text-indigo-800">{dispatchCatMatches.length} item(s) match this category</span>
+                    <button type="button"
+                      onClick={() => dispatchCatMatches.forEach((r) => addOrIncrementDispatchLine(r.barcode))}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition">
+                      <FaPlus size={9} /> Add all {dispatchCatMatches.length}
+                    </button>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-50">
+                    {dispatchCatMatches.map((r) => (
+                      <div key={r.barcode} className="flex items-center justify-between px-3 py-1.5 text-xs hover:bg-slate-50">
+                        <div className="min-w-0">
+                          <span className="font-mono text-slate-500 mr-2">{r.barcode}</span>
+                          <span className="text-slate-700">{r.description || r.barcode}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-slate-400">Avail: {r.available ?? r.stockQty ?? 0}</span>
+                          <button type="button" onClick={() => addOrIncrementDispatchLine(r.barcode)}
+                            className="h-6 w-6 rounded-md bg-indigo-100 text-indigo-700 hover:bg-indigo-600 hover:text-white flex items-center justify-center transition">
+                            <FaPlus size={9} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

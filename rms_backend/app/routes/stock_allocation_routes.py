@@ -162,29 +162,32 @@ async def get_central_stock(authorization: str = Header(None)):
 
     inventory_docs = await inventory_collection.find({"tenant_id": tenant_id}).to_list(None)
 
-    # Data-hub-synced stock (e.g. Raphaaa) writes sku onto the Product Master
-    # only, never onto the central inventory record itself -- same gap
-    # get_store_stock already works around below. Batched the same way to
-    # avoid a per-row query.
+    # Data-hub-synced stock (e.g. Raphaaa) writes sku/division/section/
+    # department onto the Product Master only, never onto the central
+    # inventory record itself -- same gap get_store_stock already works
+    # around below. Batched the same way to avoid a per-row query.
     barcodes = list({doc.get("barcode", "") for doc in inventory_docs if doc.get("barcode")})
     product_by_barcode = {}
     async for product_doc in product_collection.find(
         {"barcode": {"$in": barcodes}, "tenant_id": tenant_id},
-        {"barcode": 1, "sku": 1},
+        {"barcode": 1, "sku": 1, "division": 1, "section": 1, "department": 1},
     ):
         product_by_barcode[product_doc.get("barcode", "")] = product_doc
 
     rows = []
     for doc in inventory_docs:
         barcode = doc.get("barcode", "")
+        product = product_by_barcode.get(barcode, {})
         stock_qty = float(doc.get("stockQty", 0))
         rows.append({
             "barcode":     barcode,
             "stockQty":    stock_qty,
             "available":   max(0, stock_qty),
             "description": doc.get("description", ""),
-            "sku":         doc.get("sku") or product_by_barcode.get(barcode, {}).get("sku") or "",
-            "division":    doc.get("division", ""),
+            "sku":         doc.get("sku") or product.get("sku") or "",
+            "division":    doc.get("division") or product.get("division") or "",
+            "section":     doc.get("section") or product.get("section") or "",
+            "department":  doc.get("department") or product.get("department") or "",
             "mrp":         float(doc.get("mrp") or doc.get("rate") or 0),
             "rate":        float(doc.get("mrp") or doc.get("rate") or 0),
         })
