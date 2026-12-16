@@ -1836,7 +1836,7 @@ function DesignWeeklyView() {
           <div className="flex flex-wrap items-end gap-2">
             <label className="text-xs font-bold text-slate-600">Weeks shown
               <select value={weeksCount} onChange={(e) => setWeeksCount(Number(e.target.value))} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm">
-                {[4, 6, 8, 12, 16, 26].map((value) => <option key={value} value={value}>{value}</option>)}
+                {[1, 2, 4, 6, 8, 12, 16, 26].map((value) => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
             <button onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"><RefreshCw size={14} />{loading ? "Calculating…" : "Recalculate"}</button>

@@ -1779,7 +1779,7 @@ async def _design_weekly_sales(tenant_id: str, weeks: int) -> dict:
 
 @router.get("/design-performance/raphaaa/weekly")
 async def get_raphaaa_design_weekly_sales(
-    weeks: int = Query(8, ge=2, le=26),
+    weeks: int = Query(8, ge=1, le=26),
     ctx: TenantCtx = Depends(_require_forecast_context),
 ):
     if not is_raphaaa_tenant(ctx["tenant_id"]):
