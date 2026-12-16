@@ -422,7 +422,7 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
       await api(`/staff-users/${staff.id}/username`, { method: "PATCH", body: JSON.stringify({ username: next }) });
       toast.success(`Username changed to @${next}`);
       staff.username = next;
-      onSaved();
+      await onSaved();
     } catch (e) {
       setUsernameError(e.message || "Could not update username");
     } finally {
@@ -439,7 +439,11 @@ function EditAccessModal({ staff, allowedPermissions, onClose, onSaved }) {
         body: JSON.stringify({ permissions, secondary_department: secondaryDept }),
       });
       toast.success(`Access updated for @${staff.username}`);
-      onSaved();
+      // Wait for the staff list to actually refetch before closing --
+      // otherwise reopening "Edit Access" right away can still show the
+      // pre-save permissions because the parent's `staff` state hasn't
+      // been replaced yet (GET /staff-users is still in flight).
+      await onSaved();
       onClose();
     } catch (e) {
       setError(e.message || "Could not update access");
