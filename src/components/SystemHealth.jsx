@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronUp, MailWarning, RefreshCw, ServerCrash } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Database, MailWarning, RefreshCw, ServerCrash } from "lucide-react";
 import { API_BASE_URL } from "../config/api.js";
 
 async function api(path, options = {}) {
@@ -177,6 +177,86 @@ function EmailFailuresSection() {
   );
 }
 
+function fmtMb(mb) {
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb.toFixed(2)} MB`;
+}
+
+function TenantStorageSection() {
+  const [rows, setRows] = useState([]);
+  const [collections, setCollections] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [expandedId, setExpandedId] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true); setError("");
+    try {
+      const data = await api(`/infrastructure/tenant-storage`);
+      setRows(data.data || []); setCollections(data.collections_checked || []);
+    } catch (err) { setError(err.message || "Could not load tenant storage."); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const totalMb = rows.reduce((sum, r) => sum + (r.total_mb || 0), 0);
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5">
+        <div className="flex items-center gap-3">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-50 text-indigo-600"><Database className="h-5 w-5" /></span>
+          <div>
+            <h3 className="font-black text-slate-900">Tenant Storage</h3>
+            <p className="text-xs text-slate-500">
+              Estimated data size per tenant across {collections.length || "the main"} collections — {fmtMb(totalMb)} total
+            </p>
+          </div>
+        </div>
+        <button onClick={load} className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />Refresh</button>
+      </div>
+      {error && <div className="mx-5 mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</div>}
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr>{["Tenant", "Storage", "Documents", ""].map((h) => <th key={h} className="whitespace-nowrap px-4 py-2.5 text-left text-xs font-bold uppercase text-slate-500">{h}</th>)}</tr></thead>
+          <tbody className="divide-y divide-slate-100">
+            {loading ? <tr><td colSpan={4} className="px-4 py-8 text-center text-slate-400">Scanning collections — this can take a few seconds…</td></tr>
+              : !rows.length ? <tr><td colSpan={4} className="px-4 py-8 text-center text-slate-400">No tenant data found.</td></tr>
+              : rows.map((row) => (
+                <React.Fragment key={row.tenant_id}>
+                  <tr>
+                    <td className="px-4 py-3 font-semibold text-slate-800">{row.tenant_name}<span className="ml-2 font-mono text-[11px] text-slate-400">{row.tenant_id}</span></td>
+                    <td className="px-4 py-3 font-bold text-indigo-700">{fmtMb(row.total_mb)}</td>
+                    <td className="px-4 py-3 text-xs text-slate-500">{row.total_docs.toLocaleString("en-IN")}</td>
+                    <td className="px-4 py-3">
+                      <button onClick={() => setExpandedId((v) => (v === row.tenant_id ? "" : row.tenant_id))} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50">
+                        {expandedId === row.tenant_id ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}By collection
+                      </button>
+                    </td>
+                  </tr>
+                  {expandedId === row.tenant_id && (
+                    <tr>
+                      <td colSpan={4} className="bg-slate-50 px-4 py-3">
+                        <div className="flex flex-wrap gap-2">
+                          {Object.entries(row.by_collection).sort((a, b) => b[1].mb - a[1].mb).map(([name, v]) => (
+                            <span key={name} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">
+                              {name}: <span className="text-indigo-700">{fmtMb(v.mb)}</span> <span className="text-slate-400">({v.docs.toLocaleString("en-IN")} docs)</span>
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export default function SystemHealth() {
   return (
     <section className="space-y-5">
@@ -185,6 +265,7 @@ export default function SystemHealth() {
         <h2 className="mt-2 text-2xl font-black">System Health</h2>
         <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">Unhandled exceptions and failed email sends — the things that used to only show up in a server console nobody was watching.</p>
       </div>
+      <TenantStorageSection />
       <ErrorLogsSection />
       <EmailFailuresSection />
     </section>

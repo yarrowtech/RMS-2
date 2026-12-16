@@ -9,7 +9,7 @@ from fastapi import Request
 
 from ..routes.auth_routes import get_current_superadmin
 from ..models import AdminCreate
-from ..db import admins_collection, active_sessions_collection, platform_settings_collection
+from ..db import admins_collection, active_sessions_collection, platform_settings_collection, tenants_collection
 from ..auth import create_password_setup_token, create_reset_token
 #from ..email_utils import send_password_setup_email, send_reset_password_email
 from ..email_utils import (
@@ -995,6 +995,81 @@ async def get_infrastructure_stats(current_admin: CurrentAdmin = Depends(get_cur
     total_admins = await admins_collection.count_documents({"department": {"$ne": "SUPERADMIN"}})
     active_admins = await admins_collection.count_documents({"status": "Active", "department": {"$ne": "SUPERADMIN"}})
     return {"uptime_percent": 99.9, "storage_used_gb": 4.2, "storage_limit_gb": 50, "active_sessions": active_admins, "cache_hit_rate_percent": 94, "total_admins": total_admins, "database": "MongoDB Atlas", "status": "healthy"}
+
+
+# The collections checked for per-tenant storage below -- these are the
+# tenant-scoped collections that actually hold meaningful document volume
+# (bills, stock movements, receipts). Smaller/config collections (settings,
+# admins, feature flags, etc.) are deliberately left out since they're
+# negligible either way and would just slow this query down further.
+TENANT_STORAGE_COLLECTIONS = [
+    ("sales", "sales_collection"),
+    ("inventory", "inventory_collection"),
+    ("products", "product_collection"),
+    ("grc", "grc_collection"),
+    ("grn", "grn_collection"),
+    ("purchase_orders", "purchaseorders_collection"),
+    ("purchase_invoices", "purchase_invoice_collection"),
+    ("stock_transfers", "stock_transfers_collection"),
+    ("stock_allocations", "stock_allocations_collection"),
+    ("stock_adjustments", "stock_adjustments_collection"),
+    ("stock_take_lines", "stock_take_lines_collection"),
+    ("staff_users", "staff_users_collection"),
+]
+
+
+@router.get("/infrastructure/tenant-storage")
+async def get_tenant_storage_breakdown(current_admin: CurrentAdmin = Depends(get_current_superadmin)):
+    """Per-tenant storage estimate across the main tenant-scoped collections.
+
+    MongoDB doesn't give per-tenant storage directly -- collStats/dbStats are
+    whole-collection, and every tenant's documents are mixed together in the
+    same collections. This sums each document's actual BSON size, grouped by
+    tenant_id, across the collections above -- a real (not hardcoded) number,
+    but it's a full collection scan per collection, so it can take a few
+    seconds on a large database rather than being an instant stat.
+    """
+    from .. import db as db_module
+
+    totals: Dict[str, Dict[str, Any]] = {}
+
+    for label, attr_name in TENANT_STORAGE_COLLECTIONS:
+        collection = getattr(db_module, attr_name)
+        pipeline = [
+            {"$match": {"tenant_id": {"$nin": [None, ""]}}},
+            {"$group": {"_id": "$tenant_id", "bytes": {"$sum": {"$bsonSize": "$$ROOT"}}, "count": {"$sum": 1}}},
+        ]
+        async for row in collection.aggregate(pipeline):
+            tenant_id = row["_id"]
+            entry = totals.setdefault(tenant_id, {"tenant_id": tenant_id, "total_bytes": 0, "total_docs": 0, "by_collection": {}})
+            entry["total_bytes"] += row["bytes"]
+            entry["total_docs"] += row["count"]
+            entry["by_collection"][label] = {"bytes": row["bytes"], "docs": row["count"]}
+
+    tenant_ids = list(totals.keys())
+    tenant_names = {}
+    async for t in tenants_collection.find({"tenant_id": {"$in": tenant_ids}}, {"tenant_id": 1, "company_name": 1, "name": 1}):
+        tenant_names[t["tenant_id"]] = t.get("company_name") or t.get("name") or t["tenant_id"]
+
+    rows = []
+    for entry in totals.values():
+        rows.append({
+            "tenant_id": entry["tenant_id"],
+            "tenant_name": tenant_names.get(entry["tenant_id"], entry["tenant_id"]),
+            "total_mb": round(entry["total_bytes"] / (1024 * 1024), 3),
+            "total_docs": entry["total_docs"],
+            "by_collection": {
+                k: {"mb": round(v["bytes"] / (1024 * 1024), 3), "docs": v["docs"]}
+                for k, v in entry["by_collection"].items()
+            },
+        })
+    rows.sort(key=lambda r: r["total_mb"], reverse=True)
+
+    return {
+        "status": "success",
+        "collections_checked": [label for label, _ in TENANT_STORAGE_COLLECTIONS],
+        "data": rows,
+    }
 
 
 @router.post("/infrastructure/clear-cache")
