@@ -83,12 +83,12 @@ function labelFields(item) {
     product,
     designNo,
     aging:    item.aging || toAging(item.grn_date || ""),
-    brand:    (item.brand || item.vendor_name || "").toUpperCase().slice(0, 10),
-    vendor:   (item.vendor_name || "").toUpperCase().slice(0, 12),
-    division: (item.division || "").toUpperCase().slice(0, 12),
-    section:  (item.section || "").toUpperCase().slice(0, 12),
-    department: (item.department || "").toUpperCase().slice(0, 12),
-    category: (item.section || item.department || "").toUpperCase().slice(0, 10),
+    brand:    (item.brand || item.vendor_name || "").toUpperCase().slice(0, 16),
+    vendor:   (item.vendor_name || "").toUpperCase().slice(0, 16),
+    division: (item.division || "").toUpperCase().slice(0, 16),
+    section:  (item.section || "").toUpperCase().slice(0, 16),
+    department: (item.department || "").toUpperCase().slice(0, 16),
+    category: (item.section || item.department || "").toUpperCase().slice(0, 16),
     mrp:      item.mrp || item.rate || 0,
     size:     formatSize(item.size_label || item.size || ""),
     color:    (item.color || "").toUpperCase().slice(0, 12),
@@ -124,6 +124,18 @@ function BarcodeImage({ value, height = 36 }) {
         fontOptions:"bold", font:"Arial", textMargin:1,
         lineColor:"#000", background:"#fff",
       });
+      // JsBarcode writes fixed-px width/height attributes, not a viewBox, so
+      // the style="width:100%" below never actually scaled the bars to fill
+      // the label -- a short/scaled-down barcode just left dead space on the
+      // right instead of stretching edge-to-edge. Giving it a viewBox lets
+      // the percentage width scale the real content instead of clipping it.
+      const w = ref.current.getAttribute("width");
+      const h = ref.current.getAttribute("height");
+      if (w && h) {
+        ref.current.setAttribute("viewBox", `0 0 ${w} ${h}`);
+        ref.current.removeAttribute("width");
+        ref.current.removeAttribute("height");
+      }
     } catch { if (ref.current) ref.current.innerHTML = ""; }
   }, [value, height, width, fontSize, jsBarcodeReady]);
   return <svg ref={ref} style={{ width:"100%", height:"auto", display:"block" }} />;
@@ -233,7 +245,7 @@ function LabelRowsReact({ rows }) {
               {row.pair ? (row.leftVal || "-") : (row.isRightSlot ? "" : row.value)}
             </span>
             {(row.pair ? row.rightVal : (row.isRightSlot ? row.value : "")) && (
-              <span style={{ fontSize: 8.5, fontWeight: 700, color: "#000", flexShrink: 0, marginLeft: 4 }}>
+              <span style={{ fontSize: 8.5, fontWeight: 700, color: "#000", flexShrink: 1, minWidth: 0, maxWidth: "55%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginLeft: 4 }}>
                 {row.pair ? row.rightVal : row.value}
               </span>
             )}
@@ -291,7 +303,7 @@ function renderRowHTML(row) {
       const right = row.pair ? row.rightVal : (row.isRightSlot ? row.value : "");
       return `<div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;margin-bottom:1px;overflow:hidden;">
         <span style="font-size:8.5px;font-weight:700;color:#000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${left}</span>
-        ${right ? `<span style="font-size:8.5px;font-weight:700;color:#000;flex-shrink:0;margin-left:4px;">${right}</span>` : ""}
+        ${right ? `<span style="font-size:8.5px;font-weight:700;color:#000;flex-shrink:1;min-width:0;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:4px;">${right}</span>` : ""}
       </div>`;
     }
     case "price": {
@@ -355,7 +367,7 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields) {
   const barcodeInits = svgMap.map(({ id, bc }) => {
     if (!bc) return "";
     const { width, fontSize } = barcodeSizingFor(bc);
-    return `try{var e=document.getElementById("${id}");if(e)JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:36,fontSize:${fontSize},margin:0,displayValue:true,fontOptions:"bold",font:"Arial",textMargin:1,lineColor:"#000",background:"#fff"});}catch(ex){}`;
+    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:36,fontSize:${fontSize},margin:0,displayValue:true,fontOptions:"bold",font:"Arial",textMargin:1,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
   }).join("\n");
 
   const rollWmm = Math.round(ROLL_W / 96 * 25.4); // 79mm
