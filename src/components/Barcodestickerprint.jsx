@@ -97,15 +97,139 @@ function BarcodeImage({ value, height = 36, width = 1.1 }) {
   return <svg ref={ref} style={{ width:"100%", height:"auto", display:"block" }} />;
 }
 
+/* ── Order-driven row model ──────────────────────────────────────────
+ * Shared by the on-screen preview (LabelContent) and the actual print
+ * HTML (oneLabelHTML) so they can never render differently from each
+ * other. Previously the "Print order" arrows in Label Settings only
+ * toggled fields on/off -- the visual layout itself was hardcoded into
+ * fixed slots regardless of the order chosen. This walks the saved
+ * field order and lays out one row per field, merging two fields into
+ * a single row only when they're a known pair (Design No/Aging, Brand/
+ * Category, MRP/Size) AND sit next to each other in that order -- any
+ * other order (e.g. Barcode, MRP, Product Name, Aging, Brand) just
+ * stacks one field per line, in the order chosen. */
+const PAIR_GROUPS = [
+  { kind: "designAging",   left: "design_no", right: "aging" },
+  { kind: "brandCategory", left: "brand",     right: "category" },
+  { kind: "price",         left: "mrp",       right: "size" },
+];
+function pairGroupFor(field) {
+  return PAIR_GROUPS.find((g) => g.left === field || g.right === field) || null;
+}
+function soloKindFor(field) {
+  if (field === "barcode") return "image";
+  if (field === "store_name") return "banner";
+  if (field === "product_name") return "hero";
+  const group = pairGroupFor(field);
+  return group ? group.kind : "extra";
+}
+function fieldValue(field, v) {
+  switch (field) {
+    case "product_name": return v.product;
+    case "design_no":    return v.designNo;
+    case "aging":         return v.aging;
+    case "brand":         return v.brand;
+    case "category":      return v.category;
+    case "mrp":           return v.mrp > 0 ? `Rs.${Number(v.mrp).toLocaleString("en-IN")}/--` : "";
+    case "size":          return v.size;
+    case "vendor":        return v.vendor;
+    case "division":      return v.division;
+    case "section":       return v.section;
+    case "department":    return v.department;
+    case "color":         return v.color;
+    default:              return "";
+  }
+}
+function buildLabelRows(templateFields, v, store) {
+  const order = normaliseTemplateFields(templateFields);
+  const rows = [];
+  const used = new Set();
+  for (let i = 0; i < order.length; i++) {
+    const field = order[i];
+    if (used.has(field)) continue;
+    used.add(field);
+
+    if (field === "barcode") { rows.push({ kind: "image", bc: v.bc }); continue; }
+    if (field === "store_name") { if (store) rows.push({ kind: "banner", value: store }); continue; }
+
+    const group = pairGroupFor(field);
+    const nextField = order[i + 1];
+    if (group && nextField && !used.has(nextField) && pairGroupFor(nextField) === group) {
+      used.add(nextField);
+      const leftVal  = fieldValue(group.left, v);
+      const rightVal = fieldValue(group.right, v);
+      if (!leftVal && !rightVal) continue;
+      rows.push({ kind: group.kind, pair: true, leftVal, rightVal });
+      continue;
+    }
+
+    const value = fieldValue(field, v);
+    if (!value) continue;
+    rows.push({
+      kind: soloKindFor(field), pair: false, value,
+      isRightSlot: Boolean(group && group.right === field),
+      extraLabel: EXTRA_FIELD_LABELS[field] || null,
+    });
+  }
+  return rows;
+}
+
 /* ── Single label — BOLD CLEAR layout ───────────────────────────── */
+function LabelRowsReact({ rows }) {
+  return rows.map((row, idx) => {
+    switch (row.kind) {
+      case "banner":
+        return <div key={idx} style={{ fontSize: 7, fontWeight: 900, textAlign: "center", textTransform: "uppercase", letterSpacing: "0.05em", borderBottom: "0.8px solid #000", paddingBottom: 1, marginBottom: 2, flexShrink: 0 }}>{row.value}</div>;
+      case "image":
+        return (
+          <React.Fragment key={idx}>
+            <div style={{ flexShrink: 0 }}>
+              {row.bc
+                ? <BarcodeImage value={row.bc} height={36} width={1.1} />
+                : <div style={{ height: 36, border: "1px dashed #ccc", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 7, color: "#aaa" }}>No barcode</div>}
+            </div>
+            <div style={{ height: "0.8px", background: "#000", margin: "2px 0 2px", flexShrink: 0 }} />
+          </React.Fragment>
+        );
+      case "hero":
+        return <div key={idx} style={{ fontSize: 11, fontWeight: 900, color: "#000", lineHeight: 1.15, letterSpacing: "0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginBottom: 1 }}>{row.value || "-"}</div>;
+      case "designAging":
+      case "brandCategory":
+        return (
+          <div key={idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexShrink: 0, marginBottom: 1, overflow: "hidden" }}>
+            <span style={{ fontSize: 8.5, fontWeight: 700, color: "#000", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+              {row.pair ? (row.leftVal || "-") : (row.isRightSlot ? "" : row.value)}
+            </span>
+            {(row.pair ? row.rightVal : (row.isRightSlot ? row.value : "")) && (
+              <span style={{ fontSize: 8.5, fontWeight: 700, color: "#000", flexShrink: 0, marginLeft: 4 }}>
+                {row.pair ? row.rightVal : row.value}
+              </span>
+            )}
+          </div>
+        );
+      case "price":
+        return (
+          <div key={idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexShrink: 0 }}>
+            <span style={{ fontSize: 13, fontWeight: 900, color: "#000", letterSpacing: "-0.02em" }}>
+              {row.pair ? row.leftVal : (!row.isRightSlot ? row.value : "")}
+            </span>
+            <span style={{ fontSize: 14, fontWeight: 900, color: "#000" }}>
+              {row.pair ? row.rightVal : (row.isRightSlot ? row.value : "")}
+            </span>
+          </div>
+        );
+      case "extra":
+        return <div key={idx} style={{ fontSize: 7.2, lineHeight: 1.15, fontWeight: 700, color: "#111", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginBottom: 2 }}>{row.extraLabel}: {row.value}</div>;
+      default:
+        return null;
+    }
+  });
+}
+
 function LabelContent({ item, storeName, templateFields }) {
-  const fields = normaliseTemplateFields(templateFields);
-  const { bc, product, designNo, aging, brand, vendor, division, section, department, category, mrp, size, color } = labelFields(item);
+  const v = labelFields(item);
   const store = storeName ? storeName.toUpperCase() : "";
-  const has = (field) => fields.includes(field);
-  const extraValues = [["vendor", vendor], ["division", division], ["section", section], ["department", department], ["color", color]]
-    .filter(([field, value]) => has(field) && value)
-    .map(([field, value]) => `${EXTRA_FIELD_LABELS[field]}: ${value}`);
+  const rows = buildLabelRows(templateFields, v, store);
 
   return (
     <div style={{
@@ -117,151 +241,55 @@ function LabelContent({ item, storeName, templateFields }) {
       fontFamily: "Arial, sans-serif",
       overflow: "hidden",
     }}>
-
-      {/* Store name */}
-      {has("store_name") && store && (
-        <div style={{
-          fontSize: 7, fontWeight: 900, textAlign: "center",
-          textTransform: "uppercase", letterSpacing: "0.05em",
-          borderBottom: "0.8px solid #000",
-          paddingBottom: 1, marginBottom: 2, flexShrink: 0,
-        }}>
-          {store}
-        </div>
-      )}
-
-      {/* Barcode — smaller height to leave more room for text */}
-      <div style={{ flexShrink: 0 }}>
-        {has("barcode") && bc
-          ? <BarcodeImage value={bc} height={36} width={1.1} />
-          : <div style={{ height: 36, border: "1px dashed #ccc", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 7, color: "#aaa" }}>No barcode</div>
-        }
-      </div>
-
-      {/* Divider */}
-      <div style={{ height: "0.8px", background: "#000", margin: "2px 0 2px", flexShrink: 0 }} />
-
-      {/* Product name */}
-      {has("product_name") && <div style={{
-        fontSize: 11, fontWeight: 900, color: "#000",
-        lineHeight: 1.15, letterSpacing: "0.02em",
-        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-        flexShrink: 0, marginBottom: 1,
-      }}>
-        {product || "-"}
-      </div>}
-
-      {/* Design number + Aging */}
-      {(has("design_no") || (has("aging") && aging)) && <div style={{
-        display: "flex", justifyContent: "space-between", alignItems: "baseline",
-        flexShrink: 0, marginBottom: 1, overflow: "hidden",
-      }}>
-        <span style={{
-          fontSize: 8.5, fontWeight: 700, color: "#000",
-          overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1,
-        }}>
-          {has("design_no") ? (designNo || "-") : ""}
-        </span>
-        {has("aging") && aging && (
-          <span style={{ fontSize: 8.5, fontWeight: 700, color: "#000", flexShrink: 0, marginLeft: 4 }}>
-            {aging}
-          </span>
-        )}
-      </div>}
-
-      {/* Brand + Category — same line */}
-      {((has("brand") && brand) || (has("category") && category)) && (
-        <div style={{
-          display: "flex", justifyContent: "space-between", alignItems: "baseline",
-          flexShrink: 0, marginBottom: 2, overflow: "hidden",
-        }}>
-          <span style={{
-            fontSize: 8.5, fontWeight: 700, color: "#000",
-            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1,
-          }}>
-            {has("brand") ? brand : ""}
-          </span>
-          {has("category") && category && (
-            <span style={{
-              fontSize: 8.5, fontWeight: 700, color: "#000",
-              flexShrink: 0, marginLeft: 4,
-              overflow: "hidden", textOverflow: "ellipsis", maxWidth: "55%",
-            }}>
-              {category}
-            </span>
-          )}
-        </div>
-      )}
-
-      {extraValues.length > 0 && (
-        <div style={{ fontSize: 7.2, lineHeight: 1.15, fontWeight: 700, color: "#111", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginBottom: 2 }}>
-          {extraValues.join(" · ")}
-        </div>
-      )}
-
-      {/* MRP + Size — BIGGEST, most important */}
-      <div style={{
-        display: "flex", justifyContent: "space-between", alignItems: "baseline",
-        flexShrink: 0,
-      }}>
-        <span style={{ fontSize: 13, fontWeight: 900, color: "#000", letterSpacing: "-0.02em" }}>
-          {has("mrp") && mrp > 0 ? `Rs.${Number(mrp).toLocaleString("en-IN")}/--` : ""}
-        </span>
-        {has("size") && size && (
-          <span style={{ fontSize: 14, fontWeight: 900, color: "#000" }}>
-            {size}
-          </span>
-        )}
-      </div>
+      <LabelRowsReact rows={rows} />
     </div>
   );
 }
 
 /* ── Build print HTML ────────────────────────────────────────────── */
+function renderRowHTML(row) {
+  switch (row.kind) {
+    case "banner":
+      return `<div style="font-size:7px;font-weight:900;text-align:center;text-transform:uppercase;letter-spacing:0.05em;border-bottom:0.8px solid #000;padding-bottom:1px;margin-bottom:2px;flex-shrink:0;">${row.value}</div>`;
+    case "hero":
+      return `<div style="font-size:11px;font-weight:900;color:#000;line-height:1.15;letter-spacing:0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;margin-bottom:1px;">${row.value || "—"}</div>`;
+    case "designAging":
+    case "brandCategory": {
+      const left  = row.pair ? (row.leftVal || "—") : (row.isRightSlot ? "" : row.value);
+      const right = row.pair ? row.rightVal : (row.isRightSlot ? row.value : "");
+      return `<div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;margin-bottom:1px;overflow:hidden;">
+        <span style="font-size:8.5px;font-weight:700;color:#000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${left}</span>
+        ${right ? `<span style="font-size:8.5px;font-weight:700;color:#000;flex-shrink:0;margin-left:4px;">${right}</span>` : ""}
+      </div>`;
+    }
+    case "price": {
+      const left  = row.pair ? row.leftVal : (!row.isRightSlot ? row.value : "");
+      const right = row.pair ? row.rightVal : (row.isRightSlot ? row.value : "");
+      return `<div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;">
+        <span style="font-size:13px;font-weight:900;color:#000;letter-spacing:-0.02em;">${left || ""}</span>
+        <span style="font-size:14px;font-weight:900;color:#000;">${right || ""}</span>
+      </div>`;
+    }
+    case "extra":
+      return `<div style="font-size:7.2px;line-height:1.15;font-weight:700;color:#111;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:2px;">${row.extraLabel}: ${row.value}</div>`;
+    default:
+      return "";
+  }
+}
+function renderImageRowHTML(row, svgId) {
+  const barcodeEl = row.bc
+    ? `<svg id="${svgId}" data-bc="${row.bc}" style="width:100%;height:auto;display:block;"></svg>`
+    : `<div style="height:36px;border:1px dashed #ccc;display:flex;align-items:center;justify-content:center;font-size:7px;color:#aaa;">No barcode</div>`;
+  return `<div style="flex-shrink:0;">${barcodeEl}</div><div style="height:0.8px;background:#000;margin:2px 0 2px;flex-shrink:0;"></div>`;
+}
+
 function buildPrintHTML(printItems, storeName, jsUrl, templateFields) {
-  const fields = normaliseTemplateFields(templateFields);
-  const has = (field) => fields.includes(field);
   function oneLabelHTML(item, svgId) {
-    const values = labelFields(item);
-    const bc = values.bc;
-    const division = has("product_name") ? values.product : "";
-    const sku = has("design_no") ? values.designNo : "";
-    const aging = has("aging") ? values.aging : "";
-    const extraValues = [["vendor", values.vendor], ["division", values.division], ["section", values.section], ["department", values.department], ["color", values.color]]
-      .filter(([field, value]) => has(field) && value)
-      .map(([field, value]) => `${EXTRA_FIELD_LABELS[field]}: ${value}`);
-    const brand = [has("brand") ? values.brand : "", ...extraValues].filter(Boolean).join(" · ").slice(0, 26);
-    const category = has("category") ? values.category : "";
-    const mrp = has("mrp") ? values.mrp : 0;
-    const size = has("size") ? values.size : "";
+    const v = labelFields(item);
     const store = storeName ? storeName.toUpperCase() : "";
-
-    const storeLine = has("store_name") && store
-      ? `<div style="font-size:7px;font-weight:900;text-align:center;text-transform:uppercase;letter-spacing:0.05em;border-bottom:0.8px solid #000;padding-bottom:1px;margin-bottom:2px;flex-shrink:0;">${store}</div>`
-      : "";
-
-    const barcodeEl = has("barcode") && bc
-      ? `<svg id="${svgId}" data-bc="${bc}" style="width:100%;height:auto;display:block;"></svg>`
-      : `<div style="height:36px;border:1px dashed #ccc;display:flex;align-items:center;justify-content:center;font-size:7px;color:#aaa;">No barcode</div>`;
-
-    return `<div style="width:${LW}px;height:${LH}px;display:flex;flex-direction:column;padding:3px 5px 3px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">
-      ${storeLine}
-      <div style="flex-shrink:0;">${barcodeEl}</div>
-      <div style="height:0.8px;background:#000;margin:2px 0 2px;flex-shrink:0;"></div>
-      <div style="font-size:11px;font-weight:900;color:#000;line-height:1.15;letter-spacing:0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;margin-bottom:1px;">${division||"—"}</div>
-      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;margin-bottom:1px;overflow:hidden;">
-        <span style="font-size:8.5px;font-weight:700;color:#000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${sku||"—"}</span>
-        ${aging?`<span style="font-size:8.5px;font-weight:700;color:#000;flex-shrink:0;margin-left:4px;">${aging}</span>`:""}
-      </div>
-      ${(brand||category)?`<div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;margin-bottom:2px;overflow:hidden;">
-        <span style="font-size:8.5px;font-weight:700;color:#000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${brand}</span>
-        ${category?`<span style="font-size:8.5px;font-weight:700;color:#000;flex-shrink:0;margin-left:4px;overflow:hidden;text-overflow:ellipsis;max-width:55%;">${category}</span>`:""}
-      </div>`:""}
-      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;">
-        <span style="font-size:13px;font-weight:900;color:#000;letter-spacing:-0.02em;">${mrp>0?`Rs.${Number(mrp).toLocaleString("en-IN")}/--`:""}</span>
-        ${size?`<span style="font-size:14px;font-weight:900;color:#000;">${size}</span>`:""}
-      </div>
-    </div>`;
+    const rows = buildLabelRows(templateFields, v, store);
+    const bodyHTML = rows.map((row) => row.kind === "image" ? renderImageRowHTML(row, svgId) : renderRowHTML(row)).join("\n");
+    return `<div style="width:${LW}px;height:${LH}px;display:flex;flex-direction:column;padding:3px 5px 3px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">${bodyHTML}</div>`;
   }
 
   // Pair items into label-rows of 2 (left + right column on the roll)
