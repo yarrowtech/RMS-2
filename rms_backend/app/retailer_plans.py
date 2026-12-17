@@ -24,7 +24,7 @@ PAID_RETAILER_PLANS: Final[dict[str, dict]] = {
         "label": "Professional",
         "stores": 5,
         "admins": 15,
-        "pos": 12,
+        "pos": 20,
         "price_inr": 90000,
         "billing_period_days": 30,
     },

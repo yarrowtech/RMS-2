@@ -189,7 +189,7 @@ const FALLBACK_VENDOR_TIERS = {
 
 const FALLBACK_STORE_PLANS = {
   basic: { label: "Basic", price_inr: 50000, max_stores: 1, max_pos: 3, new_permissions: [] },
-  professional: { label: "Professional", price_inr: 90000, max_stores: 5, max_pos: 12, new_permissions: ["inventory", "finance", "logistics", "merchandiser_buyer"] },
+  professional: { label: "Professional", price_inr: 90000, max_stores: 5, max_pos: 20, new_permissions: ["inventory", "finance", "logistics", "merchandiser_buyer"] },
   enterprise: { label: "Enterprise", price_inr: 125000, max_stores: null, max_pos: 15, new_permissions: ["inventory", "finance", "logistics", "merchandiser_buyer", "hr"] },
 };
 
