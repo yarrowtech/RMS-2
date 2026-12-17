@@ -17,7 +17,7 @@
  * and use the simple, one-physical-row-per-page approach below.
  */
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import ReactDOM from "react-dom";
 
 function useJsBarcode() {
@@ -165,8 +165,17 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
       // its own plain-text element below (see barcodeTextSizeFor's
       // comment), sized independently instead of being baked into this
       // SVG and stretched along with the bars.
+      //
+      // margin must NOT be 0: a scanner needs a blank "quiet zone" on
+      // either side of the bars to even detect where the barcode starts
+      // and ends (CODE128/every 1D format requires roughly 10x the
+      // narrowest bar's width). Since the bars then get stretched to
+      // fill the label edge-to-edge (see the viewBox note below), this
+      // margin needs to be drawn INSIDE JsBarcode's own SVG so it scales
+      // proportionally along with the bars, instead of relying on the
+      // label's generic text padding to (not) provide it.
       window.JsBarcode(ref.current, value, {
-        format:"CODE128", width, height, margin:0, displayValue:false,
+        format:"CODE128", width, height, margin: Math.max(6, width * 10), displayValue:false,
         lineColor:"#000", background:"#fff",
       });
       // JsBarcode writes fixed-px width/height attributes, not a viewBox, so
@@ -274,14 +283,6 @@ function buildLabelRows(templateFields, v, store) {
   return rows;
 }
 
-// Approximate rendered height (in px, at labelScale=1 i.e. the original
-// 38x38mm label) of each row kind -- derived from the actual font-size/
-// line-height/margin values in LabelRowsReact/renderRowHTML. "image" is
-// the barcode row: bars + its own separate number-text line + divider
-// (see barcodeTextSizeFor's comment on why the number isn't baked into
-// the bars anymore).
-const ROW_HEIGHT_PX = { banner: 13, image: 52, hero: 14, designAging: 11, price: 17, extra: 10, bold: 11 };
-
 // A tenant can select more fields in Label Settings than the label's
 // original 9-field default fits comfortably -- and whether a specific
 // row even APPEARS depends on that specific item having a value for it
@@ -289,25 +290,45 @@ const ROW_HEIGHT_PX = { banner: 13, image: 52, hero: 14, designAging: 11, price:
 // item/label used to shrink each one individually, which meant two
 // labels sharing the exact same template could print at different text
 // sizes just because one item had, say, a Color value and another
-// didn't. Computing the needed shrink ONCE from the template (assuming
-// every selected field IS populated, i.e. the worst case) and applying
-// that one factor to every label in the batch keeps sizing consistent,
-// and avoids the overflow-onto-the-next-label print issue regardless of
-// how many fields the template includes.
-function estimateContentFitScale(templateFields, lh, baselineScale) {
-  const worstCaseItem = {
-    barcode: "0000000000000000", name: "SAMPLE PRODUCT", sku: "SAMPLE-SKU",
-    design_no: "SAMPLE DESIGN NO", brand: "SAMPLE BRAND", vendor_name: "SAMPLE VENDOR",
-    division: "SAMPLE DIVISION", section: "SAMPLE SECTION", department: "SAMPLE DEPT",
-    mrp: 999, size_label: "XL", color: "SAMPLE COLOUR", grn_date: "2026-01-01",
-  };
-  const v = labelFields(worstCaseItem);
+// didn't. This worst-case item (every optional field populated) is
+// rendered ONCE, off-screen, to measure the template's actual natural
+// height -- see ContentFitProbe below -- so the computed shrink is both
+// accurate (real DOM measurement, not guessed row heights) AND the same
+// for every label in the batch (computed from the template, not from
+// each item's own data).
+const WORST_CASE_PROBE_ITEM = {
+  barcode: "0000000000000000", name: "SAMPLE PRODUCT", sku: "SAMPLE-SKU",
+  design_no: "SAMPLE DESIGN NO", brand: "SAMPLE BRAND", vendor_name: "SAMPLE VENDOR",
+  division: "SAMPLE DIVISION", section: "SAMPLE SECTION", department: "SAMPLE DEPT",
+  mrp: 999, size_label: "XL", color: "SAMPLE COLOUR", grn_date: "2026-01-01",
+};
+
+// Renders the worst-case label content off-screen (not display:none --
+// that would report a zero height) at the paper's baseline scale, and
+// reports its real natural height to the parent. Runs on every render
+// (no dependency array) so it naturally re-measures once the probe's own
+// barcode has actually drawn (JsBarcode draws asynchronously), but
+// `onMeasured` only triggers a state update in the parent when the
+// value genuinely changes, so this converges after 1-2 renders instead
+// of looping.
+function ContentFitProbe({ templateFields, lw, baselineScale, onMeasured }) {
+  const ref = useRef(null);
+  const v = labelFields(WORST_CASE_PROBE_ITEM);
   const rows = buildLabelRows(templateFields, v, "SAMPLE STORE");
-  const naturalAtBaseline = rows.reduce((sum, r) => sum + (ROW_HEIGHT_PX[r.kind] || 10), 0) * baselineScale;
-  const padV = 3 * baselineScale;
-  const availH = lh - padV * 2;
-  if (naturalAtBaseline <= availH || naturalAtBaseline <= 0) return 1;
-  return Math.max(0.55, availH / naturalAtBaseline);
+  useLayoutEffect(() => {
+    if (ref.current) onMeasured(ref.current.scrollHeight);
+  });
+  return (
+    <div style={{ position: "fixed", top: -9999, left: -9999, visibility: "hidden", pointerEvents: "none", width: lw }}>
+      <div ref={ref} style={{
+        display: "flex", flexDirection: "column",
+        padding: `${(3 * baselineScale).toFixed(1)}px ${(5 * baselineScale).toFixed(1)}px`,
+        boxSizing: "border-box", fontFamily: "Arial, sans-serif",
+      }}>
+        <LabelRowsReact rows={rows} scale={baselineScale} />
+      </div>
+    </div>
+  );
 }
 
 /* ── Single label — BOLD CLEAR layout ───────────────────────────── */
@@ -488,10 +509,14 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
     if (!bc) return "";
     const { width } = barcodeSizingFor(bc, scale);
     const bcHeight = Math.round(36 * scale);
+    const bcMargin = Math.max(6, width * 10);
     // displayValue:false -- the number is its own plain-text element
     // (written directly into the HTML by renderImageRowHTML), not baked
     // into this SVG, so it isn't subject to the viewBox stretch below.
-    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:${bcHeight},margin:0,displayValue:false,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
+    // margin must NOT be 0 -- see BarcodeImage's comment on why a
+    // scanner needs a real quiet zone drawn inside the barcode's own
+    // SVG, not left to the label's generic padding.
+    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:${bcHeight},margin:${bcMargin},displayValue:false,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
   }).join("\n");
 
   const rollWmm = Math.round(rollW / 96 * 25.4);
@@ -572,7 +597,13 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
   // of the same fixed-size content floating in extra empty space, and a
   // smaller label shrinks instead of clipping.
   const paperScale = Math.max(0.45, Math.min(2.2, Math.min(lw, lh) / 144));
-  const contentFit = estimateContentFitScale(templateFields, lh, paperScale);
+  const [contentFit, setContentFit] = useState(1);
+  const handleProbeMeasured = useCallback((natural) => {
+    const padV = 3 * paperScale;
+    const availH = lh - padV * 2;
+    const fit = natural > availH && natural > 0 ? Math.max(0.55, availH / natural) : 1;
+    setContentFit((prev) => (Math.abs(prev - fit) > 0.001 ? fit : prev));
+  }, [lh, paperScale]);
   const scale = paperScale * contentFit;
   const paper = { lw, lh, gap, rollW, perRow, scale };
 
@@ -605,6 +636,7 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
 
   return ReactDOM.createPortal(
     <>
+      <ContentFitProbe templateFields={templateFields} lw={lw} baselineScale={paperScale} onMeasured={handleProbeMeasured} />
       <div onClick={onClose} style={{ position:"fixed", inset:0, zIndex:99998, background:"rgba(10,14,22,0.7)", backdropFilter:"blur(6px)", transition:"opacity .2s", opacity:visible?1:0 }} />
       <div onClick={e=>e.stopPropagation()} style={{
         position:"fixed", top:"50%", left:"50%",
