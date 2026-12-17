@@ -1863,8 +1863,12 @@ function GRNViewModal({ grn, onClose }) {
           try {
             const res = await authFetch(`${APP_API_URL}/inventory/barcode-label-settings`);
             if (res.ok) {
+              // The endpoint returns {fields, label_size, updated_at} directly,
+              // not wrapped in a "template" object -- matches how
+              // InventoryManagementCurrentStockList.jsx's own loadLabelTemplate
+              // reads this same response.
               const json = await res.json();
-              setLabelTemplateFields(json.template?.fields || undefined);
+              if (Array.isArray(json.fields) && json.fields.length) setLabelTemplateFields(json.fields);
             }
           } catch { /* fall back to BarcodeStickerPrint's own default fields */ }
         })(),
