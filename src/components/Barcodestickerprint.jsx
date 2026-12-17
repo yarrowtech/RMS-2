@@ -97,6 +97,16 @@ const ROLL_W = LW + GAP + LW; // 299px ≈ 79mm
 function BarcodeImage({ value, height = 36 }) {
   const ref = useRef(null);
   const { width, fontSize } = barcodeSizingFor(value || "");
+  // The external JsBarcode script loads async -- whichever label instance
+  // happens to mount before it finishes loading used to see
+  // `window.JsBarcode` as undefined, bail out of its effect, and never
+  // retry (its deps never changed again), leaving that one label's
+  // barcode permanently blank while every other label (mounted after the
+  // script had already loaded) drew fine. Calling the same ready-flag
+  // hook here too means THIS instance re-renders -- and its effect
+  // re-runs -- the moment the script actually finishes loading, no
+  // matter how early it mounted.
+  const jsBarcodeReady = useJsBarcode();
   useEffect(() => {
     if (!ref.current || !window.JsBarcode || !value) return;
     try {
@@ -107,7 +117,7 @@ function BarcodeImage({ value, height = 36 }) {
         lineColor:"#000", background:"#fff",
       });
     } catch { if (ref.current) ref.current.innerHTML = ""; }
-  }, [value, height, width, fontSize]);
+  }, [value, height, width, fontSize, jsBarcodeReady]);
   return <svg ref={ref} style={{ width:"100%", height:"auto", display:"block" }} />;
 }
 
