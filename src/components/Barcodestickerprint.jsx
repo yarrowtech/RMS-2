@@ -17,7 +17,7 @@
  * and use the simple, one-physical-row-per-page approach below.
  */
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import ReactDOM from "react-dom";
 
 function useJsBarcode() {
@@ -334,18 +334,48 @@ function LabelContent({ item, storeName, templateFields, lw, lh, scale }) {
   const v = labelFields(item);
   const store = storeName ? storeName.toUpperCase() : "";
   const rows = buildLabelRows(templateFields, v, store);
+  const padV = 3 * scale, padH = 5 * scale;
+  const availH = lh - padV * 2;
+
+  const innerRef = useRef(null);
+  const [fitScale, setFitScale] = useState(1);
+  // A tenant can select more fields than the label's original 9-field
+  // default (e.g. Brand and Category now each print on their own full
+  // line, plus the barcode's human-readable number is its own separate
+  // line too -- see barcodeTextSizeFor's comment) and still expect it to
+  // fit the physical label they chose, not spill past its edge. On a real
+  // thermal printer that overflow doesn't just clip like it would in a
+  // browser preview -- the extra content prints past the label onto
+  // what's physically the NEXT label on the roll, and the printer's own
+  // fixed feed increment then crops whatever landed past that boundary,
+  // which is what actually cuts off the barcode number. Measuring the
+  // rendered content's natural height and scaling the whole block down to
+  // fit, whenever it doesn't, keeps every field on the one physical label
+  // regardless of how many fields a tenant's template includes.
+  const rowsKey = rows.map(r => `${r.kind}:${r.value ?? ""}${r.leftVal ?? ""}${r.rightVal ?? ""}`).join("|");
+  useLayoutEffect(() => {
+    if (!innerRef.current) { setFitScale(1); return; }
+    const natural = innerRef.current.scrollHeight;
+    setFitScale(natural > availH && natural > 0 ? Math.max(0.5, availH / natural) : 1);
+  }, [rowsKey, availH]);
 
   return (
     <div style={{
       width: lw, height: lh,
-      display: "flex", flexDirection: "column",
-      padding: `${(3 * scale).toFixed(1)}px ${(5 * scale).toFixed(1)}px`,
+      padding: `${padV.toFixed(1)}px ${padH.toFixed(1)}px`,
       boxSizing: "border-box",
       background: "#fff",
       fontFamily: "Arial, sans-serif",
       overflow: "hidden",
     }}>
-      <LabelRowsReact rows={rows} scale={scale} />
+      <div ref={innerRef} style={{
+        display: "flex", flexDirection: "column",
+        transform: fitScale < 1 ? `scale(${fitScale})` : undefined,
+        transformOrigin: "top left",
+        width: fitScale < 1 ? `${(100 / fitScale).toFixed(2)}%` : "100%",
+      }}>
+        <LabelRowsReact rows={rows} scale={scale} />
+      </div>
     </div>
   );
 }
@@ -398,7 +428,14 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
     const store = storeName ? storeName.toUpperCase() : "";
     const rows = buildLabelRows(templateFields, v, store);
     const bodyHTML = rows.map((row) => row.kind === "image" ? renderImageRowHTML(row, svgId, scale) : renderRowHTML(row, scale)).join("\n");
-    return `<div style="width:${lw}px;height:${lh}px;display:flex;flex-direction:column;padding:${(3*scale).toFixed(1)}px ${(5*scale).toFixed(1)}px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">${bodyHTML}</div>`;
+    // Outer div is the fixed physical label size (overflow hidden); the
+    // inner "lbl-inner" div holds the actual rows and gets measured and
+    // shrunk to fit by the fitLabelContent() script below, the same way
+    // LabelContent does for the on-screen preview -- see that function's
+    // comment for why this matters on a real printer (content that's
+    // merely clipped in a browser preview instead prints past the label's
+    // edge onto the next one on the roll).
+    return `<div style="width:${lw}px;height:${lh}px;padding:${(3*scale).toFixed(1)}px ${(5*scale).toFixed(1)}px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;"><div class="lbl-inner" style="display:flex;flex-direction:column;">${bodyHTML}</div></div>`;
   }
 
   // Group items into physical rows on the roll -- 2 side by side if the
@@ -470,6 +507,24 @@ ${rowsHTML}
 <script>
 window.onload = function() {
   ${barcodeInits}
+  // Shrink any label whose content came out taller than the physical
+  // label -- same fit-to-box logic as the on-screen preview's
+  // LabelContent. Without this, overflow here doesn't just clip like a
+  // browser preview would: it prints past this label's edge onto the
+  // next one on the roll, and the printer's own fixed feed increment
+  // then crops whatever landed past that boundary.
+  var availH = ${lh} - ${(3 * scale).toFixed(1)} * 2;
+  var inners = document.querySelectorAll(".lbl-inner");
+  for (var i = 0; i < inners.length; i++) {
+    var el = inners[i];
+    var natural = el.scrollHeight;
+    if (natural > availH && natural > 0) {
+      var fit = Math.max(0.5, availH / natural);
+      el.style.transform = "scale(" + fit + ")";
+      el.style.transformOrigin = "top left";
+      el.style.width = (100 / fit) + "%";
+    }
+  }
   setTimeout(function(){ window.print(); }, 800);
 };
 <\/script>

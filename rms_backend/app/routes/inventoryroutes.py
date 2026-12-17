@@ -439,6 +439,7 @@ async def get_current_stock(
     created_to:   Optional[str] = Query(None),
     updated_from: Optional[str] = Query(None),
     updated_to:   Optional[str] = Query(None),
+    grn_no:     Optional[str] = Query(None),
     page:       int           = Query(1, ge=1),
     page_size:  int           = Query(100, ge=25, le=250),
     ctx:        dict          = Depends(get_hq_tenant),
@@ -507,7 +508,7 @@ async def get_current_stock(
         raw_source  = pm.get("source") or stk.get("source") or "admin"
         vendor_name = pm.get("vendor_name") or stk.get("vendor_name", "")
         vendor_id   = pm.get("vendor_id", "")
-        grn_no      = pm.get("grn_no") or stk.get("grn_no", "")
+        row_grn_no  = pm.get("grn_no") or stk.get("grn_no", "")
         grn_date    = stk.get("grn_date", "") or _grn_date_for(grn_date_map, bc)
 
         row = {
@@ -526,7 +527,7 @@ async def get_current_stock(
             "source":      raw_source,
             "vendor_id":   vendor_id,
             "vendor_name": vendor_name,
-            "grn_no":      grn_no,
+            "grn_no":      row_grn_no,
             "grn_date":    grn_date,
             "is_walkin":   stk.get("is_walkin", False),
             "qty":         qty,
@@ -544,6 +545,8 @@ async def get_current_stock(
         rows = [r for r in rows if r["section"] == section]
     if department:
         rows = [r for r in rows if r["department"] == department]
+    if grn_no:
+        rows = [r for r in rows if r["grn_no"] == grn_no]
 
     # Date-wise filtering on when the product was created vs. last
     # touched (e.g. "Fixed") in Product Master -- plain string compares

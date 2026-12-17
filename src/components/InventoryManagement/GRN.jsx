@@ -974,6 +974,7 @@ import { API_BASE_URL as APP_API_URL } from "../../config/api.js";
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import DocumentComments from "../DocumentComments.jsx";
+import BarcodeStickerPrint from "../Barcodestickerprint.jsx";
 
 /* ─── API ──────────────────────────────────────────────────────── */
 const GRN_API = `${APP_API_URL}/grn`;
@@ -1786,8 +1787,99 @@ function GRNForm({ initialGRN, onClose, onSave }) {
 /* ═══════════════════════════════════════════════════════════════════
    GRN VIEW MODAL
 ═══════════════════════════════════════════════════════════════════ */
+
+// Same split used by InventoryManagementCurrentStockList.jsx's own
+// VariantBadge/stickerItems -- current-stock's "product" field is built
+// as "Base | Size | Color" (see inventoryroutes.py's build_product_
+// master), so size/color aren't separate fields on the row, they're
+// parsed back out of that string here.
+function parseGrnVariantLabel(productLabel = "") {
+  const parts = productLabel.split(" | ");
+  const size  = parts.length === 3 ? parts[1] : null;
+  const color = parts.length >= 2 ? parts[parts.length - 1] : null;
+  const isColour = color && (/^#?[0-9A-Fa-f]{3,6}$/.test(color) || /^[A-Za-z\s]+$/.test(color));
+  return { size, color: isColour ? color : null };
+}
+
+// Pulls the full label-ready data (division/brand/mrp/grn_date/etc --
+// everything current-stock already assembles correctly) for every
+// barcode this GRN received, then expands each one into as many entries
+// as its own received quantity -- so "Print Labels" produces exactly as
+// many tags as units actually inducted, not a single global count
+// applied uniformly to every SKU.
+async function fetchGrnLabelItems(grnNo) {
+  const rows = [];
+  let page = 1;
+  let pages = 1;
+  do {
+    const res = await authFetch(
+      `${APP_API_URL}/inventory/current-stock?grn_no=${encodeURIComponent(grnNo)}&page=${page}&page_size=250`
+    );
+    if (!res.ok) throw new Error("Could not load this GRN's stock rows.");
+    const json = await res.json();
+    rows.push(...(json.data || []));
+    pages = json.pages || 1;
+    page += 1;
+  } while (page <= pages);
+
+  const items = [];
+  for (const row of rows) {
+    const { size, color } = parseGrnVariantLabel(row.product || "");
+    const stickerItem = {
+      barcode:     row.barcode,
+      name:        row.product || row.barcode,
+      sku:         row.sku || "",
+      design_no:   row.design_no || "",
+      brand:       row.brand || "",
+      rate:        row.rate || 0,
+      mrp:         row.mrp || 0,
+      division:    row.division || "",
+      section:     row.section || "",
+      department:  row.department || "",
+      vendor_name: row.vendor_name || "",
+      grn_date:    row.grn_date || "",
+      size_label:  size || "",
+      color:       color || "",
+    };
+    const copies = Math.max(1, Math.round(row.qty || 0));
+    for (let i = 0; i < copies; i++) items.push(stickerItem);
+  }
+  return items;
+}
 function GRNViewModal({ grn, onClose }) {
   const isDirectGRC = !(grn.poNo && grn.poNo.trim());
+  const [labelItems,    setLabelItems]    = useState(null);
+  const [labelsLoading, setLabelsLoading] = useState(false);
+  const [labelsError,   setLabelsError]   = useState("");
+  const [labelTemplateFields, setLabelTemplateFields] = useState(undefined);
+
+  const handlePrintLabels = async () => {
+    setLabelsLoading(true);
+    setLabelsError("");
+    try {
+      const [items] = await Promise.all([
+        fetchGrnLabelItems(grn.grnNo),
+        (async () => {
+          try {
+            const res = await authFetch(`${APP_API_URL}/inventory/barcode-label-settings`);
+            if (res.ok) {
+              const json = await res.json();
+              setLabelTemplateFields(json.template?.fields || undefined);
+            }
+          } catch { /* fall back to BarcodeStickerPrint's own default fields */ }
+        })(),
+      ]);
+      if (!items.length) {
+        setLabelsError("No barcoded items found for this GRN.");
+        return;
+      }
+      setLabelItems(items);
+    } catch (err) {
+      setLabelsError(err.message || "Could not prepare labels for this GRN.");
+    } finally {
+      setLabelsLoading(false);
+    }
+  };
 
   const meta = [
     ["GRN No",       grn.grnNo],
@@ -1818,13 +1910,27 @@ function GRNViewModal({ grn, onClose }) {
             GRN No: <span style={{ fontFamily: "'DM Mono',monospace", color: "#334155" }}>{grn.grnNo}</span>
           </p>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {labelsError && <span style={{ fontSize: 11, color: "#DC2626", maxWidth: 240 }}>{labelsError}</span>}
+          <button className="btn" onClick={handlePrintLabels} disabled={labelsLoading}
+            style={{ padding: "8px 14px", background: "#FEF3C7", color: "#92400E", border: "1px solid #FDE68A", fontSize: 12, fontWeight: 700, cursor: labelsLoading ? "not-allowed" : "pointer" }}>
+            {labelsLoading ? "Preparing…" : "🏷️ Print Labels"}
+          </button>
           <button className="btn" onClick={() => window.print()}
             style={{ padding: "8px 14px", background: "#F8FAFC", color: "#334155", border: "1px solid #E2E8F0", fontSize: 12 }}>Print</button>
           <button className="btn" onClick={onClose}
             style={{ padding: "8px 14px", background: "#F8FAFC", color: "#334155", border: "1px solid #E2E8F0", fontSize: 12 }}>Close</button>
         </div>
       </div>
+
+      {labelItems && (
+        <BarcodeStickerPrint
+          items={labelItems}
+          onClose={() => setLabelItems(null)}
+          storeName=""
+          templateFields={labelTemplateFields}
+        />
+      )}
 
       <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px" }}>
 
