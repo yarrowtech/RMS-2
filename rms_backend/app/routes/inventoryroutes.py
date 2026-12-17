@@ -21,6 +21,20 @@ BARCODE_LABEL_FIELDS = {
 }
 
 
+def _grn_date_for(grn_date_map: dict, bc: str) -> str:
+    """GRN items are posted against the PRODUCT's base barcode (e.g.
+    "R5832568"), but inventory_collection/current-stock rows are keyed by
+    the full variant barcode (e.g. "R5832568-XL-MULTI") -- so a direct
+    grn_date_map.get(bc) lookup always misses for any variant product,
+    leaving GRN aging blank on its label/report even though the GRN date
+    is known. Fall back to the barcode's base (before its first "-") when
+    the variant-level barcode isn't found directly."""
+    if bc in grn_date_map:
+        return grn_date_map[bc]
+    base = bc.split("-", 1)[0]
+    return grn_date_map.get(base, "") if base != bc else ""
+
+
 def _label_template(document: dict | None) -> dict:
     fields = document.get("fields") if document else None
     if not isinstance(fields, list):
@@ -458,7 +472,7 @@ async def get_current_stock(
                 "source":      doc.get("source", ""),
                 "vendor_name": doc.get("vendor_name", ""),
                 "grn_no":      doc.get("grn_no", ""),
-                "grn_date":    grn_date_map.get(bc, ""),
+                "grn_date":    _grn_date_for(grn_date_map, bc),
                 "is_walkin":   doc.get("is_walkin", False),
             }
 
@@ -485,7 +499,7 @@ async def get_current_stock(
         vendor_name = pm.get("vendor_name") or stk.get("vendor_name", "")
         vendor_id   = pm.get("vendor_id", "")
         grn_no      = pm.get("grn_no") or stk.get("grn_no", "")
-        grn_date    = stk.get("grn_date", "") or grn_date_map.get(bc, "")
+        grn_date    = stk.get("grn_date", "") or _grn_date_for(grn_date_map, bc)
 
         row = {
             "id":          pm.get("product_id", ""),
@@ -2178,7 +2192,7 @@ async def get_item_aging(
         rate = float(doc.get("rate", 0) or 0) or pm.get("cost_price", 0)
 
         source = "grn"
-        received_date = grn_date_map.get(bc, "")
+        received_date = _grn_date_for(grn_date_map, bc)
         if not received_date:
             received_date = category6_date_map.get(bc, "")
             if received_date:
