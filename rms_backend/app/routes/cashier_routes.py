@@ -2158,7 +2158,16 @@ async def _enforce_terminal_restriction(ctx: dict, terminal_id: Optional[str]):
     actually blocks the request if someone calls the API directly. Only
     enforced when the caller identifies itself as a POS terminal (terminal_id
     present) — HQ/admin-dashboard callers that aren't a POS device at all
-    don't send one, and are governed by their own login's scope instead."""
+    don't send one, and are governed by their own login's scope instead.
+
+    A staff login explicitly granted "pointOfSale.supervisorAccess" (see
+    StaffLoginsPanel.jsx's Cashier permissions) bypasses this regardless of
+    the physical terminal's own role — same idea as pointOfSale.voidAuth
+    being a login-level capability rather than a tab. Lets HQ promote a
+    specific person without having to track down and relabel their device
+    in POS Terminal Access."""
+    if "pointOfSale.supervisorAccess" in set(ctx.get("permissions") or []):
+        return
     if not terminal_id:
         return
     doc = await pos_terminals_collection.find_one({**_store_scope(ctx), "terminal_id": terminal_id})

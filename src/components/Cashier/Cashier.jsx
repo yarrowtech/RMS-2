@@ -155,6 +155,23 @@ export default function Cashier() {
   const [terminalRole, setTerminalRole] = useState(getCachedTerminalRole());
   const [showTerminalGuide, setShowTerminalGuide] = useState(false);
 
+  // A login explicitly granted "pointOfSale.supervisorAccess" (see
+  // StaffLoginsPanel.jsx's Cashier permissions) unlocks Dashboard/Finance/
+  // Reports on ANY device, independent of that device's own role in
+  // Settings → POS Terminal Access — same capability-flag pattern as
+  // pointOfSale.voidAuth. A full (non-staff) admin login is never narrowed
+  // this way to begin with.
+  const loginIsSupervisor = useMemo(() => {
+    if (localStorage.getItem("auth_kind") !== "staff") return true;
+    try {
+      const login = JSON.parse(localStorage.getItem("admin_login_data") || "{}");
+      return Array.isArray(login.permissions) && login.permissions.includes("pointOfSale.supervisorAccess");
+    } catch {
+      return false;
+    }
+  }, []);
+  const effectiveSupervisor = terminalRole === "supervisor" || loginIsSupervisor;
+
   useEffect(() => {
     (async () => {
       await registerTerminal(CASHIER_API_BASE);
@@ -167,10 +184,10 @@ export default function Cashier() {
   // access to — e.g. its role was downgraded by an admin mid-session —
   // gets bounced to Point of Sale rather than left on a blank/stale page.
   useEffect(() => {
-    if (terminalRole !== "supervisor" && RESTRICTED_TABS.has(active)) {
+    if (!effectiveSupervisor && RESTRICTED_TABS.has(active)) {
       setActive("pointOfSale");
     }
-  }, [terminalRole, active]);
+  }, [effectiveSupervisor, active]);
 
   const pageTitle = useMemo(() => labelFromKey(active), [active]);
 
@@ -228,7 +245,7 @@ export default function Cashier() {
   const onSettingsClick = () => setActive("__settings");
 
   const renderPage = () => {
-    if (terminalRole !== "supervisor" && RESTRICTED_TABS.has(active)) {
+    if (!effectiveSupervisor && RESTRICTED_TABS.has(active)) {
       return (
         <div className="h-full w-full overflow-y-auto p-6">
           <div className="rounded-3xl bg-white/90 p-6 shadow-sm">
@@ -363,7 +380,7 @@ export default function Cashier() {
             subtitle="Cashier"
             sidebarOpen={desktopSidebarOpen}
             setSidebarOpen={setDesktopSidebarOpen}
-            terminalRole={terminalRole}
+            terminalRole={effectiveSupervisor ? "supervisor" : terminalRole}
             hasCashierTab={hasCashierTab}
           />
         </aside>
@@ -389,7 +406,7 @@ export default function Cashier() {
                 subtitle="Cashier"
                 sidebarOpen={true}
                 setSidebarOpen={() => setDrawerOpen(false)}
-                terminalRole={terminalRole}
+                terminalRole={effectiveSupervisor ? "supervisor" : terminalRole}
                 hasCashierTab={hasCashierTab}
               />
             </div>
