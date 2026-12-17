@@ -48,12 +48,40 @@ function toAging(dateStr = "") {
 // "R5290968-L-MULTI" (17 chars) renders at the same fixed size and runs
 // past the label's ~134px usable width, getting visually cut off. Scale
 // both down together for longer values so the full string stays inside
-// the label instead of overflowing it.
-function barcodeSizingFor(value = "") {
+// the label instead of overflowing it. `labelScale` additionally scales
+// both for whatever paper size the user picked (see PAPER_PRESETS) so a
+// bigger label gets a proportionally bigger, bolder barcode instead of
+// the same fixed-size one floating in extra empty space.
+function barcodeSizingFor(value = "", labelScale = 1) {
   const len = value.length || 1;
-  if (len <= 12) return { width: 1.1, fontSize: 7.5 };
-  const scale = Math.max(0.5, 12 / len);
-  return { width: +(1.1 * scale).toFixed(2), fontSize: Math.max(5, +(7.5 * scale).toFixed(1)) };
+  const lenScale = len <= 12 ? 1 : Math.max(0.5, 12 / len);
+  const s = lenScale * labelScale;
+  return { width: +(1.1 * s).toFixed(2), fontSize: Math.max(5, +(7.5 * s).toFixed(1)) };
+}
+
+// Printer paper/roll presets -- width x height of ONE label, and how many
+// labels sit side by side on the roll. "38x38 / 2-up" is the original
+// fixed layout this component shipped with; the others are common
+// thermal-label sizes. Persisted per-browser (one till might have a
+// 38x38 roll loaded, another a 50x25 roll) rather than per-tenant, since
+// it describes the physical stock in THIS printer, not a content choice.
+const PAPER_PRESETS = [
+  { key: "38x38x2", label: "38 × 38mm (2-up roll)",  w: 38, h: 38, perRow: 2 },
+  { key: "50x25x2", label: "50 × 25mm (2-up roll)",  w: 50, h: 25, perRow: 2 },
+  { key: "40x60x1", label: "40 × 60mm (1-up roll)",  w: 40, h: 60, perRow: 1 },
+  { key: "50x50x1", label: "50 × 50mm (1-up roll)",  w: 50, h: 50, perRow: 1 },
+  { key: "25x15x2", label: "25 × 15mm (2-up roll)",  w: 25, h: 15, perRow: 2 },
+  { key: "custom",  label: "Custom size…",           w: 38, h: 38, perRow: 2 },
+];
+const PAPER_STORAGE_KEY = "rms_label_paper_size_v1";
+const GAP_MM = 3; // physical gap between two labels on a roll, fixed regardless of label size
+function mmToPx(mm) { return Math.round((mm / 25.4) * 96); }
+function loadSavedPaper() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PAPER_STORAGE_KEY) || "null");
+    if (saved && saved.w > 0 && saved.h > 0) return { w: saved.w, h: saved.h, perRow: saved.perRow === 1 ? 1 : 2 };
+  } catch { /* ignore malformed localStorage value */ }
+  return { w: 38, h: 38, perRow: 2 };
 }
 function formatSize(sz = "") {
   if (!sz) return "";
@@ -95,16 +123,10 @@ function labelFields(item) {
   };
 }
 
-// Label: 38×38mm at 96dpi = 144×144px
-const LW    = 144;
-const LH    = 144;
-const GAP   = 11;          // 3mm gap between labels
-const ROLL_W = LW + GAP + LW; // 299px ≈ 79mm
-
 /* ── React barcode for preview ───────────────────────────────────── */
-function BarcodeImage({ value, height = 36 }) {
+function BarcodeImage({ value, height = 36, scale = 1 }) {
   const ref = useRef(null);
-  const { width, fontSize } = barcodeSizingFor(value || "");
+  const { width, fontSize } = barcodeSizingFor(value || "", scale);
   // The external JsBarcode script loads async -- whichever label instance
   // happens to mount before it finishes loading used to see
   // `window.JsBarcode` as undefined, bail out of its effect, and never
@@ -219,33 +241,36 @@ function buildLabelRows(templateFields, v, store) {
 }
 
 /* ── Single label — BOLD CLEAR layout ───────────────────────────── */
-function LabelRowsReact({ rows }) {
+function LabelRowsReact({ rows, scale = 1 }) {
+  const px = (n) => +(n * scale).toFixed(2);
   return rows.map((row, idx) => {
     switch (row.kind) {
       case "banner":
-        return <div key={idx} style={{ fontSize: 7, fontWeight: 900, textAlign: "center", textTransform: "uppercase", letterSpacing: "0.05em", borderBottom: "0.8px solid #000", paddingBottom: 1, marginBottom: 2, flexShrink: 0 }}>{row.value}</div>;
-      case "image":
+        return <div key={idx} style={{ fontSize: px(7), fontWeight: 900, textAlign: "center", textTransform: "uppercase", letterSpacing: "0.05em", borderBottom: "0.8px solid #000", paddingBottom: 1, marginBottom: px(2), flexShrink: 0 }}>{row.value}</div>;
+      case "image": {
+        const bcHeight = Math.round(36 * scale);
         return (
           <React.Fragment key={idx}>
             <div style={{ flexShrink: 0 }}>
               {row.bc
-                ? <BarcodeImage value={row.bc} height={36} />
-                : <div style={{ height: 36, border: "1px dashed #ccc", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 7, color: "#aaa" }}>No barcode</div>}
+                ? <BarcodeImage value={row.bc} height={bcHeight} scale={scale} />
+                : <div style={{ height: bcHeight, border: "1px dashed #ccc", display: "flex", alignItems: "center", justifyContent: "center", fontSize: px(7), color: "#aaa" }}>No barcode</div>}
             </div>
-            <div style={{ height: "0.8px", background: "#000", margin: "2px 0 2px", flexShrink: 0 }} />
+            <div style={{ height: "0.8px", background: "#000", margin: `${px(2)}px 0`, flexShrink: 0 }} />
           </React.Fragment>
         );
+      }
       case "hero":
-        return <div key={idx} style={{ fontSize: 11, fontWeight: 900, color: "#000", lineHeight: 1.15, letterSpacing: "0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginBottom: 1 }}>{row.value || "-"}</div>;
+        return <div key={idx} style={{ fontSize: px(11), fontWeight: 900, color: "#000", lineHeight: 1.15, letterSpacing: "0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginBottom: 1 }}>{row.value || "-"}</div>;
       case "designAging":
       case "brandCategory":
         return (
           <div key={idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexShrink: 0, marginBottom: 1, overflow: "hidden" }}>
-            <span style={{ fontSize: 8.5, fontWeight: 700, color: "#000", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+            <span style={{ fontSize: px(8.5), fontWeight: 700, color: "#000", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
               {row.pair ? (row.leftVal || "-") : (row.isRightSlot ? "" : row.value)}
             </span>
             {(row.pair ? row.rightVal : (row.isRightSlot ? row.value : "")) && (
-              <span style={{ fontSize: 8.5, fontWeight: 700, color: "#000", flexShrink: 1, minWidth: 0, maxWidth: "55%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginLeft: 4 }}>
+              <span style={{ fontSize: px(8.5), fontWeight: 700, color: "#000", flexShrink: 1, minWidth: 0, maxWidth: "55%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginLeft: px(4) }}>
                 {row.pair ? row.rightVal : row.value}
               </span>
             )}
@@ -254,125 +279,132 @@ function LabelRowsReact({ rows }) {
       case "price":
         return (
           <div key={idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexShrink: 0 }}>
-            <span style={{ fontSize: 13, fontWeight: 900, color: "#000", letterSpacing: "-0.02em" }}>
+            <span style={{ fontSize: px(13), fontWeight: 900, color: "#000", letterSpacing: "-0.02em" }}>
               {row.pair ? row.leftVal : (!row.isRightSlot ? row.value : "")}
             </span>
-            <span style={{ fontSize: 14, fontWeight: 900, color: "#000" }}>
+            <span style={{ fontSize: px(14), fontWeight: 900, color: "#000" }}>
               {row.pair ? row.rightVal : (row.isRightSlot ? row.value : "")}
             </span>
           </div>
         );
       case "extra":
-        return <div key={idx} style={{ fontSize: 7.2, lineHeight: 1.15, fontWeight: 700, color: "#111", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginBottom: 2 }}>{row.extraLabel}: {row.value}</div>;
+        return <div key={idx} style={{ fontSize: px(7.2), lineHeight: 1.15, fontWeight: 700, color: "#111", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginBottom: 2 }}>{row.extraLabel}: {row.value}</div>;
       default:
         return null;
     }
   });
 }
 
-function LabelContent({ item, storeName, templateFields }) {
+function LabelContent({ item, storeName, templateFields, lw, lh, scale }) {
   const v = labelFields(item);
   const store = storeName ? storeName.toUpperCase() : "";
   const rows = buildLabelRows(templateFields, v, store);
 
   return (
     <div style={{
-      width: LW, height: LH,
+      width: lw, height: lh,
       display: "flex", flexDirection: "column",
-      padding: "3px 5px 3px",
+      padding: `${(3 * scale).toFixed(1)}px ${(5 * scale).toFixed(1)}px`,
       boxSizing: "border-box",
       background: "#fff",
       fontFamily: "Arial, sans-serif",
       overflow: "hidden",
     }}>
-      <LabelRowsReact rows={rows} />
+      <LabelRowsReact rows={rows} scale={scale} />
     </div>
   );
 }
 
 /* ── Build print HTML ────────────────────────────────────────────── */
-function renderRowHTML(row) {
+function renderRowHTML(row, scale) {
+  const px = (n) => +(n * scale).toFixed(2);
   switch (row.kind) {
     case "banner":
-      return `<div style="font-size:7px;font-weight:900;text-align:center;text-transform:uppercase;letter-spacing:0.05em;border-bottom:0.8px solid #000;padding-bottom:1px;margin-bottom:2px;flex-shrink:0;">${row.value}</div>`;
+      return `<div style="font-size:${px(7)}px;font-weight:900;text-align:center;text-transform:uppercase;letter-spacing:0.05em;border-bottom:0.8px solid #000;padding-bottom:1px;margin-bottom:${px(2)}px;flex-shrink:0;">${row.value}</div>`;
     case "hero":
-      return `<div style="font-size:11px;font-weight:900;color:#000;line-height:1.15;letter-spacing:0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;margin-bottom:1px;">${row.value || "—"}</div>`;
+      return `<div style="font-size:${px(11)}px;font-weight:900;color:#000;line-height:1.15;letter-spacing:0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;margin-bottom:1px;">${row.value || "—"}</div>`;
     case "designAging":
     case "brandCategory": {
       const left  = row.pair ? (row.leftVal || "—") : (row.isRightSlot ? "" : row.value);
       const right = row.pair ? row.rightVal : (row.isRightSlot ? row.value : "");
       return `<div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;margin-bottom:1px;overflow:hidden;">
-        <span style="font-size:8.5px;font-weight:700;color:#000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${left}</span>
-        ${right ? `<span style="font-size:8.5px;font-weight:700;color:#000;flex-shrink:1;min-width:0;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:4px;">${right}</span>` : ""}
+        <span style="font-size:${px(8.5)}px;font-weight:700;color:#000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${left}</span>
+        ${right ? `<span style="font-size:${px(8.5)}px;font-weight:700;color:#000;flex-shrink:1;min-width:0;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:${px(4)}px;">${right}</span>` : ""}
       </div>`;
     }
     case "price": {
       const left  = row.pair ? row.leftVal : (!row.isRightSlot ? row.value : "");
       const right = row.pair ? row.rightVal : (row.isRightSlot ? row.value : "");
       return `<div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;">
-        <span style="font-size:13px;font-weight:900;color:#000;letter-spacing:-0.02em;">${left || ""}</span>
-        <span style="font-size:14px;font-weight:900;color:#000;">${right || ""}</span>
+        <span style="font-size:${px(13)}px;font-weight:900;color:#000;letter-spacing:-0.02em;">${left || ""}</span>
+        <span style="font-size:${px(14)}px;font-weight:900;color:#000;">${right || ""}</span>
       </div>`;
     }
     case "extra":
-      return `<div style="font-size:7.2px;line-height:1.15;font-weight:700;color:#111;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:2px;">${row.extraLabel}: ${row.value}</div>`;
+      return `<div style="font-size:${px(7.2)}px;line-height:1.15;font-weight:700;color:#111;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:2px;">${row.extraLabel}: ${row.value}</div>`;
     default:
       return "";
   }
 }
-function renderImageRowHTML(row, svgId) {
+function renderImageRowHTML(row, svgId, scale = 1) {
+  const bcHeight = Math.round(36 * scale);
   const barcodeEl = row.bc
     ? `<svg id="${svgId}" data-bc="${row.bc}" style="width:100%;height:auto;display:block;"></svg>`
-    : `<div style="height:36px;border:1px dashed #ccc;display:flex;align-items:center;justify-content:center;font-size:7px;color:#aaa;">No barcode</div>`;
-  return `<div style="flex-shrink:0;">${barcodeEl}</div><div style="height:0.8px;background:#000;margin:2px 0 2px;flex-shrink:0;"></div>`;
+    : `<div style="height:${bcHeight}px;border:1px dashed #ccc;display:flex;align-items:center;justify-content:center;font-size:${(7*scale).toFixed(1)}px;color:#aaa;">No barcode</div>`;
+  return `<div style="flex-shrink:0;">${barcodeEl}</div><div style="height:0.8px;background:#000;margin:${(2*scale).toFixed(1)}px 0;flex-shrink:0;"></div>`;
 }
 
-function buildPrintHTML(printItems, storeName, jsUrl, templateFields) {
+function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
+  const { lw, lh, gap, rollW, perRow, scale } = paper;
   function oneLabelHTML(item, svgId) {
     const v = labelFields(item);
     const store = storeName ? storeName.toUpperCase() : "";
     const rows = buildLabelRows(templateFields, v, store);
-    const bodyHTML = rows.map((row) => row.kind === "image" ? renderImageRowHTML(row, svgId) : renderRowHTML(row)).join("\n");
-    return `<div style="width:${LW}px;height:${LH}px;display:flex;flex-direction:column;padding:3px 5px 3px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">${bodyHTML}</div>`;
+    const bodyHTML = rows.map((row) => row.kind === "image" ? renderImageRowHTML(row, svgId, scale) : renderRowHTML(row, scale)).join("\n");
+    return `<div style="width:${lw}px;height:${lh}px;display:flex;flex-direction:column;padding:${(3*scale).toFixed(1)}px ${(5*scale).toFixed(1)}px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">${bodyHTML}</div>`;
   }
 
-  // Pair items into label-rows of 2 (left + right column on the roll)
+  // Group items into physical rows on the roll -- 2 side by side if the
+  // chosen paper is a 2-up roll, otherwise 1 per row.
+  const perPage = perRow === 2 ? 2 : 1;
   const rows = [];
-  for (let i = 0; i < printItems.length; i += 2) {
-    rows.push([printItems[i], printItems[i + 1] || null]);
+  for (let i = 0; i < printItems.length; i += perPage) {
+    rows.push(printItems.slice(i, i + perPage));
   }
 
   const svgMap = [];
   let svgIdx = 0;
 
-  const rowsHTML = rows.map((pair, rowIdx) => {
-    const id1 = `bc_${svgIdx++}`;
-    const id2 = pair[1] ? `bc_${svgIdx++}` : null;
-    svgMap.push({ id: id1, bc: pair[0].barcode || "" });
-    if (pair[1]) svgMap.push({ id: id2, bc: pair[1].barcode || "" });
+  const rowsHTML = rows.map((group, rowIdx) => {
+    const ids = group.map(() => `bc_${svgIdx++}`);
+    group.forEach((it, i) => svgMap.push({ id: ids[i], bc: it.barcode || "" }));
 
     // page-break ONLY between rows, NOT after last row — each page is
-    // exactly one physical label-row (38mm). Requires the printer's gap
-    // sensor to be calibrated to the actual roll; see header note.
+    // exactly one physical label-row. Requires the printer's gap sensor
+    // to be calibrated to the actual roll; see header note.
     const isLast = rowIdx === rows.length - 1;
     const pb = isLast ? "" : "page-break-after:always;break-after:page;";
 
-    return `<div style="display:flex;flex-direction:row;width:${ROLL_W}px;height:${LH}px;margin:0;padding:0;background:#fff;${pb}">
-      ${oneLabelHTML(pair[0], id1)}
-      <div style="width:${GAP}px;flex-shrink:0;background:#fff;"></div>
-      ${pair[1] ? oneLabelHTML(pair[1], id2) : `<div style="width:${LW}px;height:${LH}px;background:#fff;"></div>`}
+    const cells = group.map((it, i) => oneLabelHTML(it, ids[i])).join(
+      perPage === 2 ? `<div style="width:${gap}px;flex-shrink:0;background:#fff;"></div>` : ""
+    );
+    const filler = (perPage === 2 && group.length < 2) ? `<div style="width:${gap}px;flex-shrink:0;background:#fff;"></div><div style="width:${lw}px;height:${lh}px;background:#fff;"></div>` : "";
+
+    return `<div style="display:flex;flex-direction:row;width:${rollW}px;height:${lh}px;margin:0;padding:0;background:#fff;${pb}">
+      ${cells}${filler}
     </div>`;
   }).join("\n");
 
   const barcodeInits = svgMap.map(({ id, bc }) => {
     if (!bc) return "";
-    const { width, fontSize } = barcodeSizingFor(bc);
-    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:36,fontSize:${fontSize},margin:0,displayValue:true,fontOptions:"bold",font:"Arial",textMargin:1,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
+    const { width, fontSize } = barcodeSizingFor(bc, scale);
+    const bcHeight = Math.round(36 * scale);
+    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:${bcHeight},fontSize:${fontSize},margin:0,displayValue:true,fontOptions:"bold",font:"Arial",textMargin:1,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
   }).join("\n");
 
-  const rollWmm = Math.round(ROLL_W / 96 * 25.4); // 79mm
-  const rollHmm = Math.round(LH / 96 * 25.4);     // 38mm
-  const totalH  = rows.length * LH;
+  const rollWmm = Math.round(rollW / 96 * 25.4);
+  const rollHmm = Math.round(lh / 96 * 25.4);
+  const totalH  = rows.length * lh;
 
   return `<!DOCTYPE html>
 <html>
@@ -385,7 +417,7 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields) {
   html, body {
     margin:0 !important; padding:0 !important;
     background:#fff;
-    width:${ROLL_W}px;
+    width:${rollW}px;
     height:${totalH}px;
     max-height:${totalH}px;
     overflow:hidden;
@@ -412,6 +444,14 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
   const [stName,  setStName]  = useState(storeName);
   const [showAll, setShowAll] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [paperW,    setPaperW]    = useState(() => loadSavedPaper().w);
+  const [paperH,    setPaperH]    = useState(() => loadSavedPaper().h);
+  const [perRow,    setPerRow]    = useState(() => loadSavedPaper().perRow);
+  const [presetKey, setPresetKey] = useState(() => {
+    const saved = loadSavedPaper();
+    const match = PAPER_PRESETS.find(p => p.key !== "custom" && p.w === saved.w && p.h === saved.h && p.perRow === saved.perRow);
+    return match ? match.key : "custom";
+  });
 
   useEffect(() => {
     const t   = setTimeout(() => setVisible(true), 10);
@@ -421,24 +461,53 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
     return () => { clearTimeout(t); window.removeEventListener("keydown", esc); document.body.style.overflow = ""; };
   }, [onClose]);
 
+  // Persist the chosen paper size per-browser -- it describes the roll
+  // physically loaded in THIS till's printer, not a tenant-wide content
+  // preference like the field order (that one's already saved server-side).
+  useEffect(() => {
+    localStorage.setItem(PAPER_STORAGE_KEY, JSON.stringify({ w: paperW, h: paperH, perRow }));
+  }, [paperW, paperH, perRow]);
+
+  const safePaperW = Math.max(10, Math.min(120, Number(paperW) || 38));
+  const safePaperH = Math.max(10, Math.min(120, Number(paperH) || 38));
+  const lw   = mmToPx(safePaperW);
+  const lh   = mmToPx(safePaperH);
+  const gap  = mmToPx(GAP_MM);
+  const rollW = perRow === 2 ? lw * 2 + gap : lw;
+  // Scale every fixed font-size/padding/barcode dimension (all tuned for
+  // the original 38x38mm label) relative to the smaller side of whatever
+  // size is chosen now, so a bigger label gets bigger text/barcode instead
+  // of the same fixed-size content floating in extra empty space, and a
+  // smaller label shrinks instead of clipping.
+  const scale = Math.max(0.45, Math.min(2.2, Math.min(lw, lh) / 144));
+  const paper = { lw, lh, gap, rollW, perRow, scale };
+
+  const applyPreset = (key) => {
+    setPresetKey(key);
+    if (key === "custom") return;
+    const p = PAPER_PRESETS.find(pp => pp.key === key);
+    if (p) { setPaperW(p.w); setPaperH(p.h); setPerRow(p.perRow); }
+  };
+
   const safeCopies = Math.max(1, Math.min(50, Number.parseInt(copies, 10) || 1));
   const printItems = [];
   for (const item of items) {
     for (let i = 0; i < safeCopies; i++) printItems.push(item);
   }
 
-  const totalRows = Math.ceil(printItems.length / 2);
+  const perPagePreview = perRow === 2 ? 2 : 1;
+  const totalRows = Math.ceil(printItems.length / perPagePreview);
   const preview   = showAll ? printItems : printItems.slice(0, 8);
 
   const handlePrint = useCallback(() => {
     const jsUrl = "https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js";
-    const html  = buildPrintHTML(printItems, stName, jsUrl, templateFields);
+    const html  = buildPrintHTML(printItems, stName, jsUrl, templateFields, paper);
     const win   = window.open("", "_blank", "width=500,height=400");
     if (!win) { alert("Pop-up blocked — allow pop-ups for this site."); return; }
     win.document.open();
     win.document.write(html);
     win.document.close();
-  }, [printItems, stName, templateFields]);
+  }, [printItems, stName, templateFields, lw, lh, gap, rollW, perRow, scale]);
 
   return ReactDOM.createPortal(
     <>
@@ -476,6 +545,37 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
             </div>
           </div>
 
+          <div style={{ minWidth:190 }}>
+            <label style={{ display:"block", fontSize:9, fontWeight:700, color:"#64748B", textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:4 }}>Paper / Label Size</label>
+            <select value={presetKey} onChange={e=>applyPreset(e.target.value)}
+              style={{ width:"100%", padding:"7px 10px", borderRadius:8, border:"1.5px solid #E4EAF3", fontSize:12.5, fontWeight:600, color:"#0F1B2D", outline:"none", background:"#fff" }}>
+              {PAPER_PRESETS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+            </select>
+          </div>
+
+          {presetKey === "custom" && (
+            <div style={{ display:"flex", alignItems:"flex-end", gap:8 }}>
+              <div>
+                <label style={{ display:"block", fontSize:9, fontWeight:700, color:"#64748B", textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:4 }}>Width (mm)</label>
+                <input type="number" min="10" max="120" value={paperW} onChange={e=>setPaperW(e.target.value)}
+                  style={{ width:60, padding:"7px 8px", borderRadius:8, border:"1.5px solid #E4EAF3", fontSize:13, fontWeight:700, textAlign:"center", outline:"none" }} />
+              </div>
+              <div>
+                <label style={{ display:"block", fontSize:9, fontWeight:700, color:"#64748B", textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:4 }}>Height (mm)</label>
+                <input type="number" min="10" max="120" value={paperH} onChange={e=>setPaperH(e.target.value)}
+                  style={{ width:60, padding:"7px 8px", borderRadius:8, border:"1.5px solid #E4EAF3", fontSize:13, fontWeight:700, textAlign:"center", outline:"none" }} />
+              </div>
+              <div>
+                <label style={{ display:"block", fontSize:9, fontWeight:700, color:"#64748B", textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:4 }}>Per row</label>
+                <select value={perRow} onChange={e=>setPerRow(Number(e.target.value))}
+                  style={{ padding:"7px 8px", borderRadius:8, border:"1.5px solid #E4EAF3", fontSize:12.5, fontWeight:600, outline:"none", background:"#fff" }}>
+                  <option value={1}>1-up</option>
+                  <option value={2}>2-up</option>
+                </select>
+              </div>
+            </div>
+          )}
+
           <div style={{ flex:1, minWidth:140 }}>
             <label style={{ display:"block", fontSize:9, fontWeight:700, color:"#64748B", textTransform:"uppercase", letterSpacing:"0.07em", marginBottom:4 }}>Store Name (optional)</label>
             <input value={stName} onChange={e=>setStName(e.target.value)} placeholder="e.g. New Market Store"
@@ -495,7 +595,7 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
 
         {/* Tip */}
         <div style={{ flexShrink:0, padding:"8px 22px", background:"#FFFBEB", borderBottom:"1px solid #FDE68A", fontSize:11, color:"#92400E", fontWeight:600 }}>
-          💡 Print dialog → Printer: <strong>ZDesigner GT800 (EPL)</strong> · Paper: <strong>79×38mm</strong> · Margins: <strong>None</strong> · Scale: <strong>100%</strong>
+          💡 Print dialog → Printer: <strong>ZDesigner GT800 (EPL)</strong> · Paper: <strong>{Math.round(rollW/96*25.4)}×{safePaperH}mm</strong> · Margins: <strong>None</strong> · Scale: <strong>100%</strong>
         </div>
 
         {/* Preview */}
@@ -512,15 +612,15 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
           </div>
 
           <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
-            {Array.from({ length: Math.ceil(preview.length / 2) }).map((_, rowIdx) => (
-              <div key={rowIdx} style={{ display:"flex", gap:GAP, background:"#e5e7eb", padding:8, borderRadius:10, border:"1px solid #d1d5db", width:"fit-content" }}>
-                {[0,1].map(col => {
-                  const item = preview[rowIdx * 2 + col];
+            {Array.from({ length: Math.ceil(preview.length / perPagePreview) }).map((_, rowIdx) => (
+              <div key={rowIdx} style={{ display:"flex", gap, background:"#e5e7eb", padding:8, borderRadius:10, border:"1px solid #d1d5db", width:"fit-content" }}>
+                {Array.from({ length: perPagePreview }).map((_, col) => {
+                  const item = preview[rowIdx * perPagePreview + col];
                   return item
                     ? <div key={col} style={{ border:"1px solid #9ca3af", borderRadius:3, overflow:"hidden", background:"#fff" }}>
-                        <LabelContent item={item} storeName={stName} templateFields={templateFields} />
+                        <LabelContent item={item} storeName={stName} templateFields={templateFields} lw={lw} lh={lh} scale={scale} />
                       </div>
-                    : <div key={col} style={{ width:LW, height:LH, background:"#f3f4f6", border:"1px dashed #d1d5db", borderRadius:3, display:"flex", alignItems:"center", justifyContent:"center" }}>
+                    : <div key={col} style={{ width:lw, height:lh, background:"#f3f4f6", border:"1px dashed #d1d5db", borderRadius:3, display:"flex", alignItems:"center", justifyContent:"center" }}>
                         <span style={{ fontSize:10, color:"#9ca3af" }}>blank</span>
                       </div>;
                 })}
@@ -529,7 +629,9 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
           </div>
 
           <div style={{ marginTop:12, fontSize:10, color:"#94A3B8", textAlign:"center" }}>
-            2 labels per row on roll. Odd copies = right column blank on last row.
+            {perRow === 2
+              ? "2 labels per row on roll. Odd copies = right column blank on last row."
+              : "1 label per row on roll."}
           </div>
         </div>
       </div>
