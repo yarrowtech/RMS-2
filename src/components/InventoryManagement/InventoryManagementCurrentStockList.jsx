@@ -1692,6 +1692,13 @@ export default function InventoryCurrentStockList() {
   const [searchQuery,  setSearchQuery]  = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [vendorFilter, setVendorFilter] = useState("");
+  const [needsFixOnly, setNeedsFixOnly] = useState(false);
+  // "Updated" tracks the Product Master's own last-save timestamp -- the
+  // field that actually moves when someone uses "Fix Fields"/"Split Row"
+  // on a GRN-auto-created product, as opposed to "Created" which stays
+  // pinned to the original GRN receipt date.
+  const [updatedFrom, setUpdatedFrom] = useState("");
+  const [updatedTo,   setUpdatedTo]   = useState("");
   const [selectedRow,  setSelectedRow]  = useState(null);
   const [showForm,     setShowForm]     = useState(false);
   const [splitRow,     setSplitRow]     = useState(null);
@@ -1725,6 +1732,7 @@ export default function InventoryCurrentStockList() {
   const [totalCount, setTotalCount] = useState(0);
   const [summary, setSummary] = useState({ in_stock:0, low_stock:0, out_of_stock:0, quantity:0, value:0 });
   const [serverSourceCounts, setServerSourceCounts] = useState({ all:0, admin:0, vendor:0, grn:0, data_hub_import:0 });
+  const [needsFixCount, setNeedsFixCount] = useState(0);
   const [serverVendorNames, setServerVendorNames] = useState([]);
   const [error,   setError]   = useState(null);
   const [labelTemplateFields, setLabelTemplateFields] = useState(DEFAULT_LABEL_FIELDS);
@@ -1806,7 +1814,7 @@ export default function InventoryCurrentStockList() {
     const timer = setTimeout(() => setSearchQuery(search.trim()), 350);
     return () => clearTimeout(timer);
   }, [search]);
-  useEffect(() => { setPage(1); }, [division, section, department, searchQuery, sourceFilter, vendorFilter, asOnDate]);
+  useEffect(() => { setPage(1); }, [division, section, department, searchQuery, sourceFilter, vendorFilter, needsFixOnly, updatedFrom, updatedTo, asOnDate]);
 
   useEffect(() => { setSections(division && sectionMap[division] ? sectionMap[division] : []); setSection(""); setDepartment(""); }, [division, sectionMap]);
   useEffect(() => { setDepartments(section && deptMap[section] ? deptMap[section] : []); setDepartment(""); }, [section, deptMap]);
@@ -1835,6 +1843,9 @@ export default function InventoryCurrentStockList() {
       } else {
         if (sourceFilter !== "all") params.append("source", sourceFilter);
         if (vendorFilter) params.append("vendor", vendorFilter);
+        if (needsFixOnly) params.append("needs_fix", "true");
+        if (updatedFrom) params.append("updated_from", updatedFrom);
+        if (updatedTo)   params.append("updated_to",   updatedTo);
         url = `${API}/inventory/current-stock?${params.toString()}`;
       }
       const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -1846,9 +1857,10 @@ export default function InventoryCurrentStockList() {
       setSummary(json.summary || { in_stock:0, low_stock:0, out_of_stock:0, quantity:0, value:0 });
       setServerSourceCounts(json.source_counts || {});
       setServerVendorNames(json.vendor_names || []);
+      setNeedsFixCount(json.needs_fix_count || 0);
     } catch { setError("Could not load stock data."); }
     finally { setLoading(false); }
-  }, [division, section, department, searchQuery, sourceFilter, vendorFilter, page, isHistorical, asOnDate]);
+  }, [division, section, department, searchQuery, sourceFilter, vendorFilter, needsFixOnly, updatedFrom, updatedTo, page, isHistorical, asOnDate]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
@@ -2270,6 +2282,17 @@ export default function InventoryCurrentStockList() {
           <button onClick={() => { setSourceFilter("vendor"); }}                      style={tabStyle("vendor", "#059669")}>🏪 Vendor ({sourceCounts.vendor})</button>
           <button onClick={() => { setSourceFilter("grn"); setVendorFilter(""); }}    style={tabStyle("grn",    "#D97706")}>📋 GRN Inward ({sourceCounts.grn})</button>
           {sourceCounts.imported > 0 && <button onClick={() => { setSourceFilter("data_hub_import"); }} style={tabStyle("data_hub_import", "#2563EB")}>Imported ({sourceCounts.imported})</button>}
+          <button
+            onClick={() => setNeedsFixOnly(v => !v)}
+            title="Products missing division, section, department, HSN code or SKU — most often left behind by a GRN auto-created product that's never been edited since."
+            style={{
+              display:"inline-flex", alignItems:"center", gap:5, padding:"6px 12px", borderRadius:24,
+              fontSize:12, fontWeight:700, border:"1px solid #FDE68A", cursor:"pointer", marginLeft:8,
+              background: needsFixOnly ? "#D97706" : "#FFFBEB",
+              color:      needsFixOnly ? "#fff"    : "#D97706",
+            }}>
+            ⚠ Needs Fix ({needsFixCount})
+          </button>
           {(sourceFilter === "vendor" || sourceFilter === "data_hub_import") && vendorNames.length > 0 && (
             <>
               <span style={{ fontSize:11, color:"#94A3B8", fontWeight:700, marginLeft:8 }}>VENDOR</span>
@@ -2301,6 +2324,21 @@ export default function InventoryCurrentStockList() {
                 className="bg-transparent outline-none py-2 w-full text-sm"
                 value={search} onChange={e => setSearch(e.target.value)} />
               {search && <button onClick={() => setSearch("")} className="text-slate-400 hover:text-slate-600 text-xs">✕</button>}
+            </div>
+          </div>
+          <div className="sm:col-span-2 lg:col-span-2">
+            <label className="block text-xs font-semibold text-slate-600 mb-1 uppercase tracking-wide" title="Filters by when the product was last saved in Product Master — moves every time a GRN-created product is edited via Fix Fields/Split Row, not just when it was first received.">
+              Last Updated (From / To)
+            </label>
+            <div className="flex items-center gap-2">
+              <input type="date" value={updatedFrom} onChange={e => setUpdatedFrom(e.target.value)}
+                className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-200 text-sm w-full outline-none focus:border-indigo-400" />
+              <span className="text-slate-400 text-xs">to</span>
+              <input type="date" value={updatedTo} onChange={e => setUpdatedTo(e.target.value)}
+                className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-200 text-sm w-full outline-none focus:border-indigo-400" />
+              {(updatedFrom || updatedTo) && (
+                <button onClick={() => { setUpdatedFrom(""); setUpdatedTo(""); }} className="text-slate-400 hover:text-slate-600 text-xs shrink-0">✕</button>
+              )}
             </div>
           </div>
           <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-end">

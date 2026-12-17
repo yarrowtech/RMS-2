@@ -156,7 +156,7 @@ async def build_product_master(tenant_id: str) -> dict:
         "has_variants", "barcode", "product_name", "sku", "design_no", "category1",
         "brand", "category2", "division", "section", "department", "hsn_code",
         "gst_rate", "source", "created_by", "vendor_id", "vendor_name", "quantity",
-        "cost_price", "mrp", "grn_no", "variants",
+        "cost_price", "mrp", "grn_no", "variants", "createdAt", "created_at", "updatedAt",
     )}
     master = {}
     cursor = product_collection.find({"tenant_id": tenant_id}, projection).batch_size(10000)
@@ -166,6 +166,15 @@ async def build_product_master(tenant_id: str) -> dict:
         vendor_id = str(p.get("vendor_id") or "")
         grn_no    = p.get("grn_no", "")
         product_id = str(p.get("_id", ""))
+        # Field name is inconsistent across the code paths that create a
+        # product doc -- GRN's own auto-create uses snake_case "created_at",
+        # Add Product/the Fix-Fields save path uses camelCase "createdAt".
+        # Check both rather than silently treating a GRN-created product as
+        # having no creation date at all.
+        created_raw = p.get("createdAt") or p.get("created_at")
+        updated_raw = p.get("updatedAt")
+        created_date = str(created_raw)[:10] if created_raw else ""
+        updated_date = str(updated_raw)[:10] if updated_raw else ""
 
         if not p.get("has_variants"):
             bc = (p.get("barcode") or "").strip()
@@ -188,6 +197,8 @@ async def build_product_master(tenant_id: str) -> dict:
                     "vendor_id":   vendor_id,
                     "vendor_name": vname,
                     "grn_no":      grn_no,
+                    "created_date": created_date,
+                    "updated_date": updated_date,
                 }
         else:
             base_name = p.get("product_name", "")
@@ -216,6 +227,8 @@ async def build_product_master(tenant_id: str) -> dict:
                     "vendor_id":   vendor_id,
                     "vendor_name": vname,
                     "grn_no":      grn_no,
+                    "created_date": created_date,
+                    "updated_date": updated_date,
                 }
     return master
 
@@ -398,6 +411,11 @@ async def get_current_stock(
     search:     Optional[str] = Query(None),
     source:     Optional[str] = Query(None),
     vendor:     Optional[str] = Query(None),
+    needs_fix:  Optional[bool] = Query(None),
+    created_from: Optional[str] = Query(None),
+    created_to:   Optional[str] = Query(None),
+    updated_from: Optional[str] = Query(None),
+    updated_to:   Optional[str] = Query(None),
     page:       int           = Query(1, ge=1),
     page_size:  int           = Query(100, ge=25, le=250),
     ctx:        dict          = Depends(get_hq_tenant),
@@ -492,6 +510,8 @@ async def get_current_stock(
             "rate":        rate,
             "qty_source":  qty_source,
             "status":      stock_status(qty),
+            "created_date": pm.get("created_date", ""),
+            "updated_date": pm.get("updated_date", ""),
         }
         rows.append(row)
 
@@ -501,6 +521,19 @@ async def get_current_stock(
         rows = [r for r in rows if r["section"] == section]
     if department:
         rows = [r for r in rows if r["department"] == department]
+
+    # Date-wise filtering on when the product was created vs. last
+    # touched (e.g. "Fixed") in Product Master -- plain string compares
+    # since both are already normalized to "YYYY-MM-DD", which sorts the
+    # same lexicographically as chronologically.
+    if created_from:
+        rows = [r for r in rows if r["created_date"] and r["created_date"] >= created_from]
+    if created_to:
+        rows = [r for r in rows if r["created_date"] and r["created_date"] <= created_to]
+    if updated_from:
+        rows = [r for r in rows if r["updated_date"] and r["updated_date"] >= updated_from]
+    if updated_to:
+        rows = [r for r in rows if r["updated_date"] and r["updated_date"] <= updated_to]
 
     if search:
         s = search.strip().lower()
@@ -513,6 +546,15 @@ async def get_current_stock(
             or s in (r["grn_no"] or "").lower()
         ]
 
+    # Same "missing something" check the frontend's own ⚠ Fix badge uses
+    # (InventoryManagementCurrentStockList.jsx's `isMissing`) -- kept here too
+    # so "Needs Fix" can be a real server-side filter across all pages,
+    # not just a badge on whatever page happens to be on screen. Most
+    # commonly hits GRN-auto-created products (division/section/department/
+    # hsn_code/sku are never known at receipt time) right after a GRN.
+    def _needs_fix(r: dict) -> bool:
+        return not r["division"] or not r["section"] or not r["department"] or not r["hsn_code"] or not r["sku"]
+
     source_counts = {
         "all": len(rows),
         "admin": sum(1 for r in rows if r["source"] == "admin"),
@@ -520,11 +562,14 @@ async def get_current_stock(
         "grn": sum(1 for r in rows if r["source"] == "grn"),
         "data_hub_import": sum(1 for r in rows if r["source"] == "data_hub_import"),
     }
+    needs_fix_count = sum(1 for r in rows if _needs_fix(r))
     vendor_names = sorted({r["vendor_name"] for r in rows if r.get("vendor_name")})
     if source and source != "all":
         rows = [r for r in rows if r["source"] == source]
     if vendor:
         rows = [r for r in rows if r.get("vendor_name") == vendor]
+    if needs_fix:
+        rows = [r for r in rows if _needs_fix(r)]
 
     status_order = {"Out of Stock": 2, "Low Stock": 1, "In Stock": 0}
     rows.sort(key=lambda r: (status_order.get(r["status"]["label"], 3), r["product"].lower()))
@@ -543,6 +588,7 @@ async def get_current_stock(
         "page": page, "page_size": page_size,
         "pages": max(1, (total + page_size - 1) // page_size),
         "summary": summary, "source_counts": source_counts, "vendor_names": vendor_names,
+        "needs_fix_count": needs_fix_count,
     })
 
 
