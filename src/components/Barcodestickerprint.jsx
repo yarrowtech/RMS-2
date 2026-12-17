@@ -42,31 +42,36 @@ function toAging(dateStr = "") {
   if (isNaN(d.getTime())) return "";
   return `${String(d.getMonth()+1).padStart(2,"0")}/${String(d.getFullYear()).slice(-2)}`;
 }
-// JsBarcode doesn't shrink its own text to fit the container -- a short
-// code like "R7898901" (8 chars) fits fine at the original fixed
-// width/fontSize, but a longer one with a variant suffix like
-// "R5290968-L-MULTI" (17 chars) renders at the same fixed size and runs
-// past the label's ~134px usable width, getting visually cut off.
-// `labelScale` additionally scales both for whatever paper size the user
-// picked (see PAPER_PRESETS) so a bigger label gets a proportionally
-// bigger, bolder barcode instead of the same fixed-size one floating in
-// extra empty space.
+// Bars-only sizing for JsBarcode. A longer value with a variant suffix
+// like "R5290968-L-MULTI" needs thinner bar modules to fit the same
+// width as a short one -- bars can go fairly thin and still scan fine.
+// `labelScale` additionally scales for whatever paper size the user
+// picked (see PAPER_PRESETS) so a bigger label gets proportionally
+// bigger bars instead of the same fixed-size ones floating in extra
+// empty space.
 //
-// Bars and text shrink at DIFFERENT rates for a long value: the bars can
-// go quite thin and still scan fine, but the human-readable number below
-// them is the fallback for when the scanner can't read it at all (a worn
-// label, a bad angle) -- if that shrinks just as much it stops being
-// usable for that purpose. So width keeps the old steep shrink, while
-// fontSize shrinks much more gently and is floored higher, so it stays
-// legible/typeable even for a long barcode on a small label.
+// IMPORTANT: this is bars only -- see barcodeTextSizeFor for the
+// separate human-readable number underneath. They used to be rendered
+// together as one JsBarcode SVG (displayValue:true) which is then
+// uniformly stretched via viewBox to fill the label's width -- but that
+// meant making the baked-in text bigger also made the *whole image*
+// wider, which then got scaled back down to fit the same space,
+// cancelling the increase out. Rendering the number as separate plain
+// text outside that scaled image is the only way to size it
+// independently of the bars.
 function barcodeSizingFor(value = "", labelScale = 1) {
   const len = value.length || 1;
   const widthLenScale = len <= 12 ? 1 : Math.max(0.42, 12 / len);
-  const textLenScale  = len <= 12 ? 1 : Math.max(0.85, 14 / len);
-  return {
-    width:    +(1.1 * widthLenScale * labelScale).toFixed(2),
-    fontSize: +Math.max(9 * labelScale, 10 * textLenScale * labelScale).toFixed(1),
-  };
+  return { width: +(1.1 * widthLenScale * labelScale).toFixed(2) };
+}
+// The human-readable barcode number -- the fallback for when the
+// scanner can't read it at all (a worn label, a bad angle), so it needs
+// to stay legible/typeable regardless of barcode length. Shrinks only
+// gently for a very long value, with a solid floor.
+function barcodeTextSizeFor(value = "", labelScale = 1) {
+  const len = value.length || 1;
+  const lenScale = len <= 14 ? 1 : Math.max(0.75, 14 / len);
+  return +Math.max(8.5 * labelScale, 10 * lenScale * labelScale).toFixed(1);
 }
 
 // Printer paper/roll presets -- width x height of ONE label, and how many
@@ -141,7 +146,8 @@ function labelFields(item) {
 /* ── React barcode for preview ───────────────────────────────────── */
 function BarcodeImage({ value, height = 36, scale = 1 }) {
   const ref = useRef(null);
-  const { width, fontSize } = barcodeSizingFor(value || "", scale);
+  const { width } = barcodeSizingFor(value || "", scale);
+  const textSize = barcodeTextSizeFor(value || "", scale);
   // The external JsBarcode script loads async -- whichever label instance
   // happens to mount before it finishes loading used to see
   // `window.JsBarcode` as undefined, bail out of its effect, and never
@@ -155,10 +161,12 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
   useEffect(() => {
     if (!ref.current || !window.JsBarcode || !value) return;
     try {
+      // displayValue:false -- the human-readable number is rendered as
+      // its own plain-text element below (see barcodeTextSizeFor's
+      // comment), sized independently instead of being baked into this
+      // SVG and stretched along with the bars.
       window.JsBarcode(ref.current, value, {
-        format:"CODE128", width, height,
-        fontSize, margin:0, displayValue:true,
-        fontOptions:"bold", font:"Arial", textMargin:1,
+        format:"CODE128", width, height, margin:0, displayValue:false,
         lineColor:"#000", background:"#fff",
       });
       // JsBarcode writes fixed-px width/height attributes, not a viewBox, so
@@ -174,8 +182,13 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
         ref.current.removeAttribute("height");
       }
     } catch { if (ref.current) ref.current.innerHTML = ""; }
-  }, [value, height, width, fontSize, jsBarcodeReady]);
-  return <svg ref={ref} style={{ width:"100%", height:"auto", display:"block" }} />;
+  }, [value, height, width, jsBarcodeReady]);
+  return (
+    <>
+      <svg ref={ref} style={{ width:"100%", height:"auto", display:"block" }} />
+      {value && <div style={{ fontSize: textSize, fontWeight: 700, fontFamily: "Arial, sans-serif", color: "#000", textAlign: "center", letterSpacing: "0.03em", marginTop: 1, lineHeight: 1 }}>{value}</div>}
+    </>
+  );
 }
 
 /* ── Order-driven row model ──────────────────────────────────────────
@@ -371,8 +384,9 @@ function renderRowHTML(row, scale) {
 }
 function renderImageRowHTML(row, svgId, scale = 1) {
   const bcHeight = Math.round(36 * scale);
+  const textSize = barcodeTextSizeFor(row.bc || "", scale);
   const barcodeEl = row.bc
-    ? `<svg id="${svgId}" data-bc="${row.bc}" style="width:100%;height:auto;display:block;"></svg>`
+    ? `<svg id="${svgId}" data-bc="${row.bc}" style="width:100%;height:auto;display:block;"></svg><div style="font-size:${textSize}px;font-weight:700;font-family:Arial,sans-serif;color:#000;text-align:center;letter-spacing:0.03em;margin-top:1px;line-height:1;">${row.bc}</div>`
     : `<div style="height:${bcHeight}px;border:1px dashed #ccc;display:flex;align-items:center;justify-content:center;font-size:${(7*scale).toFixed(1)}px;color:#aaa;">No barcode</div>`;
   return `<div style="flex-shrink:0;">${barcodeEl}</div><div style="height:0.8px;background:#000;margin:${(2*scale).toFixed(1)}px 0;flex-shrink:0;"></div>`;
 }
@@ -420,9 +434,12 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
 
   const barcodeInits = svgMap.map(({ id, bc }) => {
     if (!bc) return "";
-    const { width, fontSize } = barcodeSizingFor(bc, scale);
+    const { width } = barcodeSizingFor(bc, scale);
     const bcHeight = Math.round(36 * scale);
-    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:${bcHeight},fontSize:${fontSize},margin:0,displayValue:true,fontOptions:"bold",font:"Arial",textMargin:1,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
+    // displayValue:false -- the number is its own plain-text element
+    // (written directly into the HTML by renderImageRowHTML), not baked
+    // into this SVG, so it isn't subject to the viewBox stretch below.
+    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:${bcHeight},margin:0,displayValue:false,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
   }).join("\n");
 
   const rollWmm = Math.round(rollW / 96 * 25.4);
