@@ -42,6 +42,19 @@ function toAging(dateStr = "") {
   if (isNaN(d.getTime())) return "";
   return `${String(d.getMonth()+1).padStart(2,"0")}/${String(d.getFullYear()).slice(-2)}`;
 }
+// JsBarcode doesn't shrink its own text to fit the container -- a short
+// code like "R7898901" (8 chars) fits fine at the original fixed
+// width/fontSize, but a longer one with a variant suffix like
+// "R5290968-L-MULTI" (17 chars) renders at the same fixed size and runs
+// past the label's ~134px usable width, getting visually cut off. Scale
+// both down together for longer values so the full string stays inside
+// the label instead of overflowing it.
+function barcodeSizingFor(value = "") {
+  const len = value.length || 1;
+  if (len <= 12) return { width: 1.1, fontSize: 7.5 };
+  const scale = Math.max(0.5, 12 / len);
+  return { width: +(1.1 * scale).toFixed(2), fontSize: Math.max(5, +(7.5 * scale).toFixed(1)) };
+}
 function formatSize(sz = "") {
   if (!sz) return "";
   if (/^\d+$/.test(String(sz).trim())) return String(sz).trim();
@@ -81,19 +94,20 @@ const GAP   = 11;          // 3mm gap between labels
 const ROLL_W = LW + GAP + LW; // 299px ≈ 79mm
 
 /* ── React barcode for preview ───────────────────────────────────── */
-function BarcodeImage({ value, height = 36, width = 1.1 }) {
+function BarcodeImage({ value, height = 36 }) {
   const ref = useRef(null);
+  const { width, fontSize } = barcodeSizingFor(value || "");
   useEffect(() => {
     if (!ref.current || !window.JsBarcode || !value) return;
     try {
       window.JsBarcode(ref.current, value, {
         format:"CODE128", width, height,
-        fontSize:7.5, margin:0, displayValue:true,
+        fontSize, margin:0, displayValue:true,
         fontOptions:"bold", font:"Arial", textMargin:1,
         lineColor:"#000", background:"#fff",
       });
     } catch { if (ref.current) ref.current.innerHTML = ""; }
-  }, [value, height, width]);
+  }, [value, height, width, fontSize]);
   return <svg ref={ref} style={{ width:"100%", height:"auto", display:"block" }} />;
 }
 
@@ -185,7 +199,7 @@ function LabelRowsReact({ rows }) {
           <React.Fragment key={idx}>
             <div style={{ flexShrink: 0 }}>
               {row.bc
-                ? <BarcodeImage value={row.bc} height={36} width={1.1} />
+                ? <BarcodeImage value={row.bc} height={36} />
                 : <div style={{ height: 36, border: "1px dashed #ccc", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 7, color: "#aaa" }}>No barcode</div>}
             </div>
             <div style={{ height: "0.8px", background: "#000", margin: "2px 0 2px", flexShrink: 0 }} />
@@ -320,9 +334,11 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields) {
     </div>`;
   }).join("\n");
 
-  const barcodeInits = svgMap.map(({ id, bc }) => !bc ? "" :
-    `try{var e=document.getElementById("${id}");if(e)JsBarcode(e,"${bc}",{format:"CODE128",width:1.1,height:36,fontSize:7.5,margin:0,displayValue:true,fontOptions:"bold",font:"Arial",textMargin:1,lineColor:"#000",background:"#fff"});}catch(ex){}`
-  ).join("\n");
+  const barcodeInits = svgMap.map(({ id, bc }) => {
+    if (!bc) return "";
+    const { width, fontSize } = barcodeSizingFor(bc);
+    return `try{var e=document.getElementById("${id}");if(e)JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:36,fontSize:${fontSize},margin:0,displayValue:true,fontOptions:"bold",font:"Arial",textMargin:1,lineColor:"#000",background:"#fff"});}catch(ex){}`;
+  }).join("\n");
 
   const rollWmm = Math.round(ROLL_W / 96 * 25.4); // 79mm
   const rollHmm = Math.round(LH / 96 * 25.4);     // 38mm
