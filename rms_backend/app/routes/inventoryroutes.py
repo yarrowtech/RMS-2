@@ -221,7 +221,16 @@ async def build_product_master(tenant_id: str) -> dict:
                 if not bc:
                     continue
                 parts = [base_name]
-                if v.get("size_label"): parts.append(v["size_label"])
+                # Garments sized by letter (S/M/L/XL) store it in size_label;
+                # garments sized by numeric measurement (e.g. a skirt/pant's
+                # waist -- 28, 30, 32) store it in "measurement" instead (see
+                # inventory_product_routes.py's own product-label builder,
+                # which already checks both). This file only checked
+                # size_label, so any numeric-measurement variant's size
+                # silently dropped out of "product" here -- no size badge on
+                # its detail page, and no size on its printed barcode label.
+                if v.get("size_label"):  parts.append(v["size_label"])
+                if v.get("measurement"): parts.append(v["measurement"])
                 if v.get("color"):      parts.append(v["color"])
                 master[bc] = {
                     "product_id":  product_id,
