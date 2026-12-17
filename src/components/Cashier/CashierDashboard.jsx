@@ -287,6 +287,7 @@ export default function CashierDashboard() {
   const [date,       setDate]       = useState(todayStr());
   const [lastUpdate, setLastUpdate] = useState(null);
   const [showGuide,  setShowGuide]  = useState(false);
+  const [downloadingFmt, setDownloadingFmt] = useState("");
 
   const fetchDashboard = useCallback(async () => {
     setLoading(true); setError(null);
@@ -302,6 +303,32 @@ export default function CashierDashboard() {
       setLoading(false);
     }
   }, [date]);
+
+  const handleDownload = async (format) => {
+    setDownloadingFmt(format);
+    try {
+      const res = await cashierFetch(
+        `${API_BASE}/cashier/dashboard/download?date=${date}&terminal_id=${encodeURIComponent(getTerminalId())}&format=${format}`
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || "Download failed");
+      }
+      const blob = await res.blob();
+      const url  = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `dashboard-${date}.${format}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setDownloadingFmt("");
+    }
+  };
 
   useEffect(() => { fetchDashboard(); }, [fetchDashboard]);
 
@@ -372,6 +399,26 @@ export default function CashierDashboard() {
             }}>
             <FaSyncAlt style={{ fontSize: 11, animation: loading ? "spin 1s linear infinite" : "none" }} />
             Refresh
+          </button>
+          <button onClick={() => handleDownload("pdf")} disabled={!!downloadingFmt || !data}
+            title="Download this store's summary as a PDF"
+            style={{
+              height: 38, display: "flex", alignItems: "center", gap: 7,
+              padding: "0 16px", borderRadius: 10, border: "1px solid #FECDD3",
+              background: "#FFF1F2", color: "#E11D48", fontSize: 12, fontWeight: 700,
+              cursor: downloadingFmt || !data ? "not-allowed" : "pointer", opacity: downloadingFmt || !data ? 0.6 : 1,
+            }}>
+            {downloadingFmt === "pdf" ? "…" : "PDF"}
+          </button>
+          <button onClick={() => handleDownload("xlsx")} disabled={!!downloadingFmt || !data}
+            title="Download this store's summary as an Excel sheet"
+            style={{
+              height: 38, display: "flex", alignItems: "center", gap: 7,
+              padding: "0 16px", borderRadius: 10, border: "1px solid #BBF7D0",
+              background: "#F0FDF4", color: "#15803D", fontSize: 12, fontWeight: 700,
+              cursor: downloadingFmt || !data ? "not-allowed" : "pointer", opacity: downloadingFmt || !data ? 0.6 : 1,
+            }}>
+            {downloadingFmt === "xlsx" ? "…" : "Excel"}
           </button>
         </div>
       </div>

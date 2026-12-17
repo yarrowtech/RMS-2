@@ -1,10 +1,12 @@
 
 from fastapi import APIRouter, Query, HTTPException, Header, BackgroundTasks
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.encoders import jsonable_encoder
 from typing import Optional, List
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from io import BytesIO
+from html import escape
 from bson import ObjectId
 from pymongo import ReturnDocument
 import os
@@ -2318,15 +2320,9 @@ async def delete_terminal(terminal_id: str, authorization: str = Header(None)):
 # GET /cashier/dashboard
 # ═══════════════════════════════════════════════════════════════════════════════
 
-@router.get("/dashboard")
-async def get_cashier_dashboard(
-    date: Optional[str] = Query(None),
-    terminal_id: Optional[str] = Query(None),
-    authorization: str = Header(None),
-):
-    ctx = await _require_store_context(authorization)
-    await _enforce_terminal_restriction(ctx, terminal_id)
-    today_str = date or datetime.utcnow().strftime("%Y-%m-%d")
+async def _build_dashboard_data(ctx: dict, today_str: str) -> dict:
+    """Shared by the JSON dashboard endpoint and its PDF/Excel export below,
+    so the two can never drift apart on what counts as "today's numbers"."""
 
     today_dt      = datetime.strptime(today_str, "%Y-%m-%d")
     yesterday_dt  = today_dt - timedelta(days=1)
@@ -2442,25 +2438,205 @@ async def get_cashier_dashboard(
             return None
         return round(((today_val - yest_val) / yest_val) * 100, 1)
 
-    return JSONResponse({
-        "status": "success",
-        "date":   today_str,
-        "data": {
-            "kpis":               today_kpis,
-            "yesterday":          yesterday_kpis,
-            "changes": {
-                "net_revenue": _pct(today_kpis["net_revenue"],  yesterday_kpis["net_revenue"]),
-                "sale_count":  _pct(today_kpis["sale_count"],   yesterday_kpis["sale_count"]),
-                "items_sold":  _pct(today_kpis["items_sold"],   yesterday_kpis["items_sold"]),
-                "avg_bill":    _pct(today_kpis["avg_bill"],      yesterday_kpis["avg_bill"]),
-            },
-            "hourly_trend":        hourly_trend,
-            "top_products":        top_products,
-            "recent_bills":        recent_bills,
-            "cashier_leaderboard": cashier_leaderboard,
-            "payment_breakdown":   today_kpis["pay_counts"],
+    return {
+        "kpis":               today_kpis,
+        "yesterday":          yesterday_kpis,
+        "changes": {
+            "net_revenue": _pct(today_kpis["net_revenue"],  yesterday_kpis["net_revenue"]),
+            "sale_count":  _pct(today_kpis["sale_count"],   yesterday_kpis["sale_count"]),
+            "items_sold":  _pct(today_kpis["items_sold"],   yesterday_kpis["items_sold"]),
+            "avg_bill":    _pct(today_kpis["avg_bill"],      yesterday_kpis["avg_bill"]),
         },
-    })
+        "hourly_trend":        hourly_trend,
+        "top_products":        top_products,
+        "recent_bills":        recent_bills,
+        "cashier_leaderboard": cashier_leaderboard,
+        "payment_breakdown":   today_kpis["pay_counts"],
+    }
+
+
+@router.get("/dashboard")
+async def get_cashier_dashboard(
+    date: Optional[str] = Query(None),
+    terminal_id: Optional[str] = Query(None),
+    authorization: str = Header(None),
+):
+    ctx = await _require_store_context(authorization)
+    await _enforce_terminal_restriction(ctx, terminal_id)
+    today_str = date or datetime.utcnow().strftime("%Y-%m-%d")
+    data = await _build_dashboard_data(ctx, today_str)
+    return JSONResponse({"status": "success", "date": today_str, "data": data})
+
+
+# ─────────────────────────────────────────────
+# DOWNLOAD DASHBOARD SUMMARY (PDF / Excel) — store-wide (every terminal),
+# same two-format pattern as grc_routes.py's _grc_export_response. Only ever
+# reachable by a request that already has Dashboard access (Supervisor
+# terminal role, or a login with pointOfSale.supervisorAccess) since it goes
+# through the same _enforce_terminal_restriction gate as the JSON endpoint.
+# ─────────────────────────────────────────────
+
+def _dashboard_export_response(store_name: str, today_str: str, data: dict, fmt: str) -> StreamingResponse:
+    kpis = data["kpis"]
+    safe_date = today_str.replace("/", "-")
+    filename = f"dashboard-{safe_date}"
+
+    if fmt == "xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        wb = Workbook(); ws = wb.active; ws.title = "Summary"
+        header_fill = PatternFill("solid", fgColor="4F46E5")
+
+        ws.append(["STORE DASHBOARD SUMMARY", store_name])
+        ws.append(["Date", today_str])
+        ws.append([])
+        ws.append(["KPI", "Today", "Yesterday"])
+        for cell in ws[4]:
+            cell.font = Font(bold=True, color="FFFFFF"); cell.fill = header_fill
+        kpi_rows = [
+            ("Gross Revenue (INR)", kpis["gross_revenue"], data["yesterday"]["gross_revenue"]),
+            ("Net Revenue (INR)",   kpis["net_revenue"],   data["yesterday"]["net_revenue"]),
+            ("Sale Count",          kpis["sale_count"],    data["yesterday"]["sale_count"]),
+            ("Return Count",        kpis["return_count"],  data["yesterday"]["return_count"]),
+            ("Items Sold",          kpis["items_sold"],    data["yesterday"]["items_sold"]),
+            ("Avg Bill (INR)",      kpis["avg_bill"],      data["yesterday"]["avg_bill"]),
+            ("Total GST (INR)",     kpis["total_gst"],     data["yesterday"]["total_gst"]),
+        ]
+        for label, today_val, yest_val in kpi_rows:
+            ws.append([label, today_val, yest_val])
+
+        ws.append([]); ws.append(["Payment Method", "Bill Count"])
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True, color="FFFFFF"); cell.fill = header_fill
+        for method, count in (data.get("payment_breakdown") or {}).items():
+            ws.append([method, count])
+
+        ws.append([]); ws.append(["Top Products (today)", "Qty Sold", "Revenue (INR)"])
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True, color="FFFFFF"); cell.fill = header_fill
+        for p in data.get("top_products") or []:
+            ws.append([p.get("name") or p.get("barcode"), p.get("qty", 0), p.get("revenue", 0)])
+
+        ws.append([]); ws.append(["Cashier", "Bills", "Revenue (INR)"])
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True, color="FFFFFF"); cell.fill = header_fill
+        for c in data.get("cashier_leaderboard") or []:
+            ws.append([c.get("name"), c.get("bills", 0), c.get("revenue", 0)])
+
+        ws.append([]); ws.append(["Invoice No.", "Type", "Time", "Customer", "Cashier", "Payment", "Items", "Net Payable (INR)"])
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True, color="FFFFFF"); cell.fill = header_fill
+        for b in data.get("recent_bills") or []:
+            ws.append([
+                b.get("invoice_no"), b.get("type"), b.get("date"), b.get("customer_name"),
+                b.get("cashier_name"), b.get("payment_method"), b.get("items_count"), b.get("net_payable"),
+            ])
+
+        for column in ws.columns:
+            values = [str(cell.value or "") for cell in column]
+            ws.column_dimensions[column[0].column_letter].width = min(max(max(len(v) for v in values) + 3, 10), 42)
+
+        buf = BytesIO(); wb.save(buf); buf.seek(0)
+        return StreamingResponse(
+            buf,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'},
+        )
+
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    buf = BytesIO()
+    doc_pdf = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=15 * mm, rightMargin=15 * mm, topMargin=16 * mm, bottomMargin=16 * mm)
+    styles = getSampleStyleSheet()
+    title = ParagraphStyle("DashboardExportTitle", parent=styles["Heading1"], textColor=colors.HexColor("#4F46E5"))
+
+    elements = [
+        Paragraph("Store Dashboard Summary", title),
+        Paragraph(f"Store: {escape(store_name)}<br/>Date: {escape(today_str)}", styles["Normal"]),
+        Spacer(1, 6 * mm),
+    ]
+
+    kpi_table = [["KPI", "Today", "Yesterday"], [
+        "Gross Revenue", f"{kpis['gross_revenue']:,.2f}", f"{data['yesterday']['gross_revenue']:,.2f}",
+    ], [
+        "Net Revenue", f"{kpis['net_revenue']:,.2f}", f"{data['yesterday']['net_revenue']:,.2f}",
+    ], [
+        "Sale Count", str(kpis["sale_count"]), str(data["yesterday"]["sale_count"]),
+    ], [
+        "Return Count", str(kpis["return_count"]), str(data["yesterday"]["return_count"]),
+    ], [
+        "Items Sold", str(kpis["items_sold"]), str(data["yesterday"]["items_sold"]),
+    ], [
+        "Avg Bill", f"{kpis['avg_bill']:,.2f}", f"{data['yesterday']['avg_bill']:,.2f}",
+    ], [
+        "Total GST", f"{kpis['total_gst']:,.2f}", f"{data['yesterday']['total_gst']:,.2f}",
+    ]]
+    header_style = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#4F46E5")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("GRID", (0, 0), (-1, -1), .35, colors.HexColor("#CBD5E1")),
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]
+    elements.append(Table(kpi_table, colWidths=[55 * mm, 40 * mm, 40 * mm], style=TableStyle(header_style)))
+    elements.append(Spacer(1, 6 * mm))
+
+    if data.get("top_products"):
+        rows = [["Product", "Qty Sold", "Revenue"]]
+        for p in data["top_products"]:
+            rows.append([Paragraph(escape(str(p.get("name") or p.get("barcode") or "")), styles["BodyText"]), str(p.get("qty", 0)), f"{p.get('revenue', 0):,.2f}"])
+        elements.append(Paragraph("Top Products", styles["Heading3"]))
+        elements.append(Table(rows, repeatRows=1, colWidths=[90 * mm, 30 * mm, 35 * mm], style=TableStyle(header_style)))
+        elements.append(Spacer(1, 6 * mm))
+
+    if data.get("cashier_leaderboard"):
+        rows = [["Cashier", "Bills", "Revenue"]]
+        for c in data["cashier_leaderboard"]:
+            rows.append([Paragraph(escape(str(c.get("name") or "")), styles["BodyText"]), str(c.get("bills", 0)), f"{c.get('revenue', 0):,.2f}"])
+        elements.append(Paragraph("Cashier Leaderboard", styles["Heading3"]))
+        elements.append(Table(rows, repeatRows=1, colWidths=[90 * mm, 30 * mm, 35 * mm], style=TableStyle(header_style)))
+        elements.append(Spacer(1, 6 * mm))
+
+    if data.get("recent_bills"):
+        rows = [["Invoice", "Type", "Time", "Cashier", "Payment", "Net Payable"]]
+        for b in data["recent_bills"]:
+            rows.append([
+                Paragraph(escape(str(b.get("invoice_no") or "")), styles["BodyText"]), b.get("type", ""), b.get("date", ""),
+                Paragraph(escape(str(b.get("cashier_name") or "")), styles["BodyText"]), b.get("payment_method", ""),
+                f"{b.get('net_payable', 0):,.2f}",
+            ])
+        elements.append(Paragraph("Recent Bills", styles["Heading3"]))
+        elements.append(Table(rows, repeatRows=1, colWidths=[30 * mm, 18 * mm, 32 * mm, 45 * mm, 30 * mm, 30 * mm], style=TableStyle(header_style)))
+
+    elements.append(Spacer(1, 6 * mm))
+    elements.append(Paragraph(f"Generated from RMS on {datetime.utcnow().strftime('%d %b %Y, %H:%M UTC')}.", styles["Normal"]))
+    doc_pdf.build(elements)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'})
+
+
+@router.get("/dashboard/download")
+async def download_cashier_dashboard(
+    date: Optional[str] = Query(None),
+    terminal_id: Optional[str] = Query(None),
+    format: str = Query("pdf"),
+    authorization: str = Header(None),
+):
+    """Store-wide dashboard summary as a printable PDF or editable Excel
+    sheet — same data a Supervisor-level Dashboard tab shows on screen,
+    just exported. Gated identically to the JSON dashboard endpoint."""
+    ctx = await _require_store_context(authorization)
+    await _enforce_terminal_restriction(ctx, terminal_id)
+    today_str = date or datetime.utcnow().strftime("%Y-%m-%d")
+    data = await _build_dashboard_data(ctx, today_str)
+    store_name = ctx.get("store_name") or ctx.get("store_id") or "Store"
+    fmt = "xlsx" if format.lower() in ("xlsx", "excel") else "pdf"
+    return _dashboard_export_response(store_name, today_str, data, fmt)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
