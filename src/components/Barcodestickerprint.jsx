@@ -17,7 +17,7 @@
  * and use the simple, one-physical-row-per-page approach below.
  */
 
-import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import ReactDOM from "react-dom";
 
 function useJsBarcode() {
@@ -274,6 +274,42 @@ function buildLabelRows(templateFields, v, store) {
   return rows;
 }
 
+// Approximate rendered height (in px, at labelScale=1 i.e. the original
+// 38x38mm label) of each row kind -- derived from the actual font-size/
+// line-height/margin values in LabelRowsReact/renderRowHTML. "image" is
+// the barcode row: bars + its own separate number-text line + divider
+// (see barcodeTextSizeFor's comment on why the number isn't baked into
+// the bars anymore).
+const ROW_HEIGHT_PX = { banner: 13, image: 52, hero: 14, designAging: 11, price: 17, extra: 10, bold: 11 };
+
+// A tenant can select more fields in Label Settings than the label's
+// original 9-field default fits comfortably -- and whether a specific
+// row even APPEARS depends on that specific item having a value for it
+// (buildLabelRows skips empty fields). Measuring real rendered DOM per
+// item/label used to shrink each one individually, which meant two
+// labels sharing the exact same template could print at different text
+// sizes just because one item had, say, a Color value and another
+// didn't. Computing the needed shrink ONCE from the template (assuming
+// every selected field IS populated, i.e. the worst case) and applying
+// that one factor to every label in the batch keeps sizing consistent,
+// and avoids the overflow-onto-the-next-label print issue regardless of
+// how many fields the template includes.
+function estimateContentFitScale(templateFields, lh, baselineScale) {
+  const worstCaseItem = {
+    barcode: "0000000000000000", name: "SAMPLE PRODUCT", sku: "SAMPLE-SKU",
+    design_no: "SAMPLE DESIGN NO", brand: "SAMPLE BRAND", vendor_name: "SAMPLE VENDOR",
+    division: "SAMPLE DIVISION", section: "SAMPLE SECTION", department: "SAMPLE DEPT",
+    mrp: 999, size_label: "XL", color: "SAMPLE COLOUR", grn_date: "2026-01-01",
+  };
+  const v = labelFields(worstCaseItem);
+  const rows = buildLabelRows(templateFields, v, "SAMPLE STORE");
+  const naturalAtBaseline = rows.reduce((sum, r) => sum + (ROW_HEIGHT_PX[r.kind] || 10), 0) * baselineScale;
+  const padV = 3 * baselineScale;
+  const availH = lh - padV * 2;
+  if (naturalAtBaseline <= availH || naturalAtBaseline <= 0) return 1;
+  return Math.max(0.55, availH / naturalAtBaseline);
+}
+
 /* ── Single label — BOLD CLEAR layout ───────────────────────────── */
 function LabelRowsReact({ rows, scale = 1 }) {
   const px = (n) => +(n * scale).toFixed(2);
@@ -335,47 +371,28 @@ function LabelContent({ item, storeName, templateFields, lw, lh, scale }) {
   const store = storeName ? storeName.toUpperCase() : "";
   const rows = buildLabelRows(templateFields, v, store);
   const padV = 3 * scale, padH = 5 * scale;
-  const availH = lh - padV * 2;
 
-  const innerRef = useRef(null);
-  const [fitScale, setFitScale] = useState(1);
-  // A tenant can select more fields than the label's original 9-field
-  // default (e.g. Brand and Category now each print on their own full
-  // line, plus the barcode's human-readable number is its own separate
-  // line too -- see barcodeTextSizeFor's comment) and still expect it to
-  // fit the physical label they chose, not spill past its edge. On a real
-  // thermal printer that overflow doesn't just clip like it would in a
-  // browser preview -- the extra content prints past the label onto
-  // what's physically the NEXT label on the roll, and the printer's own
-  // fixed feed increment then crops whatever landed past that boundary,
-  // which is what actually cuts off the barcode number. Measuring the
-  // rendered content's natural height and scaling the whole block down to
-  // fit, whenever it doesn't, keeps every field on the one physical label
-  // regardless of how many fields a tenant's template includes.
-  const rowsKey = rows.map(r => `${r.kind}:${r.value ?? ""}${r.leftVal ?? ""}${r.rightVal ?? ""}`).join("|");
-  useLayoutEffect(() => {
-    if (!innerRef.current) { setFitScale(1); return; }
-    const natural = innerRef.current.scrollHeight;
-    setFitScale(natural > availH && natural > 0 ? Math.max(0.5, availH / natural) : 1);
-  }, [rowsKey, availH]);
-
+  // `scale` already has any content-fit shrink baked in (see
+  // estimateContentFitScale) -- computed ONCE up front from which fields
+  // the template selects, not measured per rendered instance. An
+  // earlier version measured each label's actual rendered height and
+  // shrank it individually, which meant two labels using the exact same
+  // template could come out at visibly different text sizes just
+  // because one item happened to have, say, a Color value and another
+  // didn't (fewer/more rows => different measured height => different
+  // shrink). Computing the fit once from the template keeps every label
+  // in a batch the same size, consistently.
   return (
     <div style={{
       width: lw, height: lh,
+      display: "flex", flexDirection: "column",
       padding: `${padV.toFixed(1)}px ${padH.toFixed(1)}px`,
       boxSizing: "border-box",
       background: "#fff",
       fontFamily: "Arial, sans-serif",
       overflow: "hidden",
     }}>
-      <div ref={innerRef} style={{
-        display: "flex", flexDirection: "column",
-        transform: fitScale < 1 ? `scale(${fitScale})` : undefined,
-        transformOrigin: "top left",
-        width: fitScale < 1 ? `${(100 / fitScale).toFixed(2)}%` : "100%",
-      }}>
-        <LabelRowsReact rows={rows} scale={scale} />
-      </div>
+      <LabelRowsReact rows={rows} scale={scale} />
     </div>
   );
 }
@@ -428,14 +445,12 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
     const store = storeName ? storeName.toUpperCase() : "";
     const rows = buildLabelRows(templateFields, v, store);
     const bodyHTML = rows.map((row) => row.kind === "image" ? renderImageRowHTML(row, svgId, scale) : renderRowHTML(row, scale)).join("\n");
-    // Outer div is the fixed physical label size (overflow hidden); the
-    // inner "lbl-inner" div holds the actual rows and gets measured and
-    // shrunk to fit by the fitLabelContent() script below, the same way
-    // LabelContent does for the on-screen preview -- see that function's
-    // comment for why this matters on a real printer (content that's
-    // merely clipped in a browser preview instead prints past the label's
-    // edge onto the next one on the roll).
-    return `<div style="width:${lw}px;height:${lh}px;padding:${(3*scale).toFixed(1)}px ${(5*scale).toFixed(1)}px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;"><div class="lbl-inner" style="display:flex;flex-direction:column;">${bodyHTML}</div></div>`;
+    // `scale` already has the content-fit shrink baked in (see
+    // estimateContentFitScale) -- computed once from the template, not
+    // measured per label, so every label in the batch prints at the same
+    // size instead of varying by which optional fields happen to be
+    // populated on any one item.
+    return `<div style="width:${lw}px;height:${lh}px;display:flex;flex-direction:column;padding:${(3*scale).toFixed(1)}px ${(5*scale).toFixed(1)}px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">${bodyHTML}</div>`;
   }
 
   // Group items into physical rows on the roll -- 2 side by side if the
@@ -507,24 +522,6 @@ ${rowsHTML}
 <script>
 window.onload = function() {
   ${barcodeInits}
-  // Shrink any label whose content came out taller than the physical
-  // label -- same fit-to-box logic as the on-screen preview's
-  // LabelContent. Without this, overflow here doesn't just clip like a
-  // browser preview would: it prints past this label's edge onto the
-  // next one on the roll, and the printer's own fixed feed increment
-  // then crops whatever landed past that boundary.
-  var availH = ${lh} - ${(3 * scale).toFixed(1)} * 2;
-  var inners = document.querySelectorAll(".lbl-inner");
-  for (var i = 0; i < inners.length; i++) {
-    var el = inners[i];
-    var natural = el.scrollHeight;
-    if (natural > availH && natural > 0) {
-      var fit = Math.max(0.5, availH / natural);
-      el.style.transform = "scale(" + fit + ")";
-      el.style.transformOrigin = "top left";
-      el.style.width = (100 / fit) + "%";
-    }
-  }
   setTimeout(function(){ window.print(); }, 800);
 };
 <\/script>
@@ -574,7 +571,9 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
   // size is chosen now, so a bigger label gets bigger text/barcode instead
   // of the same fixed-size content floating in extra empty space, and a
   // smaller label shrinks instead of clipping.
-  const scale = Math.max(0.45, Math.min(2.2, Math.min(lw, lh) / 144));
+  const paperScale = Math.max(0.45, Math.min(2.2, Math.min(lw, lh) / 144));
+  const contentFit = estimateContentFitScale(templateFields, lh, paperScale);
+  const scale = paperScale * contentFit;
   const paper = { lw, lh, gap, rollW, perRow, scale };
 
   const applyPreset = (key) => {
