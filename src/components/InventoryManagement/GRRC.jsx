@@ -1793,6 +1793,35 @@ function GRCForm({ initialGRC, onClose, onSave }) {
     }
   };
 
+  // Rows that already have a real barcode (typed, picked from product
+  // search, or carried over from the PO's vendor-barcode history) are left
+  // untouched -- only rows still sitting on a placeholder/blank barcode get
+  // one, same "needs a barcode" check the backend applies at submit time.
+  const needsBarcode = (it) => !((it.barcode || "").trim()) || (it.barcode || "").startsWith("ITEM/");
+
+  const generateAllBarcodes = async () => {
+    const targetIdxs = items.reduce((acc, it, idx) => {
+      if (needsBarcode(it)) acc.push(idx);
+      return acc;
+    }, []);
+    if (targetIdxs.length === 0) return;
+    try {
+      const res = await authFetch(`${GRC_API}/barcode/generate-batch?count=${targetIdxs.length}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not generate barcodes");
+      const barcodes = data.barcodes || [];
+      setItems((prev) => {
+        const next = [...prev];
+        targetIdxs.forEach((idx, i) => {
+          next[idx] = { ...next[idx], barcode: barcodes[i] || next[idx].barcode };
+        });
+        return next;
+      });
+    } catch (error) {
+      alert(error.message || "Could not generate barcodes");
+    }
+  };
+
   /* Totals */
   const totals = useMemo(() => {
     let totalReceived = 0, totalAccepted = 0, totalRejected = 0, totalValue = 0;
@@ -2039,13 +2068,23 @@ function GRCForm({ initialGRC, onClose, onSave }) {
           subtitle={isPoLinked ? "Pre-filled from PO — enter received and rejected quantities" : "Enter item details, received quantity, and rejected quantity"}
           accentColor={accentColor}
           right={
-            <button
-              className="btn-base"
-              onClick={() => setItems((p) => [...p, EMPTY_ITEM()])}
-              style={{ padding: "7px 14px", background: isPoLinked ? "#EEF2FF" : "#E0F2FE", color: accentColor, border: `1px solid ${isPoLinked ? "#C7D2FE" : "#BAE6FD"}`, fontSize: 12 }}
-            >
-              + Add Row
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                className="btn-base"
+                onClick={generateAllBarcodes}
+                title="Generate RMS barcodes for every row that doesn't already have one"
+                style={{ padding: "7px 14px", background: "#fff", color: accentColor, border: `1px solid ${accentColor}`, fontSize: 12 }}
+              >
+                Generate All
+              </button>
+              <button
+                className="btn-base"
+                onClick={() => setItems((p) => [...p, EMPTY_ITEM()])}
+                style={{ padding: "7px 14px", background: isPoLinked ? "#EEF2FF" : "#E0F2FE", color: accentColor, border: `1px solid ${isPoLinked ? "#C7D2FE" : "#BAE6FD"}`, fontSize: 12 }}
+              >
+                + Add Row
+              </button>
+            </div>
           }
         >
           <div style={{ overflowX: "auto", borderRadius: 8, border: "1px solid #E2E8F0" }}>

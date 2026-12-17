@@ -160,7 +160,10 @@ async def get_central_stock(authorization: str = Header(None)):
     # own primary action is gated on its own specific tab elsewhere; this
     # underlying data read stays open to any staff login that reached it.
 
-    inventory_docs = await inventory_collection.find({"tenant_id": tenant_id}).to_list(None)
+    # is_master rows mirror the SUM of their own variant rows (see
+    # inventory_product_routes.py's _sync_to_inventory) -- including them
+    # here would double-count both quantity and value against the variants.
+    inventory_docs = await inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).to_list(None)
 
     # Data-hub-synced stock (e.g. Raphaaa) writes sku/division/section/
     # department onto the Product Master only, never onto the central
@@ -318,7 +321,7 @@ async def get_store_stock_summary(authorization: str = Header(None)):
     central_qty = 0.0
     central_value = 0.0
     central_items = 0
-    async for doc in inventory_collection.find({"tenant_id": tenant_id}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
         barcode = doc.get("barcode", "")
         price = float(doc.get("mrp") or doc.get("rate") or 0) or product_prices.get(barcode, 0.0)
         if barcode:
@@ -401,7 +404,7 @@ async def get_item_matrix(
 
     products: dict = {}
 
-    async for doc in inventory_collection.find({"tenant_id": tenant_id}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
         barcode = doc.get("barcode", "")
         if not barcode:
             continue

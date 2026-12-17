@@ -9,6 +9,7 @@ from bson import ObjectId
 from ..db import product_collection, inventory_collection, product_change_log_collection
 from .deps import get_hq_tenant, require_staff_tab
 from ..utils import generate_tenant_barcode
+from .products import generate_variant_sku
 from fastapi.encoders import jsonable_encoder
 
 router = APIRouter(prefix="/inventory/products", tags=["Inventory Products"])
@@ -549,6 +550,7 @@ async def _sync_to_inventory(doc: dict, product_id: str, tenant_id: str):
             {"$set": {
                 **base,
                 "barcode":    doc["barcode"],
+                "sku":        doc.get("sku", ""),
                 "rate":       doc.get("cost_price", 0),
                 "mrp":        doc.get("mrp", 0),
                 "stockQty":   doc.get("stockQty", 0),
@@ -557,11 +559,26 @@ async def _sync_to_inventory(doc: dict, product_id: str, tenant_id: str):
             upsert=True,
         )
     else:
-        # Variant product — upsert one record per variant barcode
+        # Variant product — upsert one record per variant barcode.
+        # Each variant's own `sku` is persisted back onto the Product Master
+        # (not just recomputed on every sync) so it stays stable and shows
+        # up anywhere else that reads product_collection.variants[].sku --
+        # previously this was left blank forever since nothing ever wrote it.
+        base_sku = (doc.get("sku") or "").strip()
         for v in doc.get("variants", []):
             bc = (v.get("barcode") or "").strip()
             if not bc:
                 continue
+
+            variant_sku = (v.get("sku") or "").strip()
+            if not variant_sku and base_sku:
+                variant_sku = generate_variant_sku(base_sku, size=v.get("size_label") or v.get("spec") or None, color=v.get("color") or None)
+            if variant_sku and variant_sku != v.get("sku"):
+                v["sku"] = variant_sku
+                await product_collection.update_one(
+                    {"_id": ObjectId(product_id), "tenant_id": tenant_id, "variants.barcode": bc},
+                    {"$set": {"variants.$.sku": variant_sku}},
+                )
 
             parts = [doc.get("product_name", "")]
             if v.get("size_label"):  parts.append(v["size_label"])
@@ -578,6 +595,7 @@ async def _sync_to_inventory(doc: dict, product_id: str, tenant_id: str):
                 {"$set": {
                     **base,
                     "barcode":       bc,
+                    "sku":           variant_sku,
                     "master_barcode":doc["barcode"],
                     "description":   display_name,
                     "product_name":  display_name,
@@ -603,6 +621,7 @@ async def _sync_to_inventory(doc: dict, product_id: str, tenant_id: str):
             {"$set": {
                 **base,
                 "barcode":     doc["barcode"],
+                "sku":         doc.get("sku", ""),
                 "rate":        doc.get("cost_price", 0),
                 "mrp":         doc.get("mrp", 0),
                 "stockQty":    doc.get("stockQty", 0),

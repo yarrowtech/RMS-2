@@ -7,11 +7,11 @@ from datetime import datetime
 from io import BytesIO
 from html import escape
 import re
-import secrets
 from bson import ObjectId
 
 from app.db import grc_collection, purchaseorders_collection, product_collection
 from app.product_identity import barcode_policy, identity_fields, is_valid_gtin
+from app.utils import generate_tenant_barcode
 from .deps import get_receiving_tenant, require_staff_tab
 from .internal_notification_routes import notify as notify_internal
 
@@ -316,25 +316,22 @@ async def resolve_real_barcode_for_grc(item: dict, tenant_id: str) -> str:
 
 
 async def generate_rms_barcode(tenant_id: str) -> str:
-    """Generate a compact, scanner-friendly internal EAN-8-style barcode.
+    """Generate a new barcode for a GRC item with no real vendor barcode.
 
-    The first seven digits are an RMS-local numeric identifier and the last
-    digit is the standard EAN check digit. This is suitable for internal
-    labels; do not use it as a GS1-assigned retail barcode outside RMS.
+    Delegates to the one shared generator (app/utils.py's
+    generate_tenant_barcode) also used by Add Product and the Inventory
+    module's fallback -- GRC-issued barcodes now follow the same
+    tenant-prefixed 'R1234567' format as every other auto-generated
+    barcode in the app, instead of GRC's own separate EAN-8-style digit
+    scheme. generate_tenant_barcode already re-checks against this
+    tenant's product catalogue; also re-check here against grc_collection's
+    own item barcodes, since a GRC draft's items aren't in product_
+    collection yet.
     """
     for _ in range(20):
-        payload = f"{secrets.randbelow(10_000_000):07d}"
-        weighted_sum = sum(int(digit) * (3 if index % 2 == 0 else 1) for index, digit in enumerate(reversed(payload)))
-        check_digit = (10 - (weighted_sum % 10)) % 10
-        candidate = f"{payload}{check_digit}"
-        # Barcode labels are globally unique even though every document and
-        # stock lookup remains tenant-scoped. This prevents two retailers
-        # from ever receiving the same generated RMS label.
+        candidate = await generate_tenant_barcode(tenant_id)
         exists_in_grc = await grc_collection.find_one({"items.barcode": candidate}, {"_id": 1})
-        exists_in_product = await product_collection.find_one(
-            {"$or": [{"barcode": candidate}, {"variants.barcode": candidate}]}, {"_id": 1}
-        )
-        if not exists_in_grc and not exists_in_product:
+        if not exists_in_grc:
             return candidate
     raise HTTPException(status_code=500, detail="Could not allocate a unique RMS barcode. Please retry.")
 
@@ -516,6 +513,18 @@ async def create_grc(
 async def generate_barcode(ctx: dict = Depends(get_receiving_tenant)):
     """Return a new tenant-specific RMS barcode for a GRC item row."""
     return {"barcode": await generate_rms_barcode(ctx["tenant_id"])}
+
+
+@router.get("/barcode/generate-batch")
+async def generate_barcode_batch(count: int = Query(1, ge=1, le=200), ctx: dict = Depends(get_receiving_tenant)):
+    """Return `count` new tenant-specific RMS barcodes for the GRC item
+    table's "Generate All" button -- one call per click instead of one
+    request per row. Each barcode is generated sequentially (not in
+    parallel) so the uniqueness retry inside generate_rms_barcode never
+    hands out the same candidate twice within this batch.
+    """
+    barcodes = [await generate_rms_barcode(ctx["tenant_id"]) for _ in range(count)]
+    return {"barcodes": barcodes}
 
 
 @router.get("/product-search")
