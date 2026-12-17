@@ -70,10 +70,18 @@ function normaliseTemplateFields(fields) {
 function labelFields(item) {
   const skuRaw = (item.sku || "").toUpperCase();
   const sku = skuRaw.replace(/-[0-9A-Fa-f]{6}$/, "").slice(0, 18);
+  const product = extractBaseName(item.name || item.product || "").toUpperCase().slice(0, 18);
+  // GRN auto-creates a product with no real design number by minting
+  // design_no = a stripped version of its own description (see grn_routes.py's
+  // _style_group_design_no) -- so for those items design_no is often just the
+  // product name again. Printing it as a second "DESIGN NO." line duplicates
+  // the hero line for no reason; blank it out so the row gets skipped instead.
+  let designNo = (item.design_no || item.style_no || sku || "").toUpperCase().slice(0, 18);
+  if (designNo && designNo === product) designNo = "";
   return {
     bc:       item.barcode || "",
-    product:  extractBaseName(item.name || item.product || "").toUpperCase().slice(0, 18),
-    designNo: (item.design_no || item.style_no || sku || "").toUpperCase().slice(0, 18),
+    product,
+    designNo,
     aging:    item.aging || toAging(item.grn_date || ""),
     brand:    (item.brand || item.vendor_name || "").toUpperCase().slice(0, 10),
     vendor:   (item.vendor_name || "").toUpperCase().slice(0, 12),
