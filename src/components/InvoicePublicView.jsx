@@ -153,10 +153,36 @@ function buildPdf(invoice) {
     });
   }
 
+  // Terms & Conditions — printed on every downloaded invoice, right above the footer.
+  const tcY = (doc.lastAutoTable?.finalY || y) + 20;
+  const termsStartY = tcY > 660 ? (doc.addPage(), 40) : tcY;
+  const storeLabel = invoice.store_name || "this store";
+  const terms = [
+    `1. Exchange only: Products purchased from ${storeLabel} can be exchanged only for products of the same brand, purchased from ${storeLabel}'s own stores. Products from other brands or retailers will not be accepted.`,
+    "2. Exchange window: Exchange requests must be raised within the period displayed in-store/on the receipt from the date of purchase.",
+    "3. Condition: Items must be unused, unwashed and unaltered, with original tags, packaging and this invoice presented at the time of exchange.",
+    "4. No cash refunds: Eligible returns are processed as store credit or exchange only, unless required otherwise by law.",
+    "5. Final sale: Items marked as sale, clearance or discounted may not be eligible for return or exchange, except in case of a manufacturing defect.",
+    "6. This invoice is required for any exchange, warranty or service claim and should be retained by the customer.",
+  ];
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10);
+  doc.setTextColor(51, 65, 85);
+  doc.text("Terms & Conditions", 40, termsStartY);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  let termsY = termsStartY + 16;
+  terms.forEach((line) => {
+    const wrapped = doc.splitTextToSize(line, 515);
+    doc.text(wrapped, 40, termsY);
+    termsY += wrapped.length * 11 + 4;
+  });
+
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(148, 163, 184);
-  doc.text("This is a system-generated invoice from RMS.", 40, 800);
+  doc.text("This is a system-generated invoice from RMS.", 40, Math.max(termsY + 10, 800));
 
   doc.save(`${invoice.invoice_no || "invoice"}.pdf`);
 }
@@ -389,6 +415,19 @@ export default function InvoicePublicView() {
               </div>
             </div>
           )}
+
+          {/* Terms & Conditions */}
+          <div style={{ padding: "0 28px 20px" }}>
+            <p style={{ margin: "0 0 8px", fontSize: 11, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase", letterSpacing: "0.06em" }}>Terms &amp; Conditions</p>
+            <ol style={{ margin: 0, paddingLeft: 18, fontSize: 11.5, color: "#64748B", lineHeight: 1.6 }}>
+              <li>Exchange only: Products purchased from {invoice.store_name || "this store"} can be exchanged only for products of the same brand, purchased from {invoice.store_name || "this store"}'s own stores. Products from other brands or retailers will not be accepted.</li>
+              <li>Exchange window: Exchange requests must be raised within the period displayed in-store/on the receipt from the date of purchase.</li>
+              <li>Condition: Items must be unused, unwashed and unaltered, with original tags, packaging and this invoice presented at the time of exchange.</li>
+              <li>No cash refunds: Eligible returns are processed as store credit or exchange only, unless required otherwise by law.</li>
+              <li>Final sale: Items marked as sale, clearance or discounted may not be eligible for return or exchange, except in case of a manufacturing defect.</li>
+              <li>This invoice is required for any exchange, warranty or service claim and should be retained by the customer.</li>
+            </ol>
+          </div>
 
           {/* Download */}
           <div style={{ padding: "0 28px 28px" }}>

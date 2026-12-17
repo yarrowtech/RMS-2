@@ -1243,6 +1243,7 @@ function ProductDetailModal({ row, onClose, onSaved, setShowForm, setEditProduct
     design_no:  row.design_no || "",
     brand:      row.brand || "",
     rate:       row.rate || 0,
+    mrp:        row.mrp  || 0,
     division:   row.division || "",
     section:    row.section || "",
     department: row.department || "",

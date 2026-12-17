@@ -81,7 +81,7 @@ function labelFields(item) {
     section:  (item.section || "").toUpperCase().slice(0, 12),
     department: (item.department || "").toUpperCase().slice(0, 12),
     category: (item.section || item.department || "").toUpperCase().slice(0, 10),
-    mrp:      item.rate || item.mrp || 0,
+    mrp:      item.mrp || item.rate || 0,
     size:     formatSize(item.size_label || item.size || ""),
     color:    (item.color || "").toUpperCase().slice(0, 12),
   };
