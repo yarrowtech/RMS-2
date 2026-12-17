@@ -46,17 +46,27 @@ function toAging(dateStr = "") {
 // code like "R7898901" (8 chars) fits fine at the original fixed
 // width/fontSize, but a longer one with a variant suffix like
 // "R5290968-L-MULTI" (17 chars) renders at the same fixed size and runs
-// past the label's ~134px usable width, getting visually cut off. Scale
-// both down together for longer values so the full string stays inside
-// the label instead of overflowing it. `labelScale` additionally scales
-// both for whatever paper size the user picked (see PAPER_PRESETS) so a
-// bigger label gets a proportionally bigger, bolder barcode instead of
-// the same fixed-size one floating in extra empty space.
+// past the label's ~134px usable width, getting visually cut off.
+// `labelScale` additionally scales both for whatever paper size the user
+// picked (see PAPER_PRESETS) so a bigger label gets a proportionally
+// bigger, bolder barcode instead of the same fixed-size one floating in
+// extra empty space.
+//
+// Bars and text shrink at DIFFERENT rates for a long value: the bars can
+// go quite thin and still scan fine, but the human-readable number below
+// them is the fallback for when the scanner can't read it at all (a worn
+// label, a bad angle) -- if that shrinks just as much it stops being
+// usable for that purpose. So width keeps the old steep shrink, while
+// fontSize shrinks much more gently and is floored higher, so it stays
+// legible/typeable even for a long barcode on a small label.
 function barcodeSizingFor(value = "", labelScale = 1) {
   const len = value.length || 1;
-  const lenScale = len <= 12 ? 1 : Math.max(0.5, 12 / len);
-  const s = lenScale * labelScale;
-  return { width: +(1.1 * s).toFixed(2), fontSize: Math.max(5, +(7.5 * s).toFixed(1)) };
+  const widthLenScale = len <= 12 ? 1 : Math.max(0.42, 12 / len);
+  const textLenScale  = len <= 12 ? 1 : Math.max(0.78, 14 / len);
+  return {
+    width:    +(1.1 * widthLenScale * labelScale).toFixed(2),
+    fontSize: +Math.max(6.5 * labelScale, 7.5 * textLenScale * labelScale).toFixed(1),
+  };
 }
 
 // Printer paper/roll presets -- width x height of ONE label, and how many
@@ -170,14 +180,19 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
  * toggled fields on/off -- the visual layout itself was hardcoded into
  * fixed slots regardless of the order chosen. This walks the saved
  * field order and lays out one row per field, merging two fields into
- * a single row only when they're a known pair (Design No/Aging, Brand/
- * Category, MRP/Size) AND sit next to each other in that order -- any
- * other order (e.g. Barcode, MRP, Product Name, Aging, Brand) just
- * stacks one field per line, in the order chosen. */
+ * a single row only when they're a known pair (Design No/Aging, MRP/
+ * Size) AND sit next to each other in that order -- any other order
+ * (e.g. Barcode, MRP, Product Name, Aging, Brand) just stacks one field
+ * per line, in the order chosen.
+ *
+ * Brand/Category deliberately are NOT a pair group (unlike Design No/
+ * Aging and MRP/Size): Brand is usually short but Category can be a full
+ * phrase (e.g. "Ladies Winter Wear"), and splitting the label's ~134px
+ * width 50/50 between them silently truncated Category with no visual
+ * cue. Each now always gets its own full-width line instead. */
 const PAIR_GROUPS = [
-  { kind: "designAging",   left: "design_no", right: "aging" },
-  { kind: "brandCategory", left: "brand",     right: "category" },
-  { kind: "price",         left: "mrp",       right: "size" },
+  { kind: "designAging", left: "design_no", right: "aging" },
+  { kind: "price",       left: "mrp",       right: "size" },
 ];
 function pairGroupFor(field) {
   return PAIR_GROUPS.find((g) => g.left === field || g.right === field) || null;
@@ -186,6 +201,7 @@ function soloKindFor(field) {
   if (field === "barcode") return "image";
   if (field === "store_name") return "banner";
   if (field === "product_name") return "hero";
+  if (field === "brand" || field === "category") return "bold";
   const group = pairGroupFor(field);
   return group ? group.kind : "extra";
 }
@@ -262,8 +278,9 @@ function LabelRowsReact({ rows, scale = 1 }) {
       }
       case "hero":
         return <div key={idx} style={{ fontSize: px(11), fontWeight: 900, color: "#000", lineHeight: 1.15, letterSpacing: "0.02em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginBottom: 1 }}>{row.value || "-"}</div>;
+      case "bold":
+        return <div key={idx} style={{ fontSize: px(8.5), fontWeight: 700, color: "#000", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginBottom: 1 }}>{row.value}</div>;
       case "designAging":
-      case "brandCategory":
         return (
           <div key={idx} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexShrink: 0, marginBottom: 1, overflow: "hidden" }}>
             <span style={{ fontSize: px(8.5), fontWeight: 700, color: "#000", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
@@ -323,8 +340,9 @@ function renderRowHTML(row, scale) {
       return `<div style="font-size:${px(7)}px;font-weight:900;text-align:center;text-transform:uppercase;letter-spacing:0.05em;border-bottom:0.8px solid #000;padding-bottom:1px;margin-bottom:${px(2)}px;flex-shrink:0;">${row.value}</div>`;
     case "hero":
       return `<div style="font-size:${px(11)}px;font-weight:900;color:#000;line-height:1.15;letter-spacing:0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;margin-bottom:1px;">${row.value || "—"}</div>`;
-    case "designAging":
-    case "brandCategory": {
+    case "bold":
+      return `<div style="font-size:${px(8.5)}px;font-weight:700;color:#000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;margin-bottom:1px;">${row.value}</div>`;
+    case "designAging": {
       const left  = row.pair ? (row.leftVal || "—") : (row.isRightSlot ? "" : row.value);
       const right = row.pair ? row.rightVal : (row.isRightSlot ? row.value : "");
       return `<div style="display:flex;justify-content:space-between;align-items:baseline;flex-shrink:0;margin-bottom:1px;overflow:hidden;">
