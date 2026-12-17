@@ -62,10 +62,10 @@ function toAging(dateStr = "") {
 function barcodeSizingFor(value = "", labelScale = 1) {
   const len = value.length || 1;
   const widthLenScale = len <= 12 ? 1 : Math.max(0.42, 12 / len);
-  const textLenScale  = len <= 12 ? 1 : Math.max(0.78, 14 / len);
+  const textLenScale  = len <= 12 ? 1 : Math.max(0.85, 14 / len);
   return {
     width:    +(1.1 * widthLenScale * labelScale).toFixed(2),
-    fontSize: +Math.max(6.5 * labelScale, 7.5 * textLenScale * labelScale).toFixed(1),
+    fontSize: +Math.max(9 * labelScale, 10 * textLenScale * labelScale).toFixed(1),
   };
 }
 
