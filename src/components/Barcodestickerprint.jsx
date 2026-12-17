@@ -121,12 +121,17 @@ function labelFields(item) {
     product,
     designNo,
     aging:    item.aging || toAging(item.grn_date || ""),
-    brand:    (item.brand || item.vendor_name || "").toUpperCase().slice(0, 16),
-    vendor:   (item.vendor_name || "").toUpperCase().slice(0, 16),
-    division: (item.division || "").toUpperCase().slice(0, 16),
-    section:  (item.section || "").toUpperCase().slice(0, 16),
-    department: (item.department || "").toUpperCase().slice(0, 16),
-    category: (item.section || item.department || "").toUpperCase().slice(0, 16),
+    // Brand and Category each now get their own full-width line (see
+    // "bold" kind below) instead of splitting one line 50/50, so there's
+    // real room for a longer value -- cap generously here and let the
+    // row's own CSS ellipsis (not a silent mid-word cut) handle anything
+    // that's still too long for the physical label.
+    brand:    (item.brand || item.vendor_name || "").toUpperCase().slice(0, 28),
+    vendor:   (item.vendor_name || "").toUpperCase().slice(0, 28),
+    division: (item.division || "").toUpperCase().slice(0, 28),
+    section:  (item.section || "").toUpperCase().slice(0, 28),
+    department: (item.department || "").toUpperCase().slice(0, 28),
+    category: (item.section || item.department || "").toUpperCase().slice(0, 28),
     mrp:      item.mrp || item.rate || 0,
     size:     formatSize(item.size_label || item.size || ""),
     color:    (item.color || "").toUpperCase().slice(0, 12),
