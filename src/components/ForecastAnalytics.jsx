@@ -1943,6 +1943,42 @@ function RestockAlertsView() {
   );
   const summary = data?.summary || {};
 
+  const exportCsv = () => {
+    if (!visibleRows.length) return;
+    const headers = ["Design No.", "Size", "Name", "Units sold", "Stock left", "Weeks cover", "Status"];
+    const values = visibleRows.map((row) => [
+      row.design_no, row.size, row.name, row.qty_sold, row.stock_left,
+      row.weeks_cover == null ? "" : row.weeks_cover, RESTOCK_STATUS_STYLE[row.status]?.label || row.status,
+    ]);
+    const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+    const csv = [headers, ...values].map((row) => row.map(escape).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = `raphaaa-restock-alerts_${days}d_${new Date().toISOString().slice(0, 10)}.csv`; link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportPdf = () => {
+    if (!visibleRows.length) return;
+    const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+    doc.setFontSize(14);
+    doc.text("Restock Alerts — by Design No. and size", 40, 40);
+    doc.setFontSize(10);
+    doc.text(`Window: last ${days} days  |  Generated: ${new Date().toLocaleString("en-IN")}`, 40, 58);
+    doc.text(`Reorder now: ${summary.reorder_now ?? 0}  |  Watch: ${summary.watch ?? 0}  |  OK: ${summary.ok ?? 0}  |  Units sold: ${summary.total_qty_sold ?? 0}`, 40, 72);
+    autoTable(doc, {
+      startY: 86,
+      head: [["Design No.", "Size", "Name", "Sold", "Stock left", "Weeks cover", "Status"]],
+      body: visibleRows.map((row) => [
+        row.design_no, row.size || "—", row.name, row.qty_sold, row.stock_left,
+        row.weeks_cover == null ? "—" : row.weeks_cover, RESTOCK_STATUS_STYLE[row.status]?.label || row.status,
+      ]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [49, 46, 129], textColor: [255, 255, 255] },
+    });
+    doc.save(`raphaaa-restock-alerts_${days}d_${new Date().toISOString().slice(0, 10)}.pdf`);
+  };
+
   return (
     <div className="space-y-5">
       <ErrorBanner message={error} />
@@ -1964,6 +2000,8 @@ function RestockAlertsView() {
                 <option value="all">Everything</option>
               </select>
             </label>
+            <button onClick={exportCsv} disabled={!visibleRows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />Export Excel</button>
+            <button onClick={exportPdf} disabled={!visibleRows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />Export PDF</button>
             <button onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"><RefreshCw size={14} />{loading ? "Calculating…" : "Recalculate"}</button>
           </div>
         </div>
