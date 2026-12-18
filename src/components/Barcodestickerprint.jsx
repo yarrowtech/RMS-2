@@ -147,7 +147,6 @@ function labelFields(item) {
 function BarcodeImage({ value, height = 36, scale = 1 }) {
   const ref = useRef(null);
   const { width } = barcodeSizingFor(value || "", scale);
-  const textSize = barcodeTextSizeFor(value || "", scale);
   // The external JsBarcode script loads async -- whichever label instance
   // happens to mount before it finishes loading used to see
   // `window.JsBarcode` as undefined, bail out of its effect, and never
@@ -173,25 +172,16 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
         format:"CODE128", width, height, margin: 0, marginLeft: width * 16, marginRight: width * 16, displayValue:false,
         lineColor:"#000", background:"#fff",
       });
-      // JsBarcode writes fixed-px width/height attributes, not a viewBox, so
-      // the style="width:100%" below never actually scaled the bars to fill
-      // the label -- a short/scaled-down barcode just left dead space on the
-      // right instead of stretching edge-to-edge. Giving it a viewBox lets
-      // the percentage width scale the real content instead of clipping it.
-      const w = ref.current.getAttribute("width");
-      const h = ref.current.getAttribute("height");
-      if (w && h) {
-        ref.current.setAttribute("viewBox", `0 0 ${w} ${h}`);
-        ref.current.removeAttribute("width");
-        ref.current.removeAttribute("height");
-      }
+      // JsBarcode creates a valid numeric viewBox but replaces the SVG's
+      // entire inline style. Restore the sizing after rendering; using its
+      // width/height attributes (which include "px") as a viewBox is invalid.
+      ref.current.removeAttribute("width");
+      ref.current.removeAttribute("height");
+      Object.assign(ref.current.style, { width: "100%", height: `${height}px`, display: "block" });
     } catch { if (ref.current) ref.current.innerHTML = ""; }
   }, [value, height, width, jsBarcodeReady]);
   return (
-    <>
-      <svg ref={ref} preserveAspectRatio="none" style={{ width:"100%", height, display:"block" }} />
-      {value && <div style={{ fontSize: textSize, fontWeight: 700, fontFamily: "Arial, sans-serif", color: "#000", textAlign: "center", overflowWrap: "anywhere", marginTop: 2, lineHeight: 1.1 }}>{value}</div>}
-    </>
+    <svg ref={ref} preserveAspectRatio="none" style={{ width:"100%", height, display:"block" }} />
   );
 }
 
@@ -306,10 +296,10 @@ const WORST_CASE_PROBE_ITEM = {
 // `onMeasured` only triggers a state update in the parent when the
 // value genuinely changes, so this converges after 1-2 renders instead
 // of looping.
-function ContentFitProbe({ templateFields, lw, baselineScale, onMeasured, barcode }) {
+function ContentFitProbe({ templateFields, lw, baselineScale, onMeasured, item, storeName }) {
   const ref = useRef(null);
-  const v = labelFields({ ...WORST_CASE_PROBE_ITEM, barcode: barcode || WORST_CASE_PROBE_ITEM.barcode });
-  const rows = buildLabelRows(templateFields, v, "SAMPLE STORE");
+  const v = labelFields(item || WORST_CASE_PROBE_ITEM);
+  const rows = buildLabelRows(templateFields, v, storeName ? storeName.toUpperCase() : "");
   useLayoutEffect(() => {
     if (ref.current) onMeasured(ref.current.scrollHeight);
   });
@@ -339,7 +329,7 @@ function LabelRowsReact({ rows, scale = 1 }) {
           <React.Fragment key={idx}>
             <div style={{ flexShrink: 0 }}>
               {row.bc
-                ? <BarcodeImage value={row.bc} height={bcHeight} scale={scale} />
+                ? <><BarcodeImage value={row.bc} height={bcHeight} scale={scale} /><div style={{ display: "block", width: "100%", fontSize: barcodeTextSizeFor(row.bc, scale), fontWeight: 700, fontFamily: "Arial, sans-serif", color: "#000", textAlign: "center", overflowWrap: "anywhere", marginTop: 2, lineHeight: 1.1 }}>{row.bc}</div></>
                 : <div style={{ height: bcHeight, border: "1px dashed #ccc", display: "flex", alignItems: "center", justifyContent: "center", fontSize: px(7), color: "#aaa" }}>No barcode</div>}
             </div>
             <div style={{ height: "0.8px", background: "#000", margin: `${px(2)}px 0`, flexShrink: 0 }} />
@@ -401,7 +391,7 @@ function LabelContent({ item, storeName, templateFields, lw, lh, scale }) {
   return (
     <div style={{
       width: lw, height: lh,
-      display: "flex", flexDirection: "column",
+      display: "flex", flexDirection: "column", justifyContent: "center",
       padding: `${padV.toFixed(1)}px ${padH.toFixed(1)}px`,
       boxSizing: "border-box",
       background: "#fff",
@@ -467,7 +457,7 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
     // measured per label, so every label in the batch prints at the same
     // size instead of varying by which optional fields happen to be
     // populated on any one item.
-    return `<div style="width:${lw}px;height:${lh}px;display:flex;flex-direction:column;padding:${(3*scale).toFixed(1)}px ${(5*scale).toFixed(1)}px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">${bodyHTML}</div>`;
+    return `<div style="width:${lw}px;height:${lh}px;display:flex;flex-direction:column;justify-content:center;padding:${(3*scale).toFixed(1)}px ${(5*scale).toFixed(1)}px;box-sizing:border-box;background:#fff;font-family:Arial,sans-serif;overflow:hidden;">${bodyHTML}</div>`;
   }
 
   // Group items into physical rows on the roll -- 2 side by side if the
@@ -510,7 +500,7 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
     // (written directly into the HTML by renderImageRowHTML), not baked
     // into this SVG, so it isn't subject to the viewBox stretch below.
     // Use the same quiet zones and fixed height as the preview.
-    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,${JSON.stringify(bc).replace(/</g, "\\u003c")},{format:"CODE128",width:${width},height:${bcHeight},margin:0,marginLeft:${bcMargin},marginRight:${bcMargin},displayValue:false,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
+    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,${JSON.stringify(bc).replace(/</g, "\\u003c")},{format:"CODE128",width:${width},height:${bcHeight},margin:0,marginLeft:${bcMargin},marginRight:${bcMargin},displayValue:false,lineColor:"#000",background:"#fff"});e.removeAttribute("width");e.removeAttribute("height");e.style.width="100%";e.style.height="${bcHeight}px";e.style.display="block";}}catch(ex){}`;
   }).join("\n");
 
   const rollWmm = Math.round(rollW / 96 * 25.4);
@@ -624,6 +614,10 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
   // as an all-numeric code. At 203 dpi a module below 0.25 mm is less
   // than two printer dots and can become unreadable on thermal labels.
   const longestBarcodeValue = items.reduce((longest, item) => String(item.barcode || "").length > longest.length ? String(item.barcode) : longest, "");
+  const probeItem = items.reduce((largest, item) => {
+    const score = (entry) => buildLabelRows(templateFields, labelFields(entry), stName).length * 1000 + String(entry.barcode || "").length;
+    return !largest || score(item) > score(largest) ? item : largest;
+  }, null);
   const longestBarcode = longestBarcodeValue.length;
   const requiredModules = 11 * (longestBarcode + 2) + 13 + 32;
   const usableWidthMm = (lw - 10 * scale) / 96 * 25.4;
@@ -642,7 +636,7 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
 
   return ReactDOM.createPortal(
     <>
-      <ContentFitProbe templateFields={templateFields} lw={lw} baselineScale={paperScale} onMeasured={handleProbeMeasured} barcode={longestBarcodeValue} />
+      <ContentFitProbe templateFields={templateFields} lw={lw} baselineScale={paperScale} onMeasured={handleProbeMeasured} item={probeItem} storeName={stName} />
       <div onClick={onClose} style={{ position:"fixed", inset:0, zIndex:99998, background:"rgba(10,14,22,0.7)", backdropFilter:"blur(6px)", transition:"opacity .2s", opacity:visible?1:0 }} />
       <div onClick={e=>e.stopPropagation()} style={{
         position:"fixed", top:"50%", left:"50%",
