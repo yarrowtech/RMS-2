@@ -172,18 +172,12 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
         format:"CODE128", width, height, margin: 0, marginLeft: width * 16, marginRight: width * 16, displayValue:false,
         lineColor:"#000", background:"#fff",
       });
-      // JsBarcode writes fixed-px width/height attributes, not a viewBox, so
-      // the style="width:100%" below never actually scaled the bars to fill
-      // the label -- a short/scaled-down barcode just left dead space on the
-      // right instead of stretching edge-to-edge. Giving it a viewBox lets
-      // the percentage width scale the real content instead of clipping it.
-      const w = ref.current.getAttribute("width");
-      const h = ref.current.getAttribute("height");
-      if (w && h) {
-        ref.current.setAttribute("viewBox", `0 0 ${w} ${h}`);
-        ref.current.removeAttribute("width");
-        ref.current.removeAttribute("height");
-      }
+      // JsBarcode creates a valid numeric viewBox but replaces the SVG's
+      // entire inline style. Restore the sizing after rendering; using its
+      // width/height attributes (which include "px") as a viewBox is invalid.
+      ref.current.removeAttribute("width");
+      ref.current.removeAttribute("height");
+      Object.assign(ref.current.style, { width: "100%", height: `${height}px`, display: "block" });
     } catch { if (ref.current) ref.current.innerHTML = ""; }
   }, [value, height, width, jsBarcodeReady]);
   return (
@@ -506,7 +500,7 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
     // (written directly into the HTML by renderImageRowHTML), not baked
     // into this SVG, so it isn't subject to the viewBox stretch below.
     // Use the same quiet zones and fixed height as the preview.
-    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,${JSON.stringify(bc).replace(/</g, "\\u003c")},{format:"CODE128",width:${width},height:${bcHeight},margin:0,marginLeft:${bcMargin},marginRight:${bcMargin},displayValue:false,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
+    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,${JSON.stringify(bc).replace(/</g, "\\u003c")},{format:"CODE128",width:${width},height:${bcHeight},margin:0,marginLeft:${bcMargin},marginRight:${bcMargin},displayValue:false,lineColor:"#000",background:"#fff"});e.removeAttribute("width");e.removeAttribute("height");e.style.width="100%";e.style.height="${bcHeight}px";e.style.display="block";}}catch(ex){}`;
   }).join("\n");
 
   const rollWmm = Math.round(rollW / 96 * 25.4);
