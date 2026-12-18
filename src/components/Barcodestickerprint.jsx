@@ -166,16 +166,11 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
       // comment), sized independently instead of being baked into this
       // SVG and stretched along with the bars.
       //
-      // margin must NOT be 0: a scanner needs a blank "quiet zone" on
-      // either side of the bars to even detect where the barcode starts
-      // and ends (CODE128/every 1D format requires roughly 10x the
-      // narrowest bar's width). Since the bars then get stretched to
-      // fill the label edge-to-edge (see the viewBox note below), this
-      // margin needs to be drawn INSIDE JsBarcode's own SVG so it scales
-      // proportionally along with the bars, instead of relying on the
-      // label's generic text padding to (not) provide it.
+      // Keep a quiet zone within the SVG, even when it is scaled to fit.
+      // Fixed SVG height prevents long alphanumeric codes from pushing
+      // the barcode text or bars beyond the bottom of the label.
       window.JsBarcode(ref.current, value, {
-        format:"CODE128", width, height, margin: Math.max(6, width * 10), displayValue:false,
+        format:"CODE128", width, height, margin: 0, marginLeft: width * 16, marginRight: width * 16, displayValue:false,
         lineColor:"#000", background:"#fff",
       });
       // JsBarcode writes fixed-px width/height attributes, not a viewBox, so
@@ -194,7 +189,7 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
   }, [value, height, width, jsBarcodeReady]);
   return (
     <>
-      <svg ref={ref} style={{ width:"100%", height:"auto", display:"block" }} />
+      <svg ref={ref} preserveAspectRatio="none" style={{ width:"100%", height, display:"block" }} />
       {value && <div style={{ fontSize: textSize, fontWeight: 700, fontFamily: "Arial, sans-serif", color: "#000", textAlign: "center", letterSpacing: "0.03em", marginTop: 1, lineHeight: 1 }}>{value}</div>}
     </>
   );
@@ -454,7 +449,7 @@ function renderImageRowHTML(row, svgId, scale = 1) {
   const bcHeight = Math.round(36 * scale);
   const textSize = barcodeTextSizeFor(row.bc || "", scale);
   const barcodeEl = row.bc
-    ? `<svg id="${svgId}" data-bc="${row.bc}" style="width:100%;height:auto;display:block;"></svg><div style="font-size:${textSize}px;font-weight:700;font-family:Arial,sans-serif;color:#000;text-align:center;letter-spacing:0.03em;margin-top:1px;line-height:1;">${row.bc}</div>`
+    ? `<svg id="${svgId}" preserveAspectRatio="none" style="width:100%;height:${bcHeight}px;display:block;"></svg><div style="font-size:${textSize}px;font-weight:700;font-family:Arial,sans-serif;color:#000;text-align:center;letter-spacing:0.03em;margin-top:1px;line-height:1;">${row.bc}</div>`
     : `<div style="height:${bcHeight}px;border:1px dashed #ccc;display:flex;align-items:center;justify-content:center;font-size:${(7*scale).toFixed(1)}px;color:#aaa;">No barcode</div>`;
   return `<div style="flex-shrink:0;">${barcodeEl}</div><div style="height:0.8px;background:#000;margin:${(2*scale).toFixed(1)}px 0;flex-shrink:0;"></div>`;
 }
@@ -509,14 +504,12 @@ function buildPrintHTML(printItems, storeName, jsUrl, templateFields, paper) {
     if (!bc) return "";
     const { width } = barcodeSizingFor(bc, scale);
     const bcHeight = Math.round(36 * scale);
-    const bcMargin = Math.max(6, width * 10);
+    const bcMargin = width * 16;
     // displayValue:false -- the number is its own plain-text element
     // (written directly into the HTML by renderImageRowHTML), not baked
     // into this SVG, so it isn't subject to the viewBox stretch below.
-    // margin must NOT be 0 -- see BarcodeImage's comment on why a
-    // scanner needs a real quiet zone drawn inside the barcode's own
-    // SVG, not left to the label's generic padding.
-    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,"${bc}",{format:"CODE128",width:${width},height:${bcHeight},margin:${bcMargin},displayValue:false,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
+    // Use the same quiet zones and fixed height as the preview.
+    return `try{var e=document.getElementById("${id}");if(e){JsBarcode(e,${JSON.stringify(bc).replace(/</g, "\\u003c")},{format:"CODE128",width:${width},height:${bcHeight},margin:0,marginLeft:${bcMargin},marginRight:${bcMargin},displayValue:false,lineColor:"#000",background:"#fff"});var w=e.getAttribute("width"),h=e.getAttribute("height");if(w&&h){e.setAttribute("viewBox","0 0 "+w+" "+h);e.removeAttribute("width");e.removeAttribute("height");}}}catch(ex){}`;
   }).join("\n");
 
   const rollWmm = Math.round(rollW / 96 * 25.4);
