@@ -190,7 +190,7 @@ function BarcodeImage({ value, height = 36, scale = 1 }) {
   return (
     <>
       <svg ref={ref} preserveAspectRatio="none" style={{ width:"100%", height, display:"block" }} />
-      {value && <div style={{ fontSize: textSize, fontWeight: 700, fontFamily: "Arial, sans-serif", color: "#000", textAlign: "center", letterSpacing: "0.03em", marginTop: 1, lineHeight: 1 }}>{value}</div>}
+      {value && <div style={{ fontSize: textSize, fontWeight: 700, fontFamily: "Arial, sans-serif", color: "#000", textAlign: "center", overflowWrap: "anywhere", marginTop: 2, lineHeight: 1.1 }}>{value}</div>}
     </>
   );
 }
@@ -306,9 +306,9 @@ const WORST_CASE_PROBE_ITEM = {
 // `onMeasured` only triggers a state update in the parent when the
 // value genuinely changes, so this converges after 1-2 renders instead
 // of looping.
-function ContentFitProbe({ templateFields, lw, baselineScale, onMeasured }) {
+function ContentFitProbe({ templateFields, lw, baselineScale, onMeasured, barcode }) {
   const ref = useRef(null);
-  const v = labelFields(WORST_CASE_PROBE_ITEM);
+  const v = labelFields({ ...WORST_CASE_PROBE_ITEM, barcode: barcode || WORST_CASE_PROBE_ITEM.barcode });
   const rows = buildLabelRows(templateFields, v, "SAMPLE STORE");
   useLayoutEffect(() => {
     if (ref.current) onMeasured(ref.current.scrollHeight);
@@ -448,8 +448,9 @@ function renderRowHTML(row, scale) {
 function renderImageRowHTML(row, svgId, scale = 1) {
   const bcHeight = Math.round(36 * scale);
   const textSize = barcodeTextSizeFor(row.bc || "", scale);
+  const barcodeText = String(row.bc || "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
   const barcodeEl = row.bc
-    ? `<svg id="${svgId}" preserveAspectRatio="none" style="width:100%;height:${bcHeight}px;display:block;"></svg><div style="font-size:${textSize}px;font-weight:700;font-family:Arial,sans-serif;color:#000;text-align:center;letter-spacing:0.03em;margin-top:1px;line-height:1;">${row.bc}</div>`
+    ? `<svg id="${svgId}" preserveAspectRatio="none" style="width:100%;height:${bcHeight}px;display:block;"></svg><div style="font-size:${textSize}px;font-weight:700;font-family:Arial,sans-serif;color:#000;text-align:center;overflow-wrap:anywhere;margin-top:2px;line-height:1.1;">${barcodeText}</div>`
     : `<div style="height:${bcHeight}px;border:1px dashed #ccc;display:flex;align-items:center;justify-content:center;font-size:${(7*scale).toFixed(1)}px;color:#aaa;">No barcode</div>`;
   return `<div style="flex-shrink:0;">${barcodeEl}</div><div style="height:0.8px;background:#000;margin:${(2*scale).toFixed(1)}px 0;flex-shrink:0;"></div>`;
 }
@@ -617,6 +618,18 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
   const totalRows = Math.ceil(printItems.length / perPagePreview);
   const preview   = showAll ? printItems : printItems.slice(0, 8);
 
+  // Code 128 can use up to 11 modules per character, plus start,
+  // checksum, stop and the two 16-module quiet zones. Use this upper
+  // bound so an alphanumeric variant code isn't assumed to be as compact
+  // as an all-numeric code. At 203 dpi a module below 0.25 mm is less
+  // than two printer dots and can become unreadable on thermal labels.
+  const longestBarcodeValue = items.reduce((longest, item) => String(item.barcode || "").length > longest.length ? String(item.barcode) : longest, "");
+  const longestBarcode = longestBarcodeValue.length;
+  const requiredModules = 11 * (longestBarcode + 2) + 13 + 32;
+  const usableWidthMm = (lw - 10 * scale) / 96 * 25.4;
+  const recommendedWidthMm = Math.ceil(requiredModules * 0.25 + 10 * scale / 96 * 25.4);
+  const barcodeTooDense = longestBarcode > 0 && usableWidthMm / requiredModules < 0.25;
+
   const handlePrint = useCallback(() => {
     const jsUrl = "https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js";
     const html  = buildPrintHTML(printItems, stName, jsUrl, templateFields, paper);
@@ -629,7 +642,7 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
 
   return ReactDOM.createPortal(
     <>
-      <ContentFitProbe templateFields={templateFields} lw={lw} baselineScale={paperScale} onMeasured={handleProbeMeasured} />
+      <ContentFitProbe templateFields={templateFields} lw={lw} baselineScale={paperScale} onMeasured={handleProbeMeasured} barcode={longestBarcodeValue} />
       <div onClick={onClose} style={{ position:"fixed", inset:0, zIndex:99998, background:"rgba(10,14,22,0.7)", backdropFilter:"blur(6px)", transition:"opacity .2s", opacity:visible?1:0 }} />
       <div onClick={e=>e.stopPropagation()} style={{
         position:"fixed", top:"50%", left:"50%",
@@ -716,6 +729,11 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
         <div style={{ flexShrink:0, padding:"8px 22px", background:"#FFFBEB", borderBottom:"1px solid #FDE68A", fontSize:11, color:"#92400E", fontWeight:600 }}>
           💡 Print dialog → Printer: <strong>ZDesigner GT800 (EPL)</strong> · Paper: <strong>{Math.round(rollW/96*25.4)}×{safePaperH}mm</strong> · Margins: <strong>None</strong> · Scale: <strong>100%</strong>
         </div>
+        {barcodeTooDense && (
+          <div role="alert" style={{ flexShrink:0, padding:"10px 22px", background:"#FEF2F2", color:"#991B1B", fontSize:12, fontWeight:700 }}>
+            This barcode may be too dense for a 203 dpi label printer. Use a label at least {recommendedWidthMm} mm wide, then print at 100% and scan a test label. The barcode value stays the same.
+          </div>
+        )}
 
         {/* Preview */}
         <div style={{ flex:1, overflowY:"auto", minHeight:0, padding:"16px 22px", background:"#F1F5F9" }}>
