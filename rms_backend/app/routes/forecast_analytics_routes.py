@@ -1663,6 +1663,91 @@ async def get_raphaaa_design_daily_sales(
     return await _design_daily_sales(ctx["tenant_id"], design_no, date_from, date_to)
 
 
+async def _compute_restock_alerts(tenant_id: str, days: int) -> dict:
+    """Per Design No. + size: real units sold in the last `days`, current
+    on-hand (central + store), and how many weeks that stock covers at the
+    recent sell rate. Flags anything already at zero stock while still
+    selling as "reorder_now", and anything under 3 weeks of cover as
+    "watch" -- the same reorder/size question a weekly buyer review asks,
+    answered directly from sales_collection instead of a gut call."""
+    product_metadata = await _raphaaa_product_metadata(tenant_id)
+    since = datetime.utcnow() - timedelta(days=days)
+
+    sold: Dict[tuple, dict] = {}
+    cursor = sales_collection.find(
+        {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}, "created_at": {"$gte": since}},
+        {"type": 1, "created_at": 1, "items": 1},
+    )
+    async for sale in cursor:
+        sign = -1.0 if sale.get("type") == "return" else 1.0
+        for item in sale.get("items") or []:
+            qty = abs(_number(item.get("qty") or item.get("quantity")))
+            if qty <= 0:
+                continue
+            barcode = str(item.get("barcode") or "").strip()
+            master = product_metadata.get(barcode) or {}
+            design_no = str(item.get("design_no") or master.get("design_no") or master.get("category1") or "").strip()
+            if not design_no:
+                continue
+            size = str(item.get("category5") or master.get("size") or master.get("category5") or "").strip()
+            name = item.get("name") or master.get("product_name") or master.get("description") or ""
+            key = (design_no, size)
+            bucket = sold.setdefault(key, {"qty": 0.0, "name": "", "barcodes": set()})
+            bucket["qty"] += sign * qty
+            if barcode:
+                bucket["barcodes"].add(barcode)
+            if name and not bucket["name"]:
+                bucket["name"] = name
+
+    stock_by_barcode: Dict[str, float] = defaultdict(float)
+    for collection in (inventory_collection, store_stock_collection):
+        async for doc in collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}):
+            bc = str(doc.get("barcode") or "").strip()
+            if bc:
+                stock_by_barcode[bc] += _number(doc.get("stockQty"))
+
+    weeks = max(days / 7.0, 1 / 7.0)
+    rows: List[dict] = []
+    for (design_no, size), bucket in sold.items():
+        qty = round(bucket["qty"], 2)
+        if qty <= 0:
+            continue
+        stock = round(sum(stock_by_barcode.get(bc, 0.0) for bc in bucket["barcodes"]), 2)
+        weekly_rate = qty / weeks
+        weeks_cover = round(stock / weekly_rate, 2) if weekly_rate > 0 else None
+        if stock <= 0:
+            row_status = "reorder_now"
+        elif weeks_cover is not None and weeks_cover < 3:
+            row_status = "watch"
+        else:
+            row_status = "ok"
+        rows.append({
+            "design_no": design_no, "size": size, "name": bucket["name"],
+            "qty_sold": qty, "stock_left": stock, "weeks_cover": weeks_cover,
+            "status": row_status,
+        })
+
+    status_order = {"reorder_now": 0, "watch": 1, "ok": 2}
+    rows.sort(key=lambda r: (status_order[r["status"]], -r["qty_sold"]))
+    summary = {
+        "reorder_now": sum(1 for r in rows if r["status"] == "reorder_now"),
+        "watch": sum(1 for r in rows if r["status"] == "watch"),
+        "ok": sum(1 for r in rows if r["status"] == "ok"),
+        "total_qty_sold": round(sum(r["qty_sold"] for r in rows), 2),
+    }
+    return {"days": days, "rows": rows, "summary": summary}
+
+
+@router.get("/design-performance/raphaaa/restock-alerts")
+async def get_raphaaa_restock_alerts(
+    days: int = Query(7, ge=1, le=90),
+    ctx: TenantCtx = Depends(_require_forecast_context),
+):
+    if not is_raphaaa_tenant(ctx["tenant_id"]):
+        raise HTTPException(status_code=404, detail="Design Performance is available only for the Raphaaa tenant.")
+    return await _compute_restock_alerts(ctx["tenant_id"], days)
+
+
 def _iso_week_key(d: datetime) -> str:
     iso = d.isocalendar()
     return f"{iso[0]}-W{iso[1]:02d}"

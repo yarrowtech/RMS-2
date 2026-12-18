@@ -1910,6 +1910,125 @@ function DesignWeeklyView() {
   );
 }
 
+const RESTOCK_STATUS_STYLE = {
+  reorder_now: { label: "Reorder now", bg: "bg-rose-50", text: "text-rose-700", border: "border-rose-200" },
+  watch: { label: "Watch", bg: "bg-amber-50", text: "text-amber-700", border: "border-amber-200" },
+  ok: { label: "OK", bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200" },
+};
+
+function RestockAlertsView() {
+  const [days, setDays] = useState(7);
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [statusFilter, setStatusFilter] = useState("alerts"); // "alerts" = reorder_now + watch only, "all" = everything
+
+  const load = useCallback(async () => {
+    setLoading(true); setError(null);
+    try {
+      setData(await faFetch(`/api/forecast-analytics/design-performance/raphaaa/restock-alerts?days=${days}`));
+    } catch (e) { setError(e.message); } finally { setLoading(false); }
+  }, [days]);
+  useEffect(() => { load(); }, [load]);
+
+  const rows = data?.rows || [];
+  const visibleRows = React.useMemo(
+    () => (statusFilter === "all" ? rows : rows.filter((r) => r.status !== "ok")),
+    [rows, statusFilter],
+  );
+  const chartRows = React.useMemo(
+    () => [...rows].sort((a, b) => b.qty_sold - a.qty_sold).slice(0, 10)
+      .map((r) => ({ label: `${(r.design_no || "").slice(0, 14)} · ${r.size || "—"}`, qty_sold: r.qty_sold })),
+    [rows],
+  );
+  const summary = data?.summary || {};
+
+  return (
+    <div className="space-y-5">
+      <ErrorBanner message={error} />
+      <div className="fa-panel p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-3xl">
+            <h4 className="text-base font-black text-slate-900">Restock alerts — by Design No. and size</h4>
+            <p className="mt-1 text-sm text-slate-600">Real units sold in the selected window, matched against current stock (central + stores) for that exact design/size, so you can see what to reorder and in what size without opening a spreadsheet. "Reorder now" means it sold recently and is already at zero stock; "Watch" means under 3 weeks of cover at the current sell rate.</p>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-xs font-bold text-slate-600">Window
+              <select value={days} onChange={(e) => setDays(Number(e.target.value))} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm">
+                {[7, 14, 30].map((value) => <option key={value} value={value}>{value === 7 ? "Last 7 days" : `Last ${value} days`}</option>)}
+              </select>
+            </label>
+            <label className="text-xs font-bold text-slate-600">Show
+              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm">
+                <option value="alerts">Reorder + Watch only</option>
+                <option value="all">Everything</option>
+              </select>
+            </label>
+            <button onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"><RefreshCw size={14} />{loading ? "Calculating…" : "Recalculate"}</button>
+          </div>
+        </div>
+      </div>
+
+      {data && <>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatTile label="Reorder now" value={summary.reorder_now?.toLocaleString("en-IN")} tone="rose" />
+          <StatTile label="Watch (under 3 weeks cover)" value={summary.watch?.toLocaleString("en-IN")} tone="amber" />
+          <StatTile label="Healthy stock" value={summary.ok?.toLocaleString("en-IN")} tone="emerald" />
+          <StatTile label={`Units sold (${days}d)`} value={summary.total_qty_sold?.toLocaleString("en-IN")} />
+        </div>
+
+        <div className="fa-panel p-5">
+          <h4 className="text-sm font-black text-slate-900">Top sellers this window</h4>
+          <p className="mt-1 text-xs text-slate-500">Top 10 design + size combinations by units sold, in the selected window.</p>
+          <div className="mt-4 h-[320px]">
+            {chartRows.length ? <ResponsiveContainer width="100%" height="100%">
+              <RechartsBarChart data={chartRows} layout="vertical" margin={{ top: 5, right: 18, left: 24, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                <XAxis type="number" allowDecimals={false} />
+                <YAxis type="category" dataKey="label" width={130} tick={{ fontSize: 10 }} />
+                <Tooltip formatter={(value) => [Number(value).toLocaleString("en-IN"), "Units sold"]} />
+                <Bar dataKey="qty_sold" name="Units sold" fill="#6366f1" radius={[0, 3, 3, 0]} />
+              </RechartsBarChart>
+            </ResponsiveContainer> : <div className="flex h-full items-center justify-center text-sm text-slate-400">No sales in this window.</div>}
+          </div>
+        </div>
+
+        <div className="fa-panel overflow-hidden p-0">
+          <div className="overflow-auto">
+            <table className="min-w-full text-xs">
+              <thead>
+                <tr>
+                  {["Design No.", "Size", "Name", "Sold", "Stock left", "Weeks cover", "Status"].map((h) => (
+                    <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visibleRows.length ? visibleRows.map((row) => {
+                  const style = RESTOCK_STATUS_STYLE[row.status] || RESTOCK_STATUS_STYLE.ok;
+                  return (
+                    <tr key={`${row.design_no}__${row.size}`}>
+                      <td className="px-3 py-2 font-bold text-slate-900">{row.design_no}</td>
+                      <td className="px-3 py-2 font-semibold text-slate-700">{row.size || "—"}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.name}</td>
+                      <td className="px-3 py-2 font-semibold text-slate-800">{row.qty_sold.toLocaleString("en-IN")}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.stock_left.toLocaleString("en-IN")}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.weeks_cover == null ? "—" : row.weeks_cover}</td>
+                      <td className="px-3 py-2">
+                        <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${style.bg} ${style.text} ${style.border}`}>{style.label}</span>
+                      </td>
+                    </tr>
+                  );
+                }) : <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-400">No rows match this filter.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </>}
+    </div>
+  );
+}
+
 function DesignPerformanceView() {
   const [innerTab, setInnerTab] = useState("yearly");
   const [historyYears, setHistoryYears] = useState(2);
@@ -1981,9 +2100,11 @@ function DesignPerformanceView() {
       <div className="flex gap-1 rounded-xl bg-slate-100 p-1 w-max">
         <button type="button" onClick={() => setInnerTab("yearly")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "yearly" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>By Financial Year</button>
         <button type="button" onClick={() => setInnerTab("weekly")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "weekly" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>Weekly Trend</button>
+        <button type="button" onClick={() => setInnerTab("restock")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "restock" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>Restock Alerts</button>
       </div>
       {innerTab === "weekly" && <DesignWeeklyView />}
-      {innerTab !== "weekly" && <>
+      {innerTab === "restock" && <RestockAlertsView />}
+      {innerTab === "yearly" && <>
       <ErrorBanner message={error} />
       {dailyDesign && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setDailyDesign(null)}>
