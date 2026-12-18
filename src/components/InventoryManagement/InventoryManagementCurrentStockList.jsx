@@ -935,10 +935,11 @@ import {
   FaSyncAlt, FaChevronDown, FaWarehouse, FaTimes, FaTag,
   FaStore, FaUserTie, FaTrashAlt, FaClipboardList, FaEdit,
   FaPrint, FaExclamationTriangle, FaPlus, FaSlidersH, FaFileImport, FaDownload,
-  FaTags,
+  FaTags, FaCamera,
 } from "react-icons/fa";
 import QuickFillPanel from "../Quickfillpanel";
 import BarcodeStickerPrint from "../Barcodestickerprint.jsx";
+import BarcodeScanModal from "../common/BarcodeScanModal";
 import ReactDOM from "react-dom";
 import InventoryProductForm from "./Inventoryproductform.jsx";
 import SplitProductModal from "./Splitproductmodal.jsx";
@@ -1691,6 +1692,7 @@ export default function InventoryCurrentStockList() {
   const [department,   setDepartment]   = useState("");
   const [search,       setSearch]       = useState("");
   const [searchQuery,  setSearchQuery]  = useState("");
+  const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const [sourceFilter, setSourceFilter] = useState("all");
   const [vendorFilter, setVendorFilter] = useState("");
   const [needsFixOnly, setNeedsFixOnly] = useState(false);
@@ -2178,6 +2180,11 @@ export default function InventoryCurrentStockList() {
 
   return (
     <>
+      {cameraScanOpen && <BarcodeScanModal
+        title="Scan barcode to search stock"
+        onDetected={(code) => { setSearch(code); setCameraScanOpen(false); }}
+        onClose={() => setCameraScanOpen(false)}
+      />}
       <ProductDetailModal
         row={selectedRow}
         onClose={() => setSelectedRow(null)}
@@ -2344,9 +2351,10 @@ export default function InventoryCurrentStockList() {
                 <div className="flex items-center gap-2 bg-slate-50 rounded-xl px-3 border border-slate-200 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-100 transition-all">
                   <FaSearch className="text-slate-400 shrink-0 text-xs" />
                   <input type="text" placeholder="Barcode / SKU / Product / Vendor / GRN"
-                    className="bg-transparent outline-none py-2 w-full text-sm"
+                    className="bg-transparent outline-none py-2 w-full min-w-0 text-sm"
                     value={search} onChange={e => setSearch(e.target.value)} />
                   {search && <button onClick={() => setSearch("")} className="text-slate-400 hover:text-slate-600 text-xs">✕</button>}
+                  <button type="button" onClick={() => setCameraScanOpen(true)} aria-label="Scan barcode with camera" title="Scan barcode with camera" className="shrink-0 rounded-md p-1.5 text-indigo-600 hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-indigo-600"><FaCamera /></button>
                 </div>
               </div>
               <div className="sm:col-span-2 lg:col-span-2">
