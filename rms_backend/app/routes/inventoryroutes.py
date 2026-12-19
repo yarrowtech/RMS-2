@@ -21,18 +21,28 @@ BARCODE_LABEL_FIELDS = {
 }
 
 
-def _grn_date_for(grn_date_map: dict, bc: str) -> str:
-    """GRN items are posted against the PRODUCT's base barcode (e.g.
-    "R5832568"), but inventory_collection/current-stock rows are keyed by
-    the full variant barcode (e.g. "R5832568-XL-MULTI") -- so a direct
-    grn_date_map.get(bc) lookup always misses for any variant product,
-    leaving GRN aging blank on its label/report even though the GRN date
-    is known. Fall back to the barcode's base (before its first "-") when
-    the variant-level barcode isn't found directly."""
+def _grn_date_for(grn_date_map: dict, bc: str, design_no_date_map: dict | None = None, design_no: str = "") -> str:
+    """GRN items used to be posted against a PRODUCT's base barcode (e.g.
+    "R5832568") while inventory_collection/current-stock rows are keyed by
+    the full variant barcode -- older variant barcodes were literally
+    "{base}-{size}-{color}" text, so stripping everything after the first
+    "-" recovered the base and found the GRN date. New variant barcodes are
+    short, independent, random codes (not derived from the base barcode at
+    all -- see generate_tenant_barcode in utils.py, used after the
+    "BASE-SIZE-COLOR" scheme turned out to be unscannable on 38mm thermal
+    labels), so that split no longer has anything to recover for NEW
+    variants. Falling back to design_no instead -- a GRN item and the
+    variant row it created always share the same design_no regardless of
+    barcode scheme -- covers both old and new variants without caring which
+    barcode format a given row happens to use."""
     if bc in grn_date_map:
         return grn_date_map[bc]
     base = bc.split("-", 1)[0]
-    return grn_date_map.get(base, "") if base != bc else ""
+    if base != bc and base in grn_date_map:
+        return grn_date_map[base]
+    if design_no_date_map and design_no:
+        return design_no_date_map.get(design_no, "")
+    return ""
 
 
 def _label_template(document: dict | None) -> dict:
@@ -447,11 +457,14 @@ async def get_current_stock(
     tenant_id = ctx["tenant_id"]
     product_master = await build_product_master(tenant_id)
 
-    # ── Build GRN date map (barcode → most recent grnDate) ──────────────────
+    # ── Build GRN date map (barcode → most recent grnDate), plus a design_no
+    # fallback map for variants whose barcode doesn't match the GRN item's
+    # barcode at all (see _grn_date_for) ──────────────────────────────────────
     grn_date_map: dict = {}
+    design_no_date_map: dict = {}
     async for grn in grn_collection.find(
         {"status": "Posted", "tenant_id": tenant_id},
-        {"grnDate": 1, "items.barcode": 1, "_id": 0}
+        {"grnDate": 1, "items.barcode": 1, "items.design_no": 1, "_id": 0}
     ):
         grn_date = (grn.get("grnDate") or "")[:10]
         if not grn_date:
@@ -462,6 +475,11 @@ async def get_current_stock(
                 existing = grn_date_map.get(bc, "")
                 if grn_date > existing:
                     grn_date_map[bc] = grn_date
+            dno = (item.get("design_no") or "").strip()
+            if dno:
+                existing = design_no_date_map.get(dno, "")
+                if grn_date > existing:
+                    design_no_date_map[dno] = grn_date
 
     # ── Read inventory_collection ────────────────────────────────────────────
     stock_map = {}
@@ -482,7 +500,7 @@ async def get_current_stock(
                 "source":      doc.get("source", ""),
                 "vendor_name": doc.get("vendor_name", ""),
                 "grn_no":      doc.get("grn_no", ""),
-                "grn_date":    _grn_date_for(grn_date_map, bc),
+                "grn_date":    _grn_date_for(grn_date_map, bc, design_no_date_map, product_master.get(bc, {}).get("design_no", "")),
                 "is_walkin":   doc.get("is_walkin", False),
             }
 
@@ -509,7 +527,7 @@ async def get_current_stock(
         vendor_name = pm.get("vendor_name") or stk.get("vendor_name", "")
         vendor_id   = pm.get("vendor_id", "")
         row_grn_no  = pm.get("grn_no") or stk.get("grn_no", "")
-        grn_date    = stk.get("grn_date", "") or _grn_date_for(grn_date_map, bc)
+        grn_date    = stk.get("grn_date", "") or _grn_date_for(grn_date_map, bc, design_no_date_map, pm.get("design_no", ""))
 
         row = {
             "id":          pm.get("product_id", ""),
@@ -2174,9 +2192,10 @@ async def get_item_aging(
     product_master = await build_product_master(tenant_id)
 
     grn_date_map: dict = {}
+    design_no_date_map: dict = {}
     async for grn in grn_collection.find(
         {"status": "Posted", "tenant_id": tenant_id},
-        {"grnDate": 1, "items.barcode": 1, "_id": 0}
+        {"grnDate": 1, "items.barcode": 1, "items.design_no": 1, "_id": 0}
     ):
         grn_date = (grn.get("grnDate") or "")[:10]
         if not grn_date:
@@ -2187,6 +2206,11 @@ async def get_item_aging(
                 existing = grn_date_map.get(bc, "")
                 if grn_date > existing:
                     grn_date_map[bc] = grn_date
+            dno = (item.get("design_no") or "").strip()
+            if dno:
+                existing = design_no_date_map.get(dno, "")
+                if grn_date > existing:
+                    design_no_date_map[dno] = grn_date
 
     category6_date_map = await _category6_receipt_date_map(tenant_id)
 
@@ -2204,7 +2228,7 @@ async def get_item_aging(
         rate = float(doc.get("rate", 0) or 0) or pm.get("cost_price", 0)
 
         source = "grn"
-        received_date = _grn_date_for(grn_date_map, bc)
+        received_date = _grn_date_for(grn_date_map, bc, design_no_date_map, pm.get("design_no", ""))
         if not received_date:
             received_date = category6_date_map.get(bc, "")
             if received_date:

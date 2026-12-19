@@ -632,21 +632,6 @@ async def _sync_to_inventory(doc: dict, product_id: str, tenant_id: str):
             upsert=True,
         )
 
-def _slug(s, n: int = 5) -> str:
-    """Uppercase alphanumeric slice, used to build readable variant barcodes."""
-    return "".join(ch for ch in str(s or "").upper() if ch.isalnum())[:n]
-
-
-def _gen_variant_barcode(design_no: str, *parts) -> str:
-    """
-    Design-based variant barcode, e.g. 'KRT-001-M-WHT'.
-    Empty parts are skipped, so a size-only variant becomes 'KRT-001-M'.
-    """
-    base = (design_no or "").strip().upper()
-    suffix = "-".join(_slug(p) for p in parts if p and str(p).strip())
-    return f"{base}-{suffix}" if suffix else base
-
-
 def _is_real_manufacturer_barcode(bc: str) -> bool:
     """
     A pure 8-13 digit numeric code is treated as a real (FMCG/EAN/UPC) barcode
@@ -710,10 +695,15 @@ async def generate_barcode_for_product(product_id: str, ctx: dict = Depends(get_
         master = await generate_tenant_barcode(ctx["tenant_id"])
         updates["barcode"] = master
 
-    # The key used to build variant barcodes: prefer Design No., else the master.
-    variant_key = design_no or master
-
-    # Fill empty variant barcodes only.
+    # Fill empty variant barcodes only. Variant barcodes used to be built as
+    # readable "DESIGN-SIZE-COLOR" text (e.g. "KRT-001-M-WHT") -- but that
+    # meant a variant with a longer size/colour combo needed more bars than a
+    # 38mm thermal label can print at readable density, so it silently failed
+    # to scan on a handheld scanner no matter how good the printer was. Size
+    # and colour are already shown as their own separate printed lines on the
+    # label, so nothing is lost by using a short, flat, scannable code here
+    # instead -- the same tenant-prefixed generator already used for the
+    # product's own master barcode (see generate_tenant_barcode in utils.py).
     if doc.get("has_variants") and doc.get("variants"):
         new_variants = []
         seen = set()
@@ -728,17 +718,9 @@ async def generate_barcode_for_product(product_id: str, ctx: dict = Depends(get_
             v = dict(v)
             bc = (v.get("barcode") or "").strip()
             if not bc:
-                bc = _gen_variant_barcode(
-                    variant_key,
-                    v.get("size_label") or v.get("pack_size") or v.get("spec"),
-                    v.get("color") or v.get("flavor"),
-                    v.get("pattern"),
-                )
-                candidate, i = bc, 1
-                while candidate in seen:
-                    i += 1
-                    candidate = f"{bc}-{i}"
-                bc = candidate
+                bc = await generate_tenant_barcode(ctx["tenant_id"])
+                while bc in seen:
+                    bc = await generate_tenant_barcode(ctx["tenant_id"])
                 changed = True
             seen.add(bc)
             v["barcode"] = bc

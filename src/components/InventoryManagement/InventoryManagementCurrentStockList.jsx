@@ -944,6 +944,7 @@ import ReactDOM from "react-dom";
 import InventoryProductForm from "./Inventoryproductform.jsx";
 import SplitProductModal from "./Splitproductmodal.jsx";
 import InventoryBulkImport from "./InventoryBulkImport.jsx";
+import InventoryStockIntake from "./InventoryStockIntake.jsx";
 
 const API = APP_API_URL;
 
@@ -1710,6 +1711,7 @@ export default function InventoryCurrentStockList() {
   const [deleting,     setDeleting]     = useState(false);
   const [genBarcodeFor,setGenBarcodeFor]= useState(null); // barcode string currently generating
   const [showImport,   setShowImport]   = useState(false);
+  const [showStockIntake, setShowStockIntake] = useState(false);
   const [editingBarcode, setEditingBarcode] = useState(null); // barcode string currently loading for edit
 
   const [divisions,   setDivisions]   = useState([]);
@@ -2238,6 +2240,10 @@ export default function InventoryCurrentStockList() {
               className="flex items-center gap-2 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-sm font-bold transition-colors">
               <FaFileImport className="text-xs" /> Bulk Import
             </button>
+            <button onClick={() => setShowStockIntake(true)}
+              className="flex items-center gap-2 px-3 py-2 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-700 text-sm font-bold transition-colors">
+              <FaFileImport className="text-xs" /> Add Stock to Store
+            </button>
             <button onClick={() => { setEditProduct(null); setShowForm(true); }}
               className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold transition-colors shadow-sm">
               <FaPlus className="text-xs" /> Add Product
@@ -2248,6 +2254,13 @@ export default function InventoryCurrentStockList() {
         {showImport && (
           <InventoryBulkImport
             onClose={() => setShowImport(false)}
+            onImported={fetchData}
+          />
+        )}
+
+        {showStockIntake && (
+          <InventoryStockIntake
+            onClose={() => setShowStockIntake(false)}
             onImported={fetchData}
           />
         )}
