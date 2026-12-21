@@ -834,24 +834,26 @@ function extractObject(res, ...keys) {
 // ─── Sub-components ───────────────────────────────────────────────────────────
 function StatCard({ title, value, change, up, icon: Icon, accent = "blue" }) {
   const accentMap = {
-    blue:    "bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300",
-    emerald: "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300",
-    violet:  "bg-violet-50 text-violet-600 dark:bg-violet-500/10 dark:text-violet-300",
-    rose:    "bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300",
+    blue:    { ring: "ring-blue-100",    iconBg: "bg-gradient-to-br from-blue-500 to-indigo-600",    bar: "from-blue-500 to-indigo-600" },
+    emerald: { ring: "ring-emerald-100", iconBg: "bg-gradient-to-br from-emerald-500 to-teal-600",   bar: "from-emerald-500 to-teal-600" },
+    violet:  { ring: "ring-violet-100",  iconBg: "bg-gradient-to-br from-violet-500 to-fuchsia-600", bar: "from-violet-500 to-fuchsia-600" },
+    rose:    { ring: "ring-rose-100",    iconBg: "bg-gradient-to-br from-rose-500 to-orange-500",    bar: "from-rose-500 to-orange-500" },
   };
+  const a = accentMap[accent] || accentMap.blue;
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:!border-indigo-100 dark:!bg-white">
+    <div className={`group relative overflow-hidden rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm ring-1 ${a.ring} transition-all duration-200 hover:-translate-y-1 hover:shadow-xl dark:!border-indigo-100 dark:!bg-white`}>
+      <div className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${a.bar}`} />
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-medium text-slate-500 dark:!text-slate-500">{title}</p>
-          <h3 className="mt-3 text-2xl font-bold text-slate-900 dark:!text-slate-900">{value}</h3>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-400 dark:!text-slate-400">{title}</p>
+          <h3 className="mt-2 text-3xl font-extrabold tracking-tight text-slate-900 dark:!text-slate-900">{value}</h3>
           <div className={`mt-3 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${up ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" : "bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300"}`}>
             {up ? <FaArrowUp size={10} /> : <FaArrowDown size={10} />}
             {change}
           </div>
         </div>
-        <div className={`flex h-12 w-12 items-center justify-center rounded-xl ${accentMap[accent] || accentMap.blue}`}>
-          <Icon size={20} />
+        <div className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl text-white shadow-lg shadow-slate-900/10 transition-transform duration-200 group-hover:scale-110 group-hover:rotate-3 ${a.iconBg}`}>
+          <Icon size={22} />
         </div>
       </div>
     </div>
@@ -860,14 +862,32 @@ function StatCard({ title, value, change, up, icon: Icon, accent = "blue" }) {
 
 function SummaryCard({ title, value, subtitle, icon: Icon, gradient }) {
   return (
-    <div className={`rounded-2xl p-5 text-white shadow-sm ${gradient}`}>
-      <div className="flex items-center justify-between gap-3">
+    <div className={`relative overflow-hidden rounded-2xl p-5 text-white shadow-lg transition-transform duration-200 hover:-translate-y-1 ${gradient}`}>
+      <div className="pointer-events-none absolute -right-6 -top-6 h-28 w-28 rounded-full bg-white/10 blur-xl" />
+      <div className="pointer-events-none absolute -bottom-8 -left-4 h-24 w-24 rounded-full bg-white/10 blur-lg" />
+      <div className="relative flex items-center justify-between gap-3">
         <div>
-          <p className="text-sm opacity-90">{title}</p>
-          <h3 className="mt-2 text-3xl font-bold">{value}</h3>
+          <p className="text-sm font-medium opacity-90">{title}</p>
+          <h3 className="mt-2 text-3xl font-extrabold tracking-tight">{value}</h3>
           <p className="mt-2 text-sm opacity-80">{subtitle}</p>
         </div>
-        <Icon size={26} />
+        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white/15 backdrop-blur-sm">
+          <Icon size={22} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SectionHeader({ title, subtitle, icon: Icon, iconBg }) {
+  return (
+    <div className="mb-5 flex items-center justify-between">
+      <div>
+        <h2 className="text-lg font-bold text-slate-900 dark:!text-slate-900">{title}</h2>
+        <p className="text-sm text-slate-500 dark:!text-slate-500">{subtitle}</p>
+      </div>
+      <div className={`flex h-11 w-11 items-center justify-center rounded-xl text-white shadow-md ${iconBg}`}>
+        <Icon size={18} />
       </div>
     </div>
   );
@@ -1073,16 +1093,26 @@ export default function AdminDashboardContent() {
     <div className="min-h-screen space-y-8 bg-[radial-gradient(circle_at_top_right,rgba(99,102,241,0.16),transparent_32%),linear-gradient(135deg,#f8fbff,#eef2ff_52%,#ecfeff)] p-8 dark:!bg-[radial-gradient(circle_at_top_right,rgba(99,102,241,0.16),transparent_32%),linear-gradient(135deg,#f8fbff,#eef2ff_52%,#ecfeff)] sm:ml-auto">
 
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:!text-slate-900">
-          Admin Dashboard
-        </h1>
-        <button
-          onClick={fetchDashboardData}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
-        >
-          <FaSyncAlt /> Refresh
-        </button>
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-600 via-blue-600 to-cyan-600 p-7 shadow-xl shadow-indigo-900/10">
+        <div className="pointer-events-none absolute -right-10 -top-16 h-56 w-56 rounded-full bg-white/10 blur-2xl" />
+        <div className="pointer-events-none absolute -bottom-20 left-1/3 h-48 w-48 rounded-full bg-white/10 blur-2xl" />
+        <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium text-white/70">Overview</p>
+            <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-white">
+              Admin Dashboard
+            </h1>
+            <p className="mt-2 text-sm text-white/80">
+              Live snapshot of users, catalogue, vendor orders and revenue.
+            </p>
+          </div>
+          <button
+            onClick={fetchDashboardData}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-white/15 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-sm transition hover:bg-white/25 active:scale-95"
+          >
+            <FaSyncAlt /> Refresh
+          </button>
+        </div>
       </div>
 
       {/* Auth warning */}
@@ -1111,43 +1141,40 @@ export default function AdminDashboardContent() {
           </div>
 
           {/* Product source breakdown — derived from /api/products/ same as ProductList tabs */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             {[
-              { label: "Admin Products",  value: productCounts.admin,  color: "blue" },
-              { label: "Vendor Products", value: productCounts.vendor, color: "emerald" },
-              { label: "GRN Products",    value: productCounts.grn,    color: "amber" },
-            ].map(({ label, value, color }) => (
-              <div key={label} className="rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm dark:!border-indigo-100 dark:!bg-white">
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:!text-slate-500">{label}</p>
-                <p className={`mt-2 text-2xl font-bold text-${color}-600 dark:text-${color}-400`}>{value}</p>
+              { label: "Admin Products",  value: productCounts.admin,  icon: FaBoxOpen,      iconBg: "bg-gradient-to-br from-blue-500 to-indigo-600",    text: "text-blue-600" },
+              { label: "Vendor Products", value: productCounts.vendor, icon: FaShoppingCart, iconBg: "bg-gradient-to-br from-emerald-500 to-teal-600",   text: "text-emerald-600" },
+              { label: "GRN Products",    value: productCounts.grn,    icon: FaClipboardList, iconBg: "bg-gradient-to-br from-amber-500 to-orange-500",  text: "text-amber-600" },
+            ].map(({ label, value, icon: Icon, iconBg, text }) => (
+              <div key={label} className="flex items-center gap-4 rounded-2xl border border-slate-200/70 bg-white px-5 py-4 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:!border-indigo-100 dark:!bg-white">
+                <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-white shadow-md ${iconBg}`}>
+                  <Icon size={18} />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-400 dark:!text-slate-400">{label}</p>
+                  <p className={`mt-1 text-2xl font-extrabold ${text}`}>{value.toLocaleString("en-IN")}</p>
+                </div>
               </div>
             ))}
           </div>
 
           {/* Recent orders + Top products */}
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white xl:col-span-2">
-              <div className="mb-5 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:!text-slate-900">Recent Vendor Orders</h2>
-                  <p className="text-sm text-slate-500 dark:!text-slate-500">Latest vendor order activity</p>
-                </div>
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:!bg-indigo-50 dark:text-slate-200">
-                  <FaClipboardList />
-                </div>
-              </div>
-              <div className="overflow-hidden">
+            <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white xl:col-span-2">
+              <SectionHeader title="Recent Vendor Orders" subtitle="Latest vendor order activity" icon={FaClipboardList} iconBg="bg-gradient-to-br from-slate-600 to-slate-800" />
+              <div className="overflow-hidden rounded-xl">
                 <table className="min-w-full text-left">
                   <thead>
-                    <tr className="border-b border-slate-200 text-sm text-slate-500 dark:!border-indigo-100 dark:!text-slate-500">
+                    <tr className="border-b border-slate-200 bg-slate-50 text-sm text-slate-500 dark:!border-indigo-100 dark:!text-slate-500">
                       {["Order ID", "Vendor", "Amount", "Status"].map(h => (
-                        <th key={h} className="px-4 py-4 font-semibold">{h}</th>
+                        <th key={h} className="px-4 py-3 font-semibold">{h}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {recentVendorOrders.length > 0 ? recentVendorOrders.map(order => (
-                      <tr key={order.id} className="border-b border-slate-100 last:border-none dark:!border-indigo-100">
+                    {recentVendorOrders.length > 0 ? recentVendorOrders.map((order, i) => (
+                      <tr key={order.id} className={`border-b border-slate-100 last:border-none transition hover:bg-indigo-50/40 dark:!border-indigo-100 ${i % 2 ? "bg-slate-50/50" : ""}`}>
                         <td className="px-4 py-4 font-semibold text-slate-900 dark:!text-slate-900">{order.id}</td>
                         <td className="px-4 py-4 text-slate-600 dark:text-slate-300">{order.vendor}</td>
                         <td className="px-4 py-4 text-slate-600 dark:text-slate-300">{order.amount}</td>
@@ -1170,30 +1197,34 @@ export default function AdminDashboardContent() {
             </div>
 
             {/* Top products — from /api/products/ data */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
-              <div className="mb-5 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:!text-slate-900">Top Products</h2>
-                  <p className="text-sm text-slate-500 dark:!text-slate-500">By stock level</p>
-                </div>
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">
-                  <FaBoxOpen />
-                </div>
-              </div>
-              <div className="space-y-4">
-                {topProducts.length > 0 ? topProducts.map((product, index) => (
-                  <div key={`${product.sku}-${index}`} className="rounded-xl border border-slate-200 p-4 dark:!border-indigo-100">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-slate-900 dark:!text-slate-900">{index + 1}. {product.name}</p>
-                        <p className="mt-1 text-xs text-slate-500 dark:!text-slate-500">SKU: {product.sku}</p>
+            <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
+              <SectionHeader title="Top Products" subtitle="By stock level" icon={FaBoxOpen} iconBg="bg-gradient-to-br from-blue-500 to-indigo-600" />
+              <div className="space-y-3">
+                {topProducts.length > 0 ? topProducts.map((product, index) => {
+                  const maxStock = Math.max(...topProducts.map(p => p.stock), 1);
+                  const pct = Math.max(4, Math.round((product.stock / maxStock) * 100));
+                  return (
+                    <div key={`${product.sku}-${index}`} className="group rounded-xl border border-slate-200/70 p-3.5 transition hover:border-indigo-200 hover:bg-indigo-50/30 dark:!border-indigo-100">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-xs font-bold text-white">
+                            {index + 1}
+                          </span>
+                          <div>
+                            <p className="font-semibold leading-tight text-slate-900 dark:!text-slate-900">{product.name}</p>
+                            <p className="mt-1 text-xs text-slate-500 dark:!text-slate-500">SKU: {product.sku}</p>
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
+                          Stock {product.stock}
+                        </span>
                       </div>
-                      <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
-                        Stock {product.stock}
-                      </span>
+                      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div className="h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-600 transition-all" style={{ width: `${pct}%` }} />
+                      </div>
                     </div>
-                  </div>
-                )) : (
+                  );
+                }) : (
                   <div className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:!text-slate-500">
                     No products loaded — check auth token or /api/products/
                   </div>
@@ -1213,25 +1244,20 @@ export default function AdminDashboardContent() {
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
 
             {/* User Breakdown */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
-              <div className="mb-5 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:!text-slate-900">User Breakdown</h2>
-                  <p className="text-sm text-slate-500 dark:!text-slate-500">Role-wise user summary</p>
-                </div>
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-500/10 dark:text-violet-300">
-                  <FaUserShield />
-                </div>
-              </div>
-              <div className="space-y-3">
+            <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
+              <SectionHeader title="User Breakdown" subtitle="Role-wise user summary" icon={FaUserShield} iconBg="bg-gradient-to-br from-violet-500 to-fuchsia-600" />
+              <div className="space-y-2.5">
                 {[
-                  { label: "Admins",   value: userBreakdown.admin },
-                  { label: "Vendors",  value: userBreakdown.vendor },
-                  { label: "Managers", value: userBreakdown.manager },
-                  { label: "Users",    value: userBreakdown.user },
+                  { label: "Admins",   value: userBreakdown.admin,   dot: "bg-blue-500" },
+                  { label: "Vendors",  value: userBreakdown.vendor,  dot: "bg-emerald-500" },
+                  { label: "Managers", value: userBreakdown.manager, dot: "bg-violet-500" },
+                  { label: "Users",    value: userBreakdown.user,    dot: "bg-slate-400" },
                 ].map(item => (
-                  <div key={item.label} className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3 dark:!border-indigo-100">
-                    <span className="text-sm font-medium text-slate-600 dark:text-slate-300">{item.label}</span>
+                  <div key={item.label} className="flex items-center justify-between rounded-xl border border-slate-200/70 px-4 py-3 transition hover:bg-slate-50 dark:!border-indigo-100">
+                    <span className="flex items-center gap-2 text-sm font-medium text-slate-600 dark:text-slate-300">
+                      <span className={`h-2 w-2 rounded-full ${item.dot}`} />
+                      {item.label}
+                    </span>
                     <span className="text-base font-bold text-slate-900 dark:!text-slate-900">{item.value}</span>
                   </div>
                 ))}
@@ -1239,28 +1265,18 @@ export default function AdminDashboardContent() {
             </div>
 
             {/* Low Stock Alerts — from /api/products/ quantity field */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
-              <div className="mb-5 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:!text-slate-900">Low Stock Alerts</h2>
-                  <p className="text-sm text-slate-500 dark:!text-slate-500">Products that need attention</p>
-                </div>
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300">
-                  <FaExclamationTriangle />
-                </div>
-              </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
+              <SectionHeader title="Low Stock Alerts" subtitle="Products that need attention" icon={FaExclamationTriangle} iconBg="bg-gradient-to-br from-rose-500 to-orange-500" />
               <div className="space-y-3">
                 {lowStockProducts.length > 0 ? lowStockProducts.map((item, index) => (
-                  <div key={`${item.sku}-${index}`} className="rounded-xl border border-slate-200 p-4 dark:!border-indigo-100">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-slate-900 dark:!text-slate-900">{item.name}</p>
-                        <p className="mt-1 text-xs text-slate-500 dark:!text-slate-500">SKU: {item.sku}</p>
-                      </div>
-                      <span className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
-                        Qty {item.qty}
-                      </span>
+                  <div key={`${item.sku}-${index}`} className="flex items-start justify-between gap-3 rounded-xl border border-amber-200/60 bg-amber-50/40 p-3.5 dark:!border-indigo-100">
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:!text-slate-900">{item.name}</p>
+                      <p className="mt-1 text-xs text-slate-500 dark:!text-slate-500">SKU: {item.sku}</p>
                     </div>
+                    <span className="shrink-0 rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+                      Qty {item.qty}
+                    </span>
                   </div>
                 )) : (
                   <div className="rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:!text-slate-500">
@@ -1271,25 +1287,17 @@ export default function AdminDashboardContent() {
             </div>
 
             {/* Fulfillment Summary */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
-              <div className="mb-5 flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:!text-slate-900">Fulfillment Summary</h2>
-                  <p className="text-sm text-slate-500 dark:!text-slate-500">Order health snapshot</p>
-                </div>
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300">
-                  <FaCheckCircle />
-                </div>
-              </div>
+            <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm dark:!border-indigo-100 dark:!bg-white">
+              <SectionHeader title="Fulfillment Summary" subtitle="Order health snapshot" icon={FaCheckCircle} iconBg="bg-gradient-to-br from-emerald-500 to-teal-600" />
               <div className="space-y-3">
                 {[
                   { label: "Fulfillment Rate",  value: fulfillmentRate },
                   { label: "Total Orders",      value: vendorOrders.length.toLocaleString("en-IN") },
                   { label: "Revenue Snapshot",  value: statsData[3]?.value },
                 ].map(({ label, value }) => (
-                  <div key={label} className="rounded-xl border border-slate-200 px-4 py-3 dark:!border-indigo-100">
+                  <div key={label} className="rounded-xl border border-emerald-200/60 bg-emerald-50/40 px-4 py-3 dark:!border-indigo-100">
                     <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:!text-slate-500">{label}</p>
-                    <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:!text-slate-900">{value}</h3>
+                    <h3 className="mt-1 text-2xl font-extrabold text-slate-900 dark:!text-slate-900">{value}</h3>
                   </div>
                 ))}
               </div>
