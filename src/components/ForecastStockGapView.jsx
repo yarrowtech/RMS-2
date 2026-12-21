@@ -14,6 +14,15 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { API_BASE_URL } from "../config/api.js";
 
+function getAdminToken() {
+  return (
+    localStorage.getItem("admin_token") ||
+    localStorage.getItem("access_token") ||
+    localStorage.getItem("token") ||
+    ""
+  );
+}
+
 const cn = (...a) => a.filter(Boolean).join(" ");
 
 const MultiSelect = ({ label, options, selected, setSelected, icon }) => {
@@ -85,8 +94,11 @@ export default function ForecastStockGapView() {
   useEffect(() => {
     const fetchFilterOptions = async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/upload/filters/options`);
+        const res = await fetch(`${API_BASE_URL}/api/upload/filters/options`, {
+          headers: { Authorization: `Bearer ${getAdminToken()}` },
+        });
         const json = await res.json();
+        if (!res.ok) throw new Error(json.detail || "Failed to load filter options");
         setStores(json.stores || []);
         setDivisions(json.divisions || []);
         setSections(json.sections || []);
@@ -112,9 +124,12 @@ export default function ForecastStockGapView() {
         category: selectedCategories.length ? selectedCategories.join(",") : "All",
         holdingDays,
       });
-      const res = await fetch(`${API_BASE_URL}/api/upload/stock-gap?${params.toString()}`);
+      const res = await fetch(`${API_BASE_URL}/api/upload/stock-gap?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${getAdminToken()}` },
+      });
       const json = await res.json();
-      setData(json);
+      if (!res.ok) throw new Error(json.detail || "Failed to fetch data.");
+      setData(Array.isArray(json) ? json : []);
     } catch (err) { console.error(err); alert("Failed to fetch data."); }
     finally { setLoading(false); }
   };
