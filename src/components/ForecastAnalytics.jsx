@@ -1911,6 +1911,7 @@ function DesignWeeklyView() {
 }
 
 const EXPLORER_DIMENSIONS = [
+  ["consolidated", "Consolidated (all)", (r) => `${r.design_no} · ${r.size}`],
   ["designs", "Design No.", (r) => r.design_no],
   ["by_size", "Size", (r) => r.size],
   ["by_division", "Division", (r) => r.division],
@@ -1928,25 +1929,39 @@ function defaultExplorerDates() {
 
 function SalesExplorerView() {
   const [{ dateFrom: initFrom, dateTo: initTo }] = useState(defaultExplorerDates);
+  const [dateMode, setDateMode] = useState("range"); // "range" | "single"
   const [dateFrom, setDateFrom] = useState(initFrom);
   const [dateTo, setDateTo] = useState(initTo);
+  const [singleDate, setSingleDate] = useState(initTo);
   const [selectedVendors, setSelectedVendors] = useState([]);
   const [vendorPickerOpen, setVendorPickerOpen] = useState(false);
   const [vendorSearch, setVendorSearch] = useState("");
-  const [dimension, setDimension] = useState("designs");
+  const [hierarchyFilters, setHierarchyFilters] = useState({ division: "", section: "", department: "", design_no: "" });
+  const [dimension, setDimension] = useState("consolidated");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [exporting, setExporting] = useState(false);
 
+  const effectiveFrom = dateMode === "single" ? singleDate : dateFrom;
+  const effectiveTo = dateMode === "single" ? singleDate : dateTo;
+
+  const buildParams = useCallback(() => {
+    const params = new URLSearchParams({ date_from: effectiveFrom, date_to: effectiveTo });
+    if (selectedVendors.length) params.set("vendor_names", selectedVendors.join(","));
+    if (hierarchyFilters.division) params.set("division", hierarchyFilters.division);
+    if (hierarchyFilters.section) params.set("section", hierarchyFilters.section);
+    if (hierarchyFilters.department) params.set("department", hierarchyFilters.department);
+    if (hierarchyFilters.design_no) params.set("design_no", hierarchyFilters.design_no);
+    return params;
+  }, [effectiveFrom, effectiveTo, selectedVendors, hierarchyFilters]);
+
   const load = useCallback(async () => {
     setLoading(true); setError(null);
     try {
-      const params = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
-      if (selectedVendors.length) params.set("vendor_names", selectedVendors.join(","));
-      setData(await faFetch(`/api/forecast-analytics/design-performance/raphaaa/explorer?${params}`));
+      setData(await faFetch(`/api/forecast-analytics/design-performance/raphaaa/explorer?${buildParams()}`));
     } catch (e) { setError(e.message); } finally { setLoading(false); }
-  }, [dateFrom, dateTo, selectedVendors]);
+  }, [buildParams]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -1956,6 +1971,9 @@ function SalesExplorerView() {
     [vendorsAvailable, vendorSearch],
   );
   const toggleVendor = (v) => setSelectedVendors((old) => old.includes(v) ? old.filter((x) => x !== v) : [...old, v]);
+  const setHierarchyFilter = (key, value) => setHierarchyFilters((old) => ({ ...old, [key]: value }));
+  const clearAllFilters = () => { setSelectedVendors([]); setHierarchyFilters({ division: "", section: "", department: "", design_no: "" }); };
+  const hasActiveFilters = Boolean(selectedVendors.length || hierarchyFilters.division || hierarchyFilters.section || hierarchyFilters.department || hierarchyFilters.design_no);
 
   const [dimKey, dimLabel, dimLabelFn] = EXPLORER_DIMENSIONS.find(([k]) => k === dimension) || EXPLORER_DIMENSIONS[0];
   const rows = React.useMemo(() => (data?.[dimKey] || []), [data, dimKey]);
@@ -1968,8 +1986,7 @@ function SalesExplorerView() {
   const exportXlsx = async () => {
     setExporting(true);
     try {
-      const params = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
-      if (selectedVendors.length) params.set("vendor_names", selectedVendors.join(","));
+      const params = buildParams();
       const res = await fetch(`${API_BASE_URL}/api/forecast-analytics/design-performance/raphaaa/explorer/export?${params}`, {
         headers: { Authorization: `Bearer ${getAdminToken()}` },
       });
@@ -1977,7 +1994,7 @@ function SalesExplorerView() {
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.href = url; link.download = `raphaaa-design-sales-explorer_${dateFrom}_to_${dateTo}.xlsx`; link.click();
+      link.href = url; link.download = `raphaaa-design-sales-explorer_${effectiveFrom}_to_${effectiveTo}.xlsx`; link.click();
       URL.revokeObjectURL(url);
     } catch (e) { setError(e.message); } finally { setExporting(false); }
   };
@@ -1989,15 +2006,25 @@ function SalesExplorerView() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-2xl">
             <h4 className="text-base font-black text-slate-900">Sales Explorer — by vendor, design, size &amp; hierarchy</h4>
-            <p className="mt-1 text-sm text-slate-600">Pick one, several, or all vendors and a date range, then switch the view below to see which designs sold most, and the same window sliced by size, division, section or department.</p>
+            <p className="mt-1 text-sm text-slate-600">Pick one, several, or all vendors, a date range or one specific date, and narrow by division/section/department/design — then switch the view below to see which designs sold most, and the same filtered window sliced by size, division, section, department or vendor.</p>
           </div>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="text-xs font-bold text-slate-600">From
-              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
-            </label>
-            <label className="text-xs font-bold text-slate-600">To
-              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
-            </label>
+            <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
+              <button type="button" onClick={() => setDateMode("range")} className={`rounded-md px-2.5 py-1.5 text-xs font-bold transition ${dateMode === "range" ? "bg-white text-indigo-700 shadow" : "text-slate-500"}`}>Date range</button>
+              <button type="button" onClick={() => setDateMode("single")} className={`rounded-md px-2.5 py-1.5 text-xs font-bold transition ${dateMode === "single" ? "bg-white text-indigo-700 shadow" : "text-slate-500"}`}>Specific date</button>
+            </div>
+            {dateMode === "range" ? <>
+              <label className="text-xs font-bold text-slate-600">From
+                <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+              </label>
+              <label className="text-xs font-bold text-slate-600">To
+                <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+              </label>
+            </> : (
+              <label className="text-xs font-bold text-slate-600">Date
+                <input type="date" value={singleDate} onChange={(e) => setSingleDate(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+              </label>
+            )}
             <div className="relative">
               <span className="block text-xs font-bold text-slate-600">Vendors</span>
               <button type="button" onClick={() => setVendorPickerOpen((v) => !v)} className="mt-1 flex items-center gap-2 rounded-lg border px-2.5 py-2 text-sm font-semibold text-slate-700 min-w-[160px]">
@@ -2025,6 +2052,31 @@ function SalesExplorerView() {
             <button onClick={exportXlsx} disabled={exporting || !rows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />{exporting ? "Exporting…" : "Export Excel"}</button>
             <button onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"><RefreshCw size={14} />{loading ? "Calculating…" : "Refresh"}</button>
           </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-end gap-2 border-t pt-4">
+          <label className="text-xs font-bold text-slate-600">Division
+            <select value={hierarchyFilters.division} onChange={(e) => setHierarchyFilter("division", e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm min-w-[140px]">
+              <option value="">All divisions</option>
+              {(data?.divisions_available || []).map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-bold text-slate-600">Section
+            <select value={hierarchyFilters.section} onChange={(e) => setHierarchyFilter("section", e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm min-w-[140px]">
+              <option value="">All sections</option>
+              {(data?.sections_available || []).map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-bold text-slate-600">Department
+            <select value={hierarchyFilters.department} onChange={(e) => setHierarchyFilter("department", e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm min-w-[140px]">
+              <option value="">All departments</option>
+              {(data?.departments_available || []).map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-bold text-slate-600">Design No.
+            <input value={hierarchyFilters.design_no} onChange={(e) => setHierarchyFilter("design_no", e.target.value)} placeholder="e.g. MTC7144" className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+          </label>
+          {hasActiveFilters && <button type="button" onClick={clearAllFilters} className="text-xs font-bold text-slate-500 hover:text-slate-700 pb-2">Clear all filters</button>}
         </div>
       </div>
 
@@ -2064,15 +2116,25 @@ function SalesExplorerView() {
             <table className="min-w-full text-xs">
               <thead>
                 <tr>
-                  {dimKey === "designs"
+                  {dimKey === "consolidated"
+                    ? ["Design No.", "Size", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales", "Stock left"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)
+                    : dimKey === "designs"
                     ? ["Design No.", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales", "Stock left"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)
                     : [dimLabel, "Qty sold", "Net sales", "Stock left"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {rows.length ? rows.map((row, i) => (
-                  <tr key={row.design_key || `${dimKey}-${i}`}>
-                    {dimKey === "designs" ? <>
+                  <tr key={row.design_key ? `${row.design_key}-${row.size || ""}` : `${dimKey}-${i}`}>
+                    {dimKey === "consolidated" ? <>
+                      <td className="px-3 py-2 font-bold text-slate-900">{row.design_no}</td>
+                      <td className="px-3 py-2 font-semibold text-slate-700">{row.size}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.name}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.division}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.section}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.department}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.vendor_name}</td>
+                    </> : dimKey === "designs" ? <>
                       <td className="px-3 py-2 font-bold text-slate-900">{row.design_no}</td>
                       <td className="px-3 py-2 text-slate-600">{row.name}</td>
                       <td className="px-3 py-2 text-slate-600">{row.division}</td>
@@ -2084,7 +2146,7 @@ function SalesExplorerView() {
                     <td className="px-3 py-2 text-slate-600">{formatMoney(row.net)}</td>
                     <td className="px-3 py-2 font-semibold text-slate-700">{Number(row.stock_left || 0).toLocaleString("en-IN")}</td>
                   </tr>
-                )) : <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-400">No sales match this filter.</td></tr>}
+                )) : <tr><td colSpan={10} className="px-3 py-6 text-center text-slate-400">No sales match this filter.</td></tr>}
               </tbody>
             </table>
           </div>
