@@ -1910,6 +1910,189 @@ function DesignWeeklyView() {
   );
 }
 
+const EXPLORER_DIMENSIONS = [
+  ["designs", "Design No.", (r) => r.design_no],
+  ["by_size", "Size", (r) => r.size],
+  ["by_division", "Division", (r) => r.division],
+  ["by_section", "Section", (r) => r.section],
+  ["by_department", "Department", (r) => r.department],
+  ["by_vendor", "Vendor", (r) => r.vendor_name],
+];
+
+function defaultExplorerDates() {
+  const to = new Date();
+  const from = new Date(to.getTime() - 89 * 86400000);
+  const fmt = (d) => d.toISOString().slice(0, 10);
+  return { dateFrom: fmt(from), dateTo: fmt(to) };
+}
+
+function SalesExplorerView() {
+  const [{ dateFrom: initFrom, dateTo: initTo }] = useState(defaultExplorerDates);
+  const [dateFrom, setDateFrom] = useState(initFrom);
+  const [dateTo, setDateTo] = useState(initTo);
+  const [selectedVendors, setSelectedVendors] = useState([]);
+  const [vendorPickerOpen, setVendorPickerOpen] = useState(false);
+  const [vendorSearch, setVendorSearch] = useState("");
+  const [dimension, setDimension] = useState("designs");
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [exporting, setExporting] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true); setError(null);
+    try {
+      const params = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
+      if (selectedVendors.length) params.set("vendor_names", selectedVendors.join(","));
+      setData(await faFetch(`/api/forecast-analytics/design-performance/raphaaa/explorer?${params}`));
+    } catch (e) { setError(e.message); } finally { setLoading(false); }
+  }, [dateFrom, dateTo, selectedVendors]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const vendorsAvailable = data?.vendors_available || [];
+  const visibleVendorOptions = React.useMemo(
+    () => vendorsAvailable.filter((v) => v.toLowerCase().includes(vendorSearch.trim().toLowerCase())),
+    [vendorsAvailable, vendorSearch],
+  );
+  const toggleVendor = (v) => setSelectedVendors((old) => old.includes(v) ? old.filter((x) => x !== v) : [...old, v]);
+
+  const [dimKey, dimLabel, dimLabelFn] = EXPLORER_DIMENSIONS.find(([k]) => k === dimension) || EXPLORER_DIMENSIONS[0];
+  const rows = React.useMemo(() => (data?.[dimKey] || []), [data, dimKey]);
+  const chartRows = React.useMemo(
+    () => rows.slice(0, 10).map((r) => ({ label: String(dimLabelFn(r) || "—").slice(0, 28), qty: r.qty })),
+    [rows, dimLabelFn],
+  );
+  const summary = data?.summary || {};
+
+  const exportXlsx = async () => {
+    setExporting(true);
+    try {
+      const params = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
+      if (selectedVendors.length) params.set("vendor_names", selectedVendors.join(","));
+      const res = await fetch(`${API_BASE_URL}/api/forecast-analytics/design-performance/raphaaa/explorer/export?${params}`, {
+        headers: { Authorization: `Bearer ${getAdminToken()}` },
+      });
+      if (!res.ok) throw new Error("Export failed.");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url; link.download = `raphaaa-design-sales-explorer_${dateFrom}_to_${dateTo}.xlsx`; link.click();
+      URL.revokeObjectURL(url);
+    } catch (e) { setError(e.message); } finally { setExporting(false); }
+  };
+
+  return (
+    <div className="space-y-5">
+      <ErrorBanner message={error} />
+      <div className="fa-panel p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-2xl">
+            <h4 className="text-base font-black text-slate-900">Sales Explorer — by vendor, design, size &amp; hierarchy</h4>
+            <p className="mt-1 text-sm text-slate-600">Pick one, several, or all vendors and a date range, then switch the view below to see which designs sold most, and the same window sliced by size, division, section or department.</p>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-xs font-bold text-slate-600">From
+              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+            </label>
+            <label className="text-xs font-bold text-slate-600">To
+              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="mt-1 block rounded-lg border px-2.5 py-2 text-sm" />
+            </label>
+            <div className="relative">
+              <span className="block text-xs font-bold text-slate-600">Vendors</span>
+              <button type="button" onClick={() => setVendorPickerOpen((v) => !v)} className="mt-1 flex items-center gap-2 rounded-lg border px-2.5 py-2 text-sm font-semibold text-slate-700 min-w-[160px]">
+                {selectedVendors.length ? `${selectedVendors.length} selected` : "All vendors"}
+              </button>
+              {vendorPickerOpen && (
+                <div className="absolute right-0 z-20 mt-1 w-80 rounded-xl border bg-white p-3 shadow-xl">
+                  <input value={vendorSearch} onChange={(e) => setVendorSearch(e.target.value)} placeholder="Search vendor" className="w-full rounded-lg border px-2.5 py-1.5 text-xs" />
+                  <div className="mt-2 flex items-center justify-between text-xs font-bold text-indigo-600">
+                    <button type="button" onClick={() => setSelectedVendors([])}>All vendors</button>
+                    <button type="button" onClick={() => setVendorPickerOpen(false)}>Done</button>
+                  </div>
+                  <div className="mt-2 max-h-56 overflow-auto">
+                    {visibleVendorOptions.map((v) => (
+                      <label key={v} className="flex items-center gap-2 py-1 text-xs text-slate-700">
+                        <input type="checkbox" checked={selectedVendors.includes(v)} onChange={() => toggleVendor(v)} />
+                        <span className="truncate">{v}</span>
+                      </label>
+                    ))}
+                    {!visibleVendorOptions.length && <p className="py-2 text-center text-xs text-slate-400">No match.</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+            <button onClick={exportXlsx} disabled={exporting || !rows.length} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50"><Download size={14} />{exporting ? "Exporting…" : "Export Excel"}</button>
+            <button onClick={load} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"><RefreshCw size={14} />{loading ? "Calculating…" : "Refresh"}</button>
+          </div>
+        </div>
+      </div>
+
+      {data && <>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatTile label="Units sold" value={summary.total_qty?.toLocaleString("en-IN")} />
+          <StatTile label="Net sales" value={formatMoney(summary.total_net)} tone="emerald" />
+          <StatTile label="Designs with sales" value={summary.design_count?.toLocaleString("en-IN")} />
+          <StatTile label="Bills scanned" value={summary.bills_scanned?.toLocaleString("en-IN")} />
+        </div>
+
+        <div className="fa-panel p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h4 className="text-sm font-black text-slate-900">View by</h4>
+            <div className="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+              {EXPLORER_DIMENSIONS.map(([key, label]) => (
+                <button key={key} type="button" onClick={() => setDimension(key)} className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${dimension === key ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>{label}</button>
+              ))}
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-slate-500">Top 10 by units sold, for {selectedVendors.length ? `${selectedVendors.length} selected vendor(s)` : "all vendors"}, {dateFrom} to {dateTo}.</p>
+          <div className="mt-4 h-[320px]">
+            {chartRows.length ? <ResponsiveContainer width="100%" height="100%">
+              <RechartsBarChart data={chartRows} layout="vertical" margin={{ top: 5, right: 18, left: 8, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                <XAxis type="number" allowDecimals={false} />
+                <YAxis type="category" dataKey="label" width={150} tick={{ fontSize: 10 }} />
+                <Tooltip formatter={(value) => [Number(value).toLocaleString("en-IN"), "Units sold"]} />
+                <Bar dataKey="qty" name="Units sold" fill="#6366f1" radius={[0, 3, 3, 0]} />
+              </RechartsBarChart>
+            </ResponsiveContainer> : <div className="flex h-full items-center justify-center text-sm text-slate-400">No sales in this window.</div>}
+          </div>
+        </div>
+
+        <div className="fa-panel overflow-hidden p-0">
+          <div className="overflow-auto">
+            <table className="min-w-full text-xs">
+              <thead>
+                <tr>
+                  {dimKey === "designs"
+                    ? ["Design No.", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)
+                    : [dimLabel, "Qty sold", "Net sales"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.length ? rows.map((row, i) => (
+                  <tr key={row.design_key || `${dimKey}-${i}`}>
+                    {dimKey === "designs" ? <>
+                      <td className="px-3 py-2 font-bold text-slate-900">{row.design_no}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.name}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.division}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.section}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.department}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.vendor_name}</td>
+                    </> : <td className="px-3 py-2 font-bold text-slate-900">{dimLabelFn(row)}</td>}
+                    <td className="px-3 py-2 font-semibold text-slate-800">{row.qty.toLocaleString("en-IN")}</td>
+                    <td className="px-3 py-2 text-slate-600">{formatMoney(row.net)}</td>
+                  </tr>
+                )) : <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-400">No sales match this filter.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </>}
+    </div>
+  );
+}
+
 const RESTOCK_STATUS_STYLE = {
   reorder_now: { label: "Reorder now", bg: "bg-rose-50", text: "text-rose-700", border: "border-rose-200" },
   watch: { label: "Watch", bg: "bg-amber-50", text: "text-amber-700", border: "border-amber-200" },
@@ -2139,9 +2322,11 @@ function DesignPerformanceView() {
         <button type="button" onClick={() => setInnerTab("yearly")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "yearly" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>By Financial Year</button>
         <button type="button" onClick={() => setInnerTab("weekly")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "weekly" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>Weekly Trend</button>
         <button type="button" onClick={() => setInnerTab("restock")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "restock" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>Restock Alerts</button>
+        <button type="button" onClick={() => setInnerTab("explorer")} className={`rounded-lg px-4 py-2 text-xs font-bold transition ${innerTab === "explorer" ? "bg-white text-indigo-700 shadow" : "text-slate-500 hover:text-slate-800"}`}>Sales Explorer</button>
       </div>
       {innerTab === "weekly" && <DesignWeeklyView />}
       {innerTab === "restock" && <RestockAlertsView />}
+      {innerTab === "explorer" && <SalesExplorerView />}
       {innerTab === "yearly" && <>
       <ErrorBanner message={error} />
       {dailyDesign && (

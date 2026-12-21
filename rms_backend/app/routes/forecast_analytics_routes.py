@@ -1872,6 +1872,226 @@ async def get_raphaaa_design_weekly_sales(
     return await _design_weekly_sales(ctx["tenant_id"], weeks)
 
 
+async def _design_sales_explorer(
+    tenant_id: str, date_from: Optional[str], date_to: Optional[str], vendor_names: Optional[List[str]],
+) -> dict:
+    """Real sales (sale - return, bill-discount prorated, same math as
+    _compute_design_performance) for a chosen date window and an optional
+    set of vendors ("All" when vendor_names is falsy), broken down every
+    way a buyer review asks: by design, by size, by division/section/
+    department, and by vendor. Backs the new "Sales Explorer" sub-tab and
+    its Excel export -- read-only, writes nothing."""
+    product_metadata = await _raphaaa_product_metadata(tenant_id)
+    all_vendors = sorted({
+        (m.get("vendor_name") or "").strip()
+        for m in product_metadata.values() if (m.get("vendor_name") or "").strip()
+    })
+    wanted_vendors = {v.strip() for v in (vendor_names or []) if v.strip()}
+
+    designs: Dict[str, dict] = {}
+    by_size: Dict[str, dict] = {}
+    by_division: Dict[str, dict] = {}
+    by_section: Dict[str, dict] = {}
+    by_department: Dict[str, dict] = {}
+    by_vendor: Dict[str, dict] = {}
+
+    def bump(bucket: Dict[str, dict], key: str, qty: float, net: float) -> None:
+        if not key:
+            key = "(blank)"
+        row = bucket.setdefault(key, {"qty": 0.0, "net": 0.0})
+        row["qty"] += qty
+        row["net"] += net
+
+    query: dict = {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}}
+    if date_from or date_to:
+        range_filter = {}
+        if date_from:
+            range_filter["$gte"] = datetime.strptime(date_from, "%Y-%m-%d")
+        if date_to:
+            range_filter["$lt"] = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
+        query["created_at"] = range_filter
+
+    bills_scanned = 0
+    cursor = sales_collection.find(query, {"type": 1, "created_at": 1, "items": 1, "summary": 1})
+    async for sale in cursor:
+        created_at = sale.get("created_at")
+        if not isinstance(created_at, datetime):
+            continue
+        bills_scanned += 1
+        sign = -1.0 if sale.get("type") == "return" else 1.0
+        bill_summary = sale.get("summary") or {}
+        bill_gross = _number(bill_summary.get("total_sale"))
+        bill_net = _number(bill_summary.get("net_payable"))
+        bill_discount_ratio = (bill_net / bill_gross) if bill_gross > 0 else 1.0
+        for item in sale.get("items") or []:
+            qty = abs(_number(item.get("qty") or item.get("quantity")))
+            if qty <= 0:
+                continue
+            barcode = str(item.get("barcode") or "").strip()
+            master = product_metadata.get(barcode) or {}
+            context = _raphaaa_master_context(master) if master else {}
+            vendor_name = (master.get("vendor_name") or context.get("vendor_name") or "").strip()
+            if wanted_vendors and vendor_name not in wanted_vendors:
+                continue
+            design_no = str(item.get("design_no") or context.get("design_no") or "").strip()
+            key = _design_key(design_no) or f"__nodesign__{barcode}"
+            net_raw = item.get("net_amount", item.get("netAmount"))
+            if net_raw not in (None, ""):
+                net = max(0.0, _number(net_raw))
+            else:
+                gross_line = abs(_number(item.get("total"))) or qty * _number(item.get("price"))
+                net = gross_line * bill_discount_ratio
+            s_qty, s_net = sign * qty, sign * net
+
+            size = str(item.get("category5") or context.get("size") or "").strip()
+            division = context.get("division", "")
+            section = context.get("section", "")
+            department = context.get("department", "")
+
+            row = designs.setdefault(key, {
+                "design_key": key, "design_no": design_no or "(no design no.)", "name": "",
+                "division": division, "section": section, "department": department, "vendor_name": vendor_name,
+                "qty": 0.0, "net": 0.0, "sizes": defaultdict(float),
+            })
+            row["name"] = row["name"] or context.get("name", "") or str(item.get("name") or "").strip()
+            row["qty"] += s_qty
+            row["net"] += s_net
+            row["sizes"][size or "(no size)"] += s_qty
+
+            bump(by_size, size or "(no size)", s_qty, s_net)
+            bump(by_division, division, s_qty, s_net)
+            bump(by_section, section, s_qty, s_net)
+            bump(by_department, department, s_qty, s_net)
+            bump(by_vendor, vendor_name or "(no vendor)", s_qty, s_net)
+
+    def finalize_rows(bucket: Dict[str, dict], label_key: str) -> List[dict]:
+        rows = [
+            {label_key: name, "qty": round(v["qty"], 2), "net": round(v["net"], 2)}
+            for name, v in bucket.items() if round(v["qty"], 2) != 0
+        ]
+        rows.sort(key=lambda r: -r["qty"])
+        return rows
+
+    design_rows = []
+    for row in designs.values():
+        if round(row["qty"], 2) == 0:
+            continue
+        design_rows.append({
+            "design_key": row["design_key"], "design_no": row["design_no"], "name": row["name"],
+            "division": row["division"], "section": row["section"], "department": row["department"],
+            "vendor_name": row["vendor_name"], "qty": round(row["qty"], 2), "net": round(row["net"], 2),
+            "sizes": {k: round(v, 2) for k, v in row["sizes"].items() if round(v, 2) != 0},
+        })
+    design_rows.sort(key=lambda r: -r["qty"])
+
+    total_qty = round(sum(r["qty"] for r in design_rows), 2)
+    total_net = round(sum(r["net"] for r in design_rows), 2)
+
+    return {
+        "status": "success", "tenant_id": tenant_id,
+        "date_from": date_from, "date_to": date_to,
+        "vendors_available": all_vendors, "vendors_selected": sorted(wanted_vendors) or ["All"],
+        "designs": design_rows,
+        "by_size": finalize_rows(by_size, "size"),
+        "by_division": finalize_rows(by_division, "division"),
+        "by_section": finalize_rows(by_section, "section"),
+        "by_department": finalize_rows(by_department, "department"),
+        "by_vendor": finalize_rows(by_vendor, "vendor_name"),
+        "summary": {"total_qty": total_qty, "total_net": total_net, "bills_scanned": bills_scanned, "design_count": len(design_rows)},
+    }
+
+
+def _parse_vendor_names(vendor_names: Optional[str]) -> Optional[List[str]]:
+    if not vendor_names:
+        return None
+    names = [v.strip() for v in vendor_names.split(",") if v.strip()]
+    return names or None
+
+
+@router.get("/design-performance/raphaaa/explorer")
+async def get_raphaaa_design_sales_explorer(
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD; defaults to 90 days ago when both dates are omitted"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD, inclusive; defaults to today when both dates are omitted"),
+    vendor_names: Optional[str] = Query(None, description="Comma-separated vendor names; omit for All"),
+    ctx: TenantCtx = Depends(_require_forecast_context),
+):
+    if not is_raphaaa_tenant(ctx["tenant_id"]):
+        raise HTTPException(status_code=404, detail="Design Performance is available only for the Raphaaa tenant.")
+    if not date_from and not date_to:
+        today = datetime.utcnow().date()
+        date_from = (today - timedelta(days=89)).isoformat()
+        date_to = today.isoformat()
+    return await _design_sales_explorer(ctx["tenant_id"], date_from, date_to, _parse_vendor_names(vendor_names))
+
+
+@router.get("/design-performance/raphaaa/explorer/export")
+async def export_raphaaa_design_sales_explorer(
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    vendor_names: Optional[str] = Query(None),
+    ctx: TenantCtx = Depends(_require_forecast_context),
+):
+    if not is_raphaaa_tenant(ctx["tenant_id"]):
+        raise HTTPException(status_code=404, detail="Design Performance is available only for the Raphaaa tenant.")
+    if not date_from and not date_to:
+        today = datetime.utcnow().date()
+        date_from = (today - timedelta(days=89)).isoformat()
+        date_to = today.isoformat()
+    data = await _design_sales_explorer(ctx["tenant_id"], date_from, date_to, _parse_vendor_names(vendor_names))
+
+    from fastapi.responses import StreamingResponse
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook()
+    header_fill = PatternFill("solid", fgColor="E0E7FF")
+    header_font = Font(bold=True)
+
+    def write_sheet(ws, headers: List[str], rows: List[List[Any]]) -> None:
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+        for r in rows:
+            ws.append(r)
+        for column in ws.columns:
+            ws.column_dimensions[column[0].column_letter].width = min(max((len(str(c.value or "")) for c in column), default=10) + 3, 42)
+
+    ws = wb.active; ws.title = "Summary"
+    ws.append(["DESIGN SALES EXPLORER"])
+    ws.append(["Window", f"{data['date_from']} to {data['date_to']}"])
+    ws.append(["Vendors", ", ".join(data["vendors_selected"])])
+    ws.append(["Total qty sold", data["summary"]["total_qty"]])
+    ws.append(["Total net sales", data["summary"]["total_net"]])
+    ws.append(["Designs with sales", data["summary"]["design_count"]])
+    ws.append(["Bills scanned", data["summary"]["bills_scanned"]])
+    ws["A1"].font = Font(bold=True, size=14)
+
+    ws2 = wb.create_sheet("By Design")
+    write_sheet(ws2, ["Design No.", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales"],
+                [[r["design_no"], r["name"], r["division"], r["section"], r["department"], r["vendor_name"], r["qty"], r["net"]] for r in data["designs"]])
+
+    ws3 = wb.create_sheet("By Size")
+    write_sheet(ws3, ["Size", "Qty sold", "Net sales"], [[r["size"], r["qty"], r["net"]] for r in data["by_size"]])
+
+    ws4 = wb.create_sheet("By Division")
+    write_sheet(ws4, ["Division", "Qty sold", "Net sales"], [[r["division"], r["qty"], r["net"]] for r in data["by_division"]])
+
+    ws5 = wb.create_sheet("By Section")
+    write_sheet(ws5, ["Section", "Qty sold", "Net sales"], [[r["section"], r["qty"], r["net"]] for r in data["by_section"]])
+
+    ws6 = wb.create_sheet("By Department")
+    write_sheet(ws6, ["Department", "Qty sold", "Net sales"], [[r["department"], r["qty"], r["net"]] for r in data["by_department"]])
+
+    ws7 = wb.create_sheet("By Vendor")
+    write_sheet(ws7, ["Vendor", "Qty sold", "Net sales"], [[r["vendor_name"], r["qty"], r["net"]] for r in data["by_vendor"]])
+
+    buf = BytesIO(); wb.save(buf); buf.seek(0)
+    filename = f"raphaaa-design-sales-explorer_{data['date_from']}_to_{data['date_to']}.xlsx"
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # THEME PLANNING (Raphaaa) — Design Performance grouped by theme
 # ═══════════════════════════════════════════════════════════════════════════
