@@ -540,10 +540,15 @@ async def receive_transfer(
     # already guaranteed by the tenant-scoped find_one above) ──────────────────
     caller_store_id = store.get("store_id") or None   # None = HQ/central
     expected_to      = out_doc.get("to_store_id")
-    if caller_store_id != expected_to:
+    # A store-scoped caller must be exactly the destination. HQ (no store_id
+    # on its own token) retains tenant-wide authority to confirm any transfer,
+    # same as its tenant-wide visibility in get_all_transfers above -- this is
+    # what lets HQ receive on a store's behalf for a store-to-store transfer
+    # it itself dispatched (from_store_id and to_store_id both real stores).
+    if caller_store_id and caller_store_id != expected_to:
         raise HTTPException(
             status_code=403,
-            detail="Only the receiving store (or HQ, if destination is Central) can confirm receipt."
+            detail="Only the receiving store (or HQ) can confirm receipt."
         )
 
     lines         = out_doc.get("lines", [])

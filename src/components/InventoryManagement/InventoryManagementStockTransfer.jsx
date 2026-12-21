@@ -997,7 +997,7 @@ const printRecord = (rec) => {
 /* ─── empty form (Out only — In is now auto-created via Receive) ─── */
 const emptyOut = () => ({
   date:todayStamp(), refNo:"", createdBy:"", ownerSite: isHQ ? "Central Inventory" : storeName,
-  invoiceNo: genInvoiceRef(), documentNo:"", documentDate:"", toWh:"", to_store_id: "",
+  invoiceNo: genInvoiceRef(), documentNo:"", documentDate:"", toWh:"", to_store_id: "", fromWh:"", from_store_id: "",
   tradeGroup:"", transferLedger:"", transferSubLedger:"", transitDays:"",
   transporter:"", agent:"", customer:"", salesTerm:"", transitInLedger:"",
   transitInSubLedger:"", transitDueDate:"", creditDueDate:"", commissionRate:"",
@@ -1087,18 +1087,23 @@ export default function StockTransfer() {
 
   // Stock lookup for barcode auto-fill
   const [stockLookup, setStockLookup] = useState([]);
-  const fetchStockLookup = useCallback(async () => {
+  const fetchStockLookup = useCallback(async (sourceStoreId) => {
     try {
-      const url = isHQ
-        ? `${API}/stock-allocation/central-stock`
-        : `${API}/stock-allocation/store-stock/${storeId}`;
+      const url = sourceStoreId
+        ? `${API}/stock-allocation/store-stock/${sourceStoreId}`
+        : `${API}/stock-allocation/central-stock`;
       const res  = await fetch(url, { headers: authHdr });
       const data = await res.json();
       setStockLookup(Array.isArray(data.data) ? data.data : []);
     } catch {}
   }, []);
 
-  useEffect(() => { fetchAll(); fetchPending(); fetchStores(); fetchStockLookup(); }, [fetchAll, fetchPending, fetchStores, fetchStockLookup]);
+  useEffect(() => { fetchAll(); fetchPending(); fetchStores(); }, [fetchAll, fetchPending, fetchStores]);
+  // HQ dispatching FROM a specific store (store-to-store) needs that store's own
+  // stock for the scan-to-add lookup, not central's -- refetch whenever the
+  // chosen source store changes. Store-logged-in users always see their own.
+  const sourceStoreForLookup = isHQ ? (formOut.from_store_id || "") : storeId;
+  useEffect(() => { fetchStockLookup(sourceStoreForLookup || null); }, [sourceStoreForLookup, fetchStockLookup]);
   useEffect(() => {
     if (activeTab === "pending") fetchPending();
   }, [activeTab]);
@@ -1186,11 +1191,12 @@ export default function StockTransfer() {
   /* ── save (Dispatch — creates a Transfer Out, deducts source immediately) ── */
   const handleSave = async () => {
     if (isHQ && !formOut.to_store_id) { toast.error("Select a destination store."); return; }
+    if (isHQ && formOut.from_store_id && formOut.from_store_id === formOut.to_store_id) { toast.error("Source and destination cannot be the same store."); return; }
     const lines = formOut.lines.filter(l => (l.product||"").trim() && Number(l.qty) > 0);
     if (!lines.length) { toast.error("At least one valid line is required."); return; }
 
     const payload = {
-      from_store_id: isHQ ? null : storeId,
+      from_store_id: isHQ ? (formOut.from_store_id || null) : storeId,
       to_store_id:   isHQ ? formOut.to_store_id : null,   // store admins dispatch back to central only
       invoiceNo:     (formOut.invoiceNo || genInvoiceRef()).trim(),
       documentNo:    formOut.documentNo,
@@ -1260,6 +1266,7 @@ export default function StockTransfer() {
       ownerSite:rec.ownerSite||"", invoiceNo:rec.invoiceNo||"",
       documentNo:rec.documentNo||"", documentDate:rec.documentDate||"",
       toWh:rec.toWh||"", to_store_id: rec.to_store_id || "",
+      fromWh:rec.fromWh||"", from_store_id: rec.from_store_id || "",
       tradeGroup:rec.tradeGroup||"",
       transferLedger:rec.transferLedger||"", transferSubLedger:rec.transferSubLedger||"",
       transitDays:rec.transitDays||"", transporter:rec.transporter||"",
@@ -1688,7 +1695,20 @@ export default function StockTransfer() {
                 <Field label="Document No">
                   <input className={INP} value={formOut.documentNo} onChange={e=>setFormOut(s=>({...s,documentNo:e.target.value}))} placeholder="Doc no"/>
                 </Field>
-                {isHQ ? (
+                {isHQ ? (<>
+                  <Field label="Source *">
+                    <select className={INP} value={formOut.from_store_id}
+                      onChange={e=>{
+                        const s = stores.find(x=>x.id===e.target.value);
+                        setFormOut(prev=>({...prev, from_store_id: e.target.value, fromWh: s ? s.name : "Central Inventory"}));
+                      }}>
+                      <option value="">Central Warehouse / HQ</option>
+                      {stores.map((s) => (
+                        <option key={s.id} value={s.id} disabled={s.id === formOut.to_store_id}>{s.name} ({s.code}) — {s.type}{s.city ? `, ${s.city}` : ""}</option>
+                      ))}
+                    </select>
+                    {formOut.from_store_id && <p className="mt-1 text-[11px] font-semibold text-indigo-600">Store-to-store transfer — stock leaves {formOut.fromWh || "the selected store"} directly, not Central.</p>}
+                  </Field>
                   <Field label="Destination Store / Branch *">
                     <select className={INP} value={formOut.to_store_id}
                       onChange={e=>{
@@ -1697,11 +1717,11 @@ export default function StockTransfer() {
                       }}>
                       <option value="">— Select store or branch —</option>
                       {stores.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name} ({s.code}) — {s.type}{s.city ? `, ${s.city}` : ""}</option>
+                        <option key={s.id} value={s.id} disabled={s.id === formOut.from_store_id}>{s.name} ({s.code}) — {s.type}{s.city ? `, ${s.city}` : ""}</option>
                       ))}
                     </select>
                   </Field>
-                ) : (
+                </>) : (
                   <Field label="Destination">
                     <input className={cn(INP, RO)} value="Central Inventory" readOnly/>
                   </Field>
