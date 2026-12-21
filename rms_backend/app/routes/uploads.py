@@ -508,6 +508,9 @@ async def get_upload_job(job_id: str, ctx: Dict[str, Any] = Depends(_require_for
 
 # FILTER OPTIONS
 
+STOCK_GAP_CENTRAL_LABEL = "Central Warehouse / HQ"
+
+
 @router.get("/filters/options")
 async def get_filter_options(ctx: Dict[str, Any] = Depends(_require_forecast_context)):
     """Stock Gap now reads the live system (sales_collection, product_collection,
@@ -534,7 +537,7 @@ async def get_filter_options(ctx: Dict[str, Any] = Depends(_require_forecast_con
             cats += await live_product_collection.distinct(f, {"tenant_id": tenant_id})
 
         return {
-            "stores":      uniq(stores),
+            "stores":      [STOCK_GAP_CENTRAL_LABEL] + uniq(stores),
             "divisions":   uniq(divisions),
             "sections":    uniq(sections),
             "departments": uniq(departments),
@@ -609,8 +612,10 @@ async def stock_gap(
         store_ids_filter: Optional[set] = None
         async for st in live_stores_collection.find({"tenant_id": tenant_id}, {"name": 1}):
             stores_by_id[str(st["_id"])] = st.get("name") or ""
+        include_central_row = False
         if store != "All":
             wanted = set(mlist(store))
+            include_central_row = norm_text(STOCK_GAP_CENTRAL_LABEL) in wanted
             store_ids_filter = {sid for sid, name in stores_by_id.items() if norm_text(name) in wanted}
 
         # ── Product lookup (barcode -> division/section/department/vendor/
@@ -696,6 +701,7 @@ async def stock_gap(
             skey = (site_name, div, sec, dept, ven)
             store_map[skey] = store_map.get(skey, 0.0) + float(doc.get("stockQty") or 0)
 
+        godown_cats_map: dict = {}
         async for doc in live_inventory_collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}):
             prod = products_by_barcode.get(doc.get("barcode"), {})
             div, sec, dept = norm_text(prod.get("division")), norm_text(prod.get("section")), norm_text(prod.get("department"))
@@ -705,6 +711,7 @@ async def stock_gap(
                 continue
             gkey = (div, sec, dept, ven)
             godown_map[gkey] = godown_map.get(gkey, 0.0) + float(doc.get("stockQty") or 0)
+            godown_cats_map[gkey] = cats
 
         print(f"Store keys: {len(store_map)} | Godown keys: {len(godown_map)}")
 
@@ -751,6 +758,37 @@ async def stock_gap(
                 "stockHolding": stock_holding,
                 "variance":     variance,
             })
+
+        # "Central Warehouse / HQ" isn't a store — it never rings up a sale
+        # and existing rows already carry its stock as the shared godownStock
+        # column — but the filter now offers it as its own selectable entry
+        # so central-only stock can be reviewed on its own, without it being
+        # folded into every store's row. Only added when explicitly selected,
+        # so the default ("All") report is completely unchanged.
+        if include_central_row:
+            for gkey, gd_qty in godown_map.items():
+                div, sec, dept, ven = gkey
+                godown_stock = round(gd_qty)
+                cats = godown_cats_map.get(gkey, ["", "", "", "", "", ""])
+                result.append({
+                    "store":        STOCK_GAP_CENTRAL_LABEL,
+                    "division":     div,
+                    "section":      sec,
+                    "department":   dept,
+                    "vendor":       ven,
+                    "category1":    cats[0],
+                    "category2":    cats[1],
+                    "category3":    cats[2],
+                    "category4":    cats[3],
+                    "category5":    cats[4],
+                    "category6":    cats[5],
+                    "salesQty":     0,
+                    "storeStock":   godown_stock,
+                    "godownStock":  godown_stock,
+                    "totalStock":   godown_stock,
+                    "stockHolding": 0,
+                    "variance":     godown_stock,
+                })
 
         # Sort by variance ascending — most understocked first
         result.sort(key=lambda x: x["variance"])
