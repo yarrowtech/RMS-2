@@ -2065,8 +2065,8 @@ function SalesExplorerView() {
               <thead>
                 <tr>
                   {dimKey === "designs"
-                    ? ["Design No.", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)
-                    : [dimLabel, "Qty sold", "Net sales"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)}
+                    ? ["Design No.", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales", "Stock left"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)
+                    : [dimLabel, "Qty sold", "Net sales", "Stock left"].map((h) => <th key={h} className="sticky top-0 bg-white px-3 py-2 text-left font-black uppercase text-slate-500">{h}</th>)}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -2082,8 +2082,9 @@ function SalesExplorerView() {
                     </> : <td className="px-3 py-2 font-bold text-slate-900">{dimLabelFn(row)}</td>}
                     <td className="px-3 py-2 font-semibold text-slate-800">{row.qty.toLocaleString("en-IN")}</td>
                     <td className="px-3 py-2 text-slate-600">{formatMoney(row.net)}</td>
+                    <td className="px-3 py-2 font-semibold text-slate-700">{Number(row.stock_left || 0).toLocaleString("en-IN")}</td>
                   </tr>
-                )) : <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-400">No sales match this filter.</td></tr>}
+                )) : <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-400">No sales match this filter.</td></tr>}
               </tbody>
             </table>
           </div>

@@ -1895,12 +1895,14 @@ async def _design_sales_explorer(
     by_department: Dict[str, dict] = {}
     by_vendor: Dict[str, dict] = {}
 
-    def bump(bucket: Dict[str, dict], key: str, qty: float, net: float) -> None:
+    def bump(bucket: Dict[str, dict], key: str, qty: float, net: float, barcode: str) -> None:
         if not key:
             key = "(blank)"
-        row = bucket.setdefault(key, {"qty": 0.0, "net": 0.0})
+        row = bucket.setdefault(key, {"qty": 0.0, "net": 0.0, "barcodes": set()})
         row["qty"] += qty
         row["net"] += net
+        if barcode:
+            row["barcodes"].add(barcode)
 
     query: dict = {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}}
     if date_from or date_to:
@@ -1951,22 +1953,37 @@ async def _design_sales_explorer(
             row = designs.setdefault(key, {
                 "design_key": key, "design_no": design_no or "(no design no.)", "name": "",
                 "division": division, "section": section, "department": department, "vendor_name": vendor_name,
-                "qty": 0.0, "net": 0.0, "sizes": defaultdict(float),
+                "qty": 0.0, "net": 0.0, "sizes": defaultdict(float), "barcodes": set(),
             })
             row["name"] = row["name"] or context.get("name", "") or str(item.get("name") or "").strip()
             row["qty"] += s_qty
             row["net"] += s_net
             row["sizes"][size or "(no size)"] += s_qty
+            if barcode:
+                row["barcodes"].add(barcode)
 
-            bump(by_size, size or "(no size)", s_qty, s_net)
-            bump(by_division, division, s_qty, s_net)
-            bump(by_section, section, s_qty, s_net)
-            bump(by_department, department, s_qty, s_net)
-            bump(by_vendor, vendor_name or "(no vendor)", s_qty, s_net)
+            bump(by_size, size or "(no size)", s_qty, s_net, barcode)
+            bump(by_division, division, s_qty, s_net, barcode)
+            bump(by_section, section, s_qty, s_net, barcode)
+            bump(by_department, department, s_qty, s_net, barcode)
+            bump(by_vendor, vendor_name or "(no vendor)", s_qty, s_net, barcode)
+
+    # Current on-hand (central + every store), so each row can also show how
+    # much of that design/size/division/etc. is left to sell right now --
+    # same source and sum-across-barcodes approach as _compute_restock_alerts.
+    stock_by_barcode: Dict[str, float] = defaultdict(float)
+    for collection in (inventory_collection, store_stock_collection):
+        async for doc in collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}):
+            bc = str(doc.get("barcode") or "").strip()
+            if bc:
+                stock_by_barcode[bc] += _number(doc.get("stockQty"))
+
+    def stock_left_for(barcodes: set) -> float:
+        return round(sum(stock_by_barcode.get(bc, 0.0) for bc in barcodes), 2)
 
     def finalize_rows(bucket: Dict[str, dict], label_key: str) -> List[dict]:
         rows = [
-            {label_key: name, "qty": round(v["qty"], 2), "net": round(v["net"], 2)}
+            {label_key: name, "qty": round(v["qty"], 2), "net": round(v["net"], 2), "stock_left": stock_left_for(v["barcodes"])}
             for name, v in bucket.items() if round(v["qty"], 2) != 0
         ]
         rows.sort(key=lambda r: -r["qty"])
@@ -1981,6 +1998,7 @@ async def _design_sales_explorer(
             "division": row["division"], "section": row["section"], "department": row["department"],
             "vendor_name": row["vendor_name"], "qty": round(row["qty"], 2), "net": round(row["net"], 2),
             "sizes": {k: round(v, 2) for k, v in row["sizes"].items() if round(v, 2) != 0},
+            "stock_left": stock_left_for(row["barcodes"]),
         })
     design_rows.sort(key=lambda r: -r["qty"])
 
@@ -2069,23 +2087,23 @@ async def export_raphaaa_design_sales_explorer(
     ws["A1"].font = Font(bold=True, size=14)
 
     ws2 = wb.create_sheet("By Design")
-    write_sheet(ws2, ["Design No.", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales"],
-                [[r["design_no"], r["name"], r["division"], r["section"], r["department"], r["vendor_name"], r["qty"], r["net"]] for r in data["designs"]])
+    write_sheet(ws2, ["Design No.", "Name", "Division", "Section", "Department", "Vendor", "Qty sold", "Net sales", "Stock left"],
+                [[r["design_no"], r["name"], r["division"], r["section"], r["department"], r["vendor_name"], r["qty"], r["net"], r["stock_left"]] for r in data["designs"]])
 
     ws3 = wb.create_sheet("By Size")
-    write_sheet(ws3, ["Size", "Qty sold", "Net sales"], [[r["size"], r["qty"], r["net"]] for r in data["by_size"]])
+    write_sheet(ws3, ["Size", "Qty sold", "Net sales", "Stock left"], [[r["size"], r["qty"], r["net"], r["stock_left"]] for r in data["by_size"]])
 
     ws4 = wb.create_sheet("By Division")
-    write_sheet(ws4, ["Division", "Qty sold", "Net sales"], [[r["division"], r["qty"], r["net"]] for r in data["by_division"]])
+    write_sheet(ws4, ["Division", "Qty sold", "Net sales", "Stock left"], [[r["division"], r["qty"], r["net"], r["stock_left"]] for r in data["by_division"]])
 
     ws5 = wb.create_sheet("By Section")
-    write_sheet(ws5, ["Section", "Qty sold", "Net sales"], [[r["section"], r["qty"], r["net"]] for r in data["by_section"]])
+    write_sheet(ws5, ["Section", "Qty sold", "Net sales", "Stock left"], [[r["section"], r["qty"], r["net"], r["stock_left"]] for r in data["by_section"]])
 
     ws6 = wb.create_sheet("By Department")
-    write_sheet(ws6, ["Department", "Qty sold", "Net sales"], [[r["department"], r["qty"], r["net"]] for r in data["by_department"]])
+    write_sheet(ws6, ["Department", "Qty sold", "Net sales", "Stock left"], [[r["department"], r["qty"], r["net"], r["stock_left"]] for r in data["by_department"]])
 
     ws7 = wb.create_sheet("By Vendor")
-    write_sheet(ws7, ["Vendor", "Qty sold", "Net sales"], [[r["vendor_name"], r["qty"], r["net"]] for r in data["by_vendor"]])
+    write_sheet(ws7, ["Vendor", "Qty sold", "Net sales", "Stock left"], [[r["vendor_name"], r["qty"], r["net"], r["stock_left"]] for r in data["by_vendor"]])
 
     buf = BytesIO(); wb.save(buf); buf.seek(0)
     filename = f"raphaaa-design-sales-explorer_{data['date_from']}_to_{data['date_to']}.xlsx"
