@@ -6,8 +6,10 @@ import toast from "react-hot-toast";
 import {
   FaWarehouse, FaHistory, FaSearch, FaPlus, FaSave, FaTrash, FaTimes,
   FaSync, FaArrowRight, FaBoxOpen, FaTruck, FaCheckCircle, FaClock,
-  FaInbox, FaBarcode,
+  FaInbox, FaBarcode, FaFilePdf,
 } from "react-icons/fa";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 
 const API = APP_API_URL;
 
@@ -225,6 +227,34 @@ export default function InventoryManagementStockAllocation() {
         (r.refNo || "").toLowerCase().includes(q)
     );
   }, [history, histSearch]);
+
+  // Packing-list PDF for exactly what's on screen right now — same rows the
+  // History table shows (already filtered by the search box above), so the
+  // PDF always matches what the user is actually looking at.
+  const exportHistoryPdf = () => {
+    if (!filteredHistory.length) { toast.error("Nothing to export."); return; }
+    const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+    doc.setFontSize(14);
+    doc.text("Stock Dispatch / Transfer History", 40, 40);
+    doc.setFontSize(9);
+    doc.text(`Generated ${new Date().toLocaleString()}`, 40, 58);
+    autoTable(doc, {
+      startY: 75,
+      head: [["Date", "Ref No", "Status", "Barcode", "Product", "Qty", "Rate", "Value", "From", "To"]],
+      body: filteredHistory.map((r) => [
+        r.created_at?.slice(0, 16) || "—", r.refNo || "", r.status || "",
+        r.barcode || "", r.product || "", r.qty || 0,
+        r.rate ? Number(r.rate).toFixed(2) : "", r.value ? Number(r.value).toFixed(2) : "",
+        r.from_store || "Central", r.to_store || "Central",
+      ]),
+      styles: { font: "helvetica", fontSize: 8, cellPadding: 4 },
+      headStyles: { fillColor: [79, 70, 229], textColor: [255, 255, 255] },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: { 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" } },
+      margin: { left: 40, right: 40 },
+    });
+    doc.save(`stock-dispatch-history-${new Date().toISOString().slice(0, 10)}.pdf`);
+  };
 
   // const fillDispatchLine = (lineId, barcode) => {
   //   const found = sourceStock.find((r) => r.barcode === barcode.trim());
@@ -746,25 +776,29 @@ export default function InventoryManagementStockAllocation() {
             <FaSearch className="text-slate-400 shrink-0" />
             <input value={histSearch} onChange={(e) => setHistSearch(e.target.value)} placeholder="Search by barcode, store, ref no..."
               className="flex-1 outline-none text-sm text-slate-800 placeholder:text-slate-400" />
+            <button onClick={exportHistoryPdf} type="button"
+              className="shrink-0 inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 text-xs font-bold hover:bg-rose-100 transition-colors">
+              <FaFilePdf /> Download PDF
+            </button>
           </div>
 
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
             <div className="overflow-auto max-h-[60vh]">
               <table className="w-full text-sm min-w-[800px]">
                 <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200">
-                  <tr>{["Date", "Ref No", "Status", "Barcode", "Qty", "From", "To"].map((h) => (
+                  <tr>{["Date", "Ref No", "Status", "Barcode", "Product", "Qty", "From", "To"].map((h) => (
                     <th key={h} className="px-3 py-2.5 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wide whitespace-nowrap">{h}</th>
                   ))}</tr>
                 </thead>
                 <tbody className="divide-y divide-slate-50">
                   {loading ? (
-                    <tr><td colSpan={7} className="py-16 text-center text-slate-400">
+                    <tr><td colSpan={8} className="py-16 text-center text-slate-400">
                       <div className="flex items-center justify-center gap-2">
                         <div className="w-5 h-5 border-2 border-slate-200 border-t-indigo-600 rounded-full animate-spin" /> Loading…
                       </div>
                     </td></tr>
                   ) : filteredHistory.length === 0 ? (
-                    <tr><td colSpan={7} className="py-16 text-center text-slate-400">No transfer history yet.</td></tr>
+                    <tr><td colSpan={8} className="py-16 text-center text-slate-400">No transfer history yet.</td></tr>
                   ) : filteredHistory.map((row, i) => (
                     <tr key={`${row.id}-${i}`} className="hover:bg-slate-50 transition-colors">
                       <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">{row.created_at?.slice(0, 16) || "—"}</td>
@@ -778,6 +812,7 @@ export default function InventoryManagementStockAllocation() {
                         </span>
                       </td>
                       <td className="px-3 py-2.5 font-mono text-xs text-slate-600">{row.barcode}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-600">{row.product || "—"}</td>
                       <td className="px-3 py-2.5 text-sm font-bold text-slate-800">{row.qty}</td>
                       <td className="px-3 py-2.5 text-xs text-slate-600">{row.from_store || "Central"}</td>
                       <td className="px-3 py-2.5 text-xs text-slate-600">{row.to_store || "Central"}</td>

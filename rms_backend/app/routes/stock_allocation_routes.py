@@ -749,6 +749,9 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
             rows.append({
                 "id":         str(doc["_id"]),
                 "barcode":    line.get("barcode", ""),
+                "product":    line.get("product", ""),
+                "rate":       line.get("rate", 0),
+                "value":      line.get("value", 0),
                 "qty":        line.get("qty", 0),
                 "type":       "allocation" if doc.get("type") == "Out" and not doc.get("from_store_id") else
                               "return_to_central" if doc.get("type") == "Out" and not doc.get("to_store_id") else
