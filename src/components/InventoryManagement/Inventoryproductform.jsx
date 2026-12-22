@@ -352,10 +352,14 @@ export default function InventoryProductForm({ initialData = null, onSave, onCan
       variants: s.variants.map(v => {
         if (v._uid !== _uid) return v;
         const updated = { ...v, [key]: value };
-        // auto-update barcode only if it currently matches the auto pattern
+        // auto-update barcode only if it currently matches the auto pattern --
+        // and never when the field being edited IS the barcode itself, or a
+        // direct manual edit (e.g. pasting in a real scanned barcode to
+        // replace an auto-generated one) gets silently recomputed back to
+        // the exact same auto pattern on every keystroke, discarding it.
         const parts    = [v.size_label||v.pack_size||v.spec, v.measurement, v.color||v.flavor, v.pattern].filter(Boolean);
         const currentAuto = autoBarcode(s.barcode, ...parts);
-        if (v.barcode === "" || v.barcode === currentAuto) {
+        if (key !== "barcode" && (v.barcode === "" || v.barcode === currentAuto)) {
           const newParts = [
             key === "size_label"  ? value : v.size_label,
             key === "pack_size"   ? value : v.pack_size,
