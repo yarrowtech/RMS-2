@@ -173,7 +173,7 @@ async def get_central_stock(authorization: str = Header(None)):
     product_by_barcode = {}
     async for product_doc in product_collection.find(
         {"barcode": {"$in": barcodes}, "tenant_id": tenant_id},
-        {"barcode": 1, "sku": 1, "division": 1, "section": 1, "department": 1},
+        {"barcode": 1, "sku": 1, "division": 1, "section": 1, "department": 1, "category1": 1},
     ):
         product_by_barcode[product_doc.get("barcode", "")] = product_doc
 
@@ -191,6 +191,11 @@ async def get_central_stock(authorization: str = Header(None)):
             "division":    doc.get("division") or product.get("division") or "",
             "section":     doc.get("section") or product.get("section") or "",
             "department":  doc.get("department") or product.get("department") or "",
+            # category1 is Design No. for garments (see inventory_product_routes.py) --
+            # already stored directly on this inventory_collection row, no extra query.
+            "design_no":   doc.get("category1") or product.get("category1") or "",
+            "size_label":  doc.get("size_label", ""),
+            "color":       doc.get("color", ""),
             "mrp":         float(doc.get("mrp") or doc.get("rate") or 0),
             "rate":        float(doc.get("mrp") or doc.get("rate") or 0),
         })
@@ -239,7 +244,7 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
     product_by_barcode = {}
     async for product_doc in product_collection.find(
         {"barcode": {"$in": barcodes}, "tenant_id": tenant_id},
-        {"barcode": 1, "division": 1, "section": 1, "department": 1, "sku": 1, "product_name": 1},
+        {"barcode": 1, "division": 1, "section": 1, "department": 1, "sku": 1, "product_name": 1, "category1": 1},
     ):
         product_by_barcode[product_doc.get("barcode", "")] = product_doc
 
@@ -261,6 +266,7 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
             "division":    (doc.get("division") if is_single_store else None) or central.get("division") or product.get("division") or "",
             "section":     (doc.get("section") if is_single_store else None) or central.get("section") or product.get("section") or "",
             "department":  (doc.get("department") if is_single_store else None) or central.get("department") or product.get("department") or "",
+            "design_no":   doc.get("category1") or central.get("category1") or product.get("category1") or "",
             "mrp":         float(((doc.get("mrp") or doc.get("rate")) if is_single_store else None) or central.get("mrp") or central.get("rate") or 0),
             "rate":        float(((doc.get("rate") or doc.get("mrp")) if is_single_store else None) or central.get("rate") or central.get("mrp") or 0),
             "vendor_name": (doc.get("vendor_name") if is_single_store else None) or central.get("vendor_name", ""),

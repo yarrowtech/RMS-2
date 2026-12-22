@@ -1147,6 +1147,12 @@ export default function StockTransfer() {
           u.product = found.description || found.product || u.product;
           u.rate    = found.rate || u.rate;
           u.value   = (Number(u.qty)||0) * (Number(u.rate)||0);
+          u.division   = found.division    || "";
+          u.section    = found.section     || "";
+          u.department = found.department  || "";
+          u.design_no  = found.design_no   || "";
+          u.size_label = found.size_label  || "";
+          u.color      = found.color       || "";
         }
       }
       return u;
@@ -1178,6 +1184,8 @@ export default function StockTransfer() {
         lineId: cryptoId(), sku: found?.sku || "", barcode: code,
         product: found?.description || found?.product || "", available: found?.available ?? found?.stockQty ?? 0,
         qty: 1, rate: found?.rate || 0, value: found?.rate || 0, ledgerName: "", subLedgerName: "", remarks: "",
+        division: found?.division || "", section: found?.section || "", department: found?.department || "",
+        design_no: found?.design_no || "", size_label: found?.size_label || "", color: found?.color || "",
       };
       const lines = blankIdx >= 0
         ? s.lines.map((l, i) => i === blankIdx ? newLine : l)

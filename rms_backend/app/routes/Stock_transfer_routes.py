@@ -126,6 +126,15 @@ def _clean_lines(lines: list) -> list:
             "ledgerName":    (l.get("ledgerName") or "").strip(),
             "subLedgerName": (l.get("subLedgerName") or "").strip(),
             "remarks":       (l.get("remarks") or "").strip(),
+            # Hierarchy context carried through so transfer history/reports
+            # can show division/section/department/design breakdowns without
+            # re-joining every line's barcode back against the catalogue.
+            "division":      (l.get("division") or "").strip(),
+            "section":       (l.get("section") or "").strip(),
+            "department":    (l.get("department") or "").strip(),
+            "design_no":     (l.get("design_no") or "").strip(),
+            "size_label":    (l.get("size_label") or l.get("size") or "").strip(),
+            "color":         (l.get("color") or "").strip(),
         })
     return cleaned
 
