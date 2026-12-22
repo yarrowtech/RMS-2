@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from typing import Optional, List
 from datetime import datetime, timezone
 from bson import ObjectId
-from ..db import product_collection, inventory_collection, product_change_log_collection
+from ..db import product_collection, inventory_collection, product_change_log_collection, store_stock_collection
 from .deps import get_hq_tenant, require_staff_tab
 from ..utils import generate_tenant_barcode
 from .products import generate_variant_sku
@@ -369,6 +369,25 @@ async def update_product(product_id: str, payload: dict, ctx: dict = Depends(get
     patch = _build_doc(payload, ctx["tenant_id"], is_update=True)
     await product_collection.update_one({"_id": oid, "tenant_id": ctx["tenant_id"]}, {"$set": patch})
 
+    # Barcode migration: carry inventory_collection / store_stock_collection
+    # rows over to the new barcode in place (see _migrate_barcode) BEFORE
+    # re-syncing below, so _sync_to_inventory's upsert lands on the renamed
+    # row instead of creating a second, disconnected one.
+    if new_barcode and new_barcode != existing.get("barcode", ""):
+        await _migrate_barcode(existing.get("barcode", ""), new_barcode, ctx["tenant_id"])
+
+    if patch.get("has_variants") and patch.get("variants"):
+        # Variants have no stable id, so matching old -> new is positional
+        # (same index in the array) -- true for a normal edit where one
+        # variant's barcode field is changed in place, not reordered.
+        old_variants = existing.get("variants", []) or []
+        for idx, v in enumerate(patch["variants"]):
+            new_v_bc = (v.get("barcode") or "").strip()
+            old_v = old_variants[idx] if idx < len(old_variants) else None
+            old_v_bc = (old_v.get("barcode") or "").strip() if old_v else ""
+            if old_v_bc and new_v_bc and old_v_bc != new_v_bc:
+                await _migrate_barcode(old_v_bc, new_v_bc, ctx["tenant_id"])
+
     # Re-sync inventory
     updated = await product_collection.find_one({"_id": oid, "tenant_id": ctx["tenant_id"]})
     await _sync_to_inventory(updated, product_id, ctx["tenant_id"])
@@ -510,6 +529,39 @@ async def get_category_labels():
             },
         }
     })
+
+
+# ── Internal: carry a barcode's live stock over when it's edited ───────────────
+
+async def _migrate_barcode(old_barcode: str, new_barcode: str, tenant_id: str):
+    """
+    When Edit Product changes a barcode (e.g. replacing a GRN auto-generated
+    one with the real barcode from another system), rename the existing
+    inventory_collection row and every store_stock_collection row in place
+    instead of leaving them behind under the old barcode. Without this,
+    _sync_to_inventory's upsert only ever creates a second, disconnected row
+    under the new barcode -- the old barcode's row (and any stock already
+    dispatched to stores under it) is silently orphaned and the product
+    appears to have double stock across the two barcodes.
+
+    If some other, unrelated row already exists under new_barcode, skip the
+    inventory_collection rename rather than silently merging into it --
+    that's a genuine conflict for a human to resolve, not something to
+    paper over here. store_stock_collection rows still migrate regardless,
+    since they're scoped per store and a collision there is far less likely.
+    """
+    if not old_barcode or not new_barcode or old_barcode == new_barcode:
+        return
+    conflict = await inventory_collection.find_one({"barcode": new_barcode, "tenant_id": tenant_id})
+    if conflict is None:
+        await inventory_collection.update_one(
+            {"barcode": old_barcode, "tenant_id": tenant_id},
+            {"$set": {"barcode": new_barcode, "updatedAt": _now()}},
+        )
+    await store_stock_collection.update_many(
+        {"barcode": old_barcode, "tenant_id": tenant_id},
+        {"$set": {"barcode": new_barcode, "updatedAt": _now()}},
+    )
 
 
 # ── Internal: sync product to inventory_collection ─────────────────────────────
