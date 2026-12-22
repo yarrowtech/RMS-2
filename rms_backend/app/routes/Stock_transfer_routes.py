@@ -135,6 +135,7 @@ def _clean_lines(lines: list) -> list:
             "design_no":     (l.get("design_no") or "").strip(),
             "size_label":    (l.get("size_label") or l.get("size") or "").strip(),
             "color":         (l.get("color") or "").strip(),
+            "hsn_code":      (l.get("hsn_code") or "").strip(),
         })
     return cleaned
 

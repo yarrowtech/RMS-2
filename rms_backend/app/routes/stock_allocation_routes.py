@@ -173,7 +173,7 @@ async def get_central_stock(authorization: str = Header(None)):
     product_by_barcode = {}
     async for product_doc in product_collection.find(
         {"barcode": {"$in": barcodes}, "tenant_id": tenant_id},
-        {"barcode": 1, "sku": 1, "division": 1, "section": 1, "department": 1, "category1": 1},
+        {"barcode": 1, "sku": 1, "division": 1, "section": 1, "department": 1, "category1": 1, "hsn_code": 1},
     ):
         product_by_barcode[product_doc.get("barcode", "")] = product_doc
 
@@ -196,6 +196,7 @@ async def get_central_stock(authorization: str = Header(None)):
             "design_no":   doc.get("category1") or product.get("category1") or "",
             "size_label":  doc.get("size_label", ""),
             "color":       doc.get("color", ""),
+            "hsn_code":    doc.get("hsn_code") or product.get("hsn_code") or "",
             "mrp":         float(doc.get("mrp") or doc.get("rate") or 0),
             "rate":        float(doc.get("mrp") or doc.get("rate") or 0),
         })
@@ -244,7 +245,7 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
     product_by_barcode = {}
     async for product_doc in product_collection.find(
         {"barcode": {"$in": barcodes}, "tenant_id": tenant_id},
-        {"barcode": 1, "division": 1, "section": 1, "department": 1, "sku": 1, "product_name": 1, "category1": 1},
+        {"barcode": 1, "division": 1, "section": 1, "department": 1, "sku": 1, "product_name": 1, "category1": 1, "hsn_code": 1},
     ):
         product_by_barcode[product_doc.get("barcode", "")] = product_doc
 
@@ -272,6 +273,7 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
             "vendor_name": (doc.get("vendor_name") if is_single_store else None) or central.get("vendor_name", ""),
             "size_label": doc.get("size_label", ""),
             "color":      doc.get("color", ""),
+            "hsn_code":   doc.get("hsn_code") or central.get("hsn_code") or product.get("hsn_code") or "",
         })
 
     return {"status": "success", "store_id": store_id, "count": len(rows), "data": rows}

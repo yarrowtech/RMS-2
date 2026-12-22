@@ -115,6 +115,9 @@ export default function InventoryManagementStockAllocation() {
     { lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0 },
   ]);
 
+  const [lastDispatch, setLastDispatch] = useState(null);
+  const [tenantKyb,    setTenantKyb]    = useState(null);
+
   const [search, setSearch] = useState("");
   const [histSearch, setHistSearch] = useState("");
   const [catFilter, setCatFilter] = useState({ division: "", section: "", department: "" });
@@ -170,7 +173,18 @@ export default function InventoryManagementStockAllocation() {
 
   useEffect(() => {
     fetchStores();
-    if (isHQ) fetchCentralStock(); else fetchOwnStoreStock();
+    if (isHQ) {
+      fetchCentralStock();
+      // Letterhead details (legal name / GSTIN / address) for the Transfer
+      // Out challan -- only HQ logins can reach /hq/kyb, matching this
+      // document itself being an HQ-only "after dispatch" artifact.
+      fetch(`${API}/hq/kyb`, { headers })
+        .then((r) => r.json())
+        .then((d) => setTenantKyb(d?.data || null))
+        .catch(() => {});
+    } else {
+      fetchOwnStoreStock();
+    }
   }, []);
 
   useEffect(() => {
@@ -256,6 +270,109 @@ export default function InventoryManagementStockAllocation() {
     doc.save(`stock-dispatch-history-${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
+  // Formal "Transfer Out" delivery challan for a single dispatch -- stock
+  // moving between a retailer's own locations under one GSTIN isn't a sale,
+  // so tax columns are printed at 0.00 (a delivery challan, not a tax
+  // invoice); the layout otherwise mirrors the GST invoice format already
+  // used for vendor purchases (see Mbuyer/PurchesInvoice.jsx) so store staff
+  // recognize the document on sight.
+  const exportTransferOutChallan = (info) => {
+    if (!info || !info.items?.length) { toast.error("Nothing to export."); return; }
+    const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+    const pageW = doc.internal.pageSize.getWidth();
+    const left = 40, right = pageW - 40;
+    let y = 46;
+
+    const legalName = tenantKyb?.legal_name || "";
+    const gstin = tenantKyb?.gstin || "";
+    const pan = tenantKyb?.pan || "";
+    const address = tenantKyb?.business_address || "";
+
+    doc.setFont("helvetica", "bold"); doc.setFontSize(15);
+    doc.text(legalName || "Stock Transfer", left, y);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(90);
+    y += 14;
+    if (address) { doc.text(address, left, y); y += 11; }
+    const gstLine = [gstin && `GSTIN: ${gstin}`, pan && `PAN: ${pan}`].filter(Boolean).join("   ·   ");
+    if (gstLine) { doc.text(gstLine, left, y); y += 11; }
+    doc.setTextColor(0);
+
+    doc.setFont("helvetica", "bold"); doc.setFontSize(11);
+    doc.text("DELIVERY CHALLAN — STOCK TRANSFER (NOT FOR SALE)", left, (y += 16));
+
+    y += 14;
+    doc.setDrawColor(200); doc.line(left, y, right, y);
+    y += 16;
+
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+    const colW = (right - left) / 2;
+    const printTop = y;
+    doc.setFont("helvetica", "bold"); doc.text("Invoice / Ref No:", left, y);
+    doc.setFont("helvetica", "normal"); doc.text(info.invoiceNo || "—", left + 95, y);
+    doc.setFont("helvetica", "bold"); doc.text("Date:", left + colW, y);
+    doc.setFont("helvetica", "normal"); doc.text(info.date.toLocaleString(), left + colW + 40, y);
+    y += 15;
+    doc.setFont("helvetica", "bold"); doc.text("Prepared By:", left, y);
+    doc.setFont("helvetica", "normal"); doc.text(info.createdBy || "—", left + 95, y);
+    y += 20;
+
+    doc.setDrawColor(220); doc.line(left, y, right, y);
+    y += 16;
+
+    doc.setFont("helvetica", "bold"); doc.text("Bill To / Ship To", left, y);
+    y += 13;
+    doc.setFont("helvetica", "normal");
+    doc.text(info.toStoreName || "—", left, y); y += 11;
+    if (info.toStoreAddress) { doc.text(info.toStoreAddress, left, y); y += 11; }
+    if (gstin) { doc.text(`GSTIN: ${gstin}`, left, y); y += 11; }
+    y += 8;
+
+    autoTable(doc, {
+      startY: y,
+      head: [["#", "Item", "HSN", "Qty", "UOM", "Rate", "Amount", "CGST", "SGST", "IGST", "Total"]],
+      body: info.items.map((it, i) => {
+        const amount = Number(it.qty) * Number(it.rate || 0);
+        return [
+          i + 1, it.product || it.barcode, it.hsn_code || "—", it.qty, "PCS",
+          Number(it.rate || 0).toFixed(2), amount.toFixed(2),
+          "0.00", "0.00", "0.00", amount.toFixed(2),
+        ];
+      }),
+      styles: { font: "helvetica", fontSize: 8, cellPadding: 4 },
+      headStyles: { fillColor: [51, 65, 85], textColor: [255, 255, 255] },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: { 0: { cellWidth: 20 }, 3: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" }, 10: { halign: "right" } },
+      margin: { left, right: pageW - right },
+    });
+
+    let endY = doc.lastAutoTable.finalY + 16;
+    const basicAmount = info.items.reduce((s, it) => s + Number(it.qty) * Number(it.rate || 0), 0);
+    const totalQty = info.items.reduce((s, it) => s + Number(it.qty), 0);
+
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+    doc.text(`Total Qty: ${totalQty}`, left, endY);
+    doc.text(`Basic Amount: ${basicAmount.toFixed(2)}`, left + colW, endY);
+    endY += 14;
+    doc.text(`Total Value: ${basicAmount.toFixed(2)}`, left + colW, endY);
+    endY += 10;
+
+    if (info.notes) {
+      doc.setFont("helvetica", "normal"); doc.setFontSize(8);
+      endY += 14;
+      doc.text(`Remarks: ${info.notes}`, left, endY);
+    }
+
+    const sigY = Math.max(endY + 60, doc.internal.pageSize.getHeight() - 90);
+    doc.setDrawColor(150);
+    doc.line(left, sigY, left + 140, sigY);
+    doc.line(left + colW, sigY, left + colW + 140, sigY);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8);
+    doc.text("Delivered By", left, sigY + 12);
+    doc.text("Authorized Signatory", left + colW, sigY + 12);
+
+    doc.save(`transfer-out-${(info.invoiceNo || "dispatch").replace(/[^\w-]/g, "_")}.pdf`);
+  };
+
   // const fillDispatchLine = (lineId, barcode) => {
   //   const found = sourceStock.find((r) => r.barcode === barcode.trim());
   //   setDispatchLines((lines) =>
@@ -278,13 +395,14 @@ export default function InventoryManagementStockAllocation() {
           product:   found ? (found.description || barcode) : l.product,
           available: found ? (found.available ?? found.stockQty ?? 0) : 0,
           rate:      found ? (found.rate || 0) : 0,   // ← pull rate from stock
+          hsn_code:  found ? (found.hsn_code || "") : "",
         }
       )
     );
   };
 
  const addDispatchLine = () =>
-    setDispatchLines((l) => [...l, { lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0 }]);
+    setDispatchLines((l) => [...l, { lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0, hsn_code: "" }]);
 
   // Scan-to-add: scanning (or typing + Enter) a barcode bumps an existing
   // line's qty by 1 or fills/appends a fresh line, so a physical scanner can
@@ -310,6 +428,7 @@ export default function InventoryManagementStockAllocation() {
         product: found ? (found.description || code) : "",
         available: found ? (found.available ?? found.stockQty ?? 0) : 0,
         qty: 1, rate: found ? (found.rate || 0) : 0,
+        hsn_code: found ? (found.hsn_code || "") : "",
       };
       return blankIdx >= 0 ? lines.map((l, i) => (i === blankIdx ? newLine : l)) : [...lines, newLine];
     });
@@ -332,7 +451,7 @@ export default function InventoryManagementStockAllocation() {
 
     const items = dispatchLines
       .filter((l) => l.barcode.trim() && Number(l.qty) > 0)
-      .map((l) => ({ barcode: l.barcode.trim(), product: l.product, qty: Number(l.qty), rate: Number(l.rate) || 0 }));
+      .map((l) => ({ barcode: l.barcode.trim(), product: l.product, qty: Number(l.qty), rate: Number(l.rate) || 0, hsn_code: l.hsn_code || "" }));
     if (!items.length) { toast.error("Add at least one item with quantity."); return; }
 
     const overQty = dispatchLines.find((l) => Number(l.qty) > Number(l.available));
@@ -363,7 +482,24 @@ export default function InventoryManagementStockAllocation() {
       if (!res.ok) throw new Error(data.detail || "Dispatch failed");
 
       toast.success(data.message || "Stock dispatched — awaiting receipt confirmation.");
-      setDispatchLines([{ lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0 }]);
+
+      // Keep what was just dispatched around so the Transfer Out document can
+      // be (re)downloaded from the banner below without re-submitting, since
+      // the create endpoint itself doesn't echo back the stored line items.
+      const destStore = stores.find((s) => s.id === dispatchTo);
+      const dispatchInfo = {
+        invoiceNo: payload.invoiceNo,
+        date: new Date(),
+        toStoreName: isHQ ? (destStore?.name || "Store/Branch") : "Central Inventory",
+        toStoreAddress: isHQ ? (destStore?.address || "") : "",
+        notes: dispatchNotes,
+        createdBy: payload.createdBy,
+        items,
+      };
+      setLastDispatch(dispatchInfo);
+      if (isHQ) exportTransferOutChallan(dispatchInfo);
+
+      setDispatchLines([{ lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0, hsn_code: "" }]);
       setDispatchTo(""); setDispatchNotes(""); setDispatchRef(genInvoiceRef());
       if (isHQ) await fetchCentralStock(); else await fetchOwnStoreStock();
     } catch (e) {
@@ -548,6 +684,18 @@ export default function InventoryManagementStockAllocation() {
           <p className="text-xs text-slate-500 mb-4">
             Stock is deducted immediately on dispatch. It only appears at the destination once they confirm receipt.
           </p>
+
+          {isHQ && lastDispatch && (
+            <div className="mb-5 flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200">
+              <div className="text-xs text-emerald-800">
+                <span className="font-bold">Dispatched {lastDispatch.invoiceNo}</span> to {lastDispatch.toStoreName} — Transfer Out document ready.
+              </div>
+              <button type="button" onClick={() => exportTransferOutChallan(lastDispatch)}
+                className="shrink-0 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition">
+                <FaFilePdf /> Download Transfer Out
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
             {isHQ && (
