@@ -242,43 +242,16 @@ export default function InventoryManagementStockAllocation() {
     );
   }, [history, histSearch]);
 
-  // Packing-list PDF for exactly what's on screen right now — same rows the
-  // History table shows (already filtered by the search box above), so the
-  // PDF always matches what the user is actually looking at.
-  const exportHistoryPdf = () => {
-    if (!filteredHistory.length) { toast.error("Nothing to export."); return; }
-    const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
-    doc.setFontSize(14);
-    doc.text("Stock Dispatch / Transfer History", 40, 40);
-    doc.setFontSize(9);
-    doc.text(`Generated ${new Date().toLocaleString()}`, 40, 58);
-    autoTable(doc, {
-      startY: 75,
-      head: [["Date", "Ref No", "Status", "Barcode", "Product", "Qty", "Rate", "Value", "From", "To"]],
-      body: filteredHistory.map((r) => [
-        r.created_at?.slice(0, 16) || "—", r.refNo || "", r.status || "",
-        r.barcode || "", r.product || "", r.qty || 0,
-        r.rate ? Number(r.rate).toFixed(2) : "", r.value ? Number(r.value).toFixed(2) : "",
-        r.from_store || "Central", r.to_store || "Central",
-      ]),
-      styles: { font: "helvetica", fontSize: 8, cellPadding: 4 },
-      headStyles: { fillColor: [79, 70, 229], textColor: [255, 255, 255] },
-      alternateRowStyles: { fillColor: [248, 250, 252] },
-      columnStyles: { 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" } },
-      margin: { left: 40, right: 40 },
-    });
-    doc.save(`stock-dispatch-history-${new Date().toISOString().slice(0, 10)}.pdf`);
-  };
-
-  // Formal "Transfer Out" delivery challan for a single dispatch -- stock
+  // Formal "Transfer Out" delivery challan, drawn onto whatever page of
+  // `doc` is currently active -- shared by the single-dispatch export below
+  // and the History tab's per-transfer re-export, so both produce the exact
+  // same document instead of two different "PDF export" styles. Stock
   // moving between a retailer's own locations under one GSTIN isn't a sale,
   // so tax columns are printed at 0.00 (a delivery challan, not a tax
   // invoice); the layout otherwise mirrors the GST invoice format already
   // used for vendor purchases (see Mbuyer/PurchesInvoice.jsx) so store staff
   // recognize the document on sight.
-  const exportTransferOutChallan = (info) => {
-    if (!info || !info.items?.length) { toast.error("Nothing to export."); return; }
-    const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+  const renderChallan = (doc, info) => {
     const pageW = doc.internal.pageSize.getWidth();
     const left = 40, right = pageW - 40;
     let y = 46;
@@ -369,8 +342,49 @@ export default function InventoryManagementStockAllocation() {
     doc.setFont("helvetica", "normal"); doc.setFontSize(8);
     doc.text("Delivered By", left, sigY + 12);
     doc.text("Authorized Signatory", left + colW, sigY + 12);
+  };
 
+  // Single-dispatch export, right after a dispatch is made.
+  const exportTransferOutChallan = (info) => {
+    if (!info || !info.items?.length) { toast.error("Nothing to export."); return; }
+    const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+    renderChallan(doc, info);
     doc.save(`transfer-out-${(info.invoiceNo || "dispatch").replace(/[^\w-]/g, "_")}.pdf`);
+  };
+
+  // History tab's "Download PDF" — one formal Transfer Out challan per
+  // transfer (grouped by refNo, since History itself is one row per line
+  // item), as additional pages of a single PDF, instead of the old flat
+  // barcode-list table.
+  const exportHistoryPdf = () => {
+    if (!filteredHistory.length) { toast.error("Nothing to export."); return; }
+    const groups = new Map();
+    for (const r of filteredHistory) {
+      const key = r.refNo || r.id;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          invoiceNo: r.invoiceNo || r.refNo || "",
+          date: r.created_at ? new Date(r.created_at) : new Date(),
+          toStoreName: r.to_store || "Central Inventory",
+          toStoreAddress: "",
+          createdBy: r.createdBy || "",
+          notes: r.notes || "",
+          items: [],
+        });
+      }
+      groups.get(key).items.push({
+        product: r.product, barcode: r.barcode, qty: r.qty, rate: r.rate, hsn_code: r.hsn_code,
+      });
+    }
+
+    const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+    let first = true;
+    for (const info of groups.values()) {
+      if (!first) doc.addPage();
+      renderChallan(doc, info);
+      first = false;
+    }
+    doc.save(`stock-dispatch-history-${new Date().toISOString().slice(0, 10)}.pdf`);
   };
 
   // const fillDispatchLine = (lineId, barcode) => {

@@ -755,6 +755,7 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
                 "rate":       line.get("rate", 0),
                 "value":      line.get("value", 0),
                 "qty":        line.get("qty", 0),
+                "hsn_code":   line.get("hsn_code", ""),
                 "type":       "allocation" if doc.get("type") == "Out" and not doc.get("from_store_id") else
                               "return_to_central" if doc.get("type") == "Out" and not doc.get("to_store_id") else
                               "transfer" if doc.get("type") == "Out" else "receive",
@@ -763,6 +764,8 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
                 "to_store":   doc.get("toWh", ""),
                 "notes":      doc.get("remarks", ""),
                 "refNo":      doc.get("refNo", ""),
+                "invoiceNo":  doc.get("invoiceNo", ""),
+                "createdBy":  doc.get("createdBy", ""),
                 "created_at": str(doc.get("createdAt", ""))[:19],
             })
 
