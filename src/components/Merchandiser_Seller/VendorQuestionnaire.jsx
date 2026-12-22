@@ -27,7 +27,7 @@ const VendorQuestion = () => {
   const initialFormState = {
     vendorName: '', contactPerson: '', phoneNumber: '', email: '',cityLocation: '',
     businessType: '', businessTypeOther: '',
-    productCategory: '', images: [], vendorQuality: 0,
+    productCategories: [], productCategoryItems: '', images: [], vendorQuality: 0,
     moq: '', priceRange: '', leadTime: '',
     paymentTerms: '', paymentTermsOther: '', brandSection: '', onlineCollaboration: '',
     seasons: [], seasonOther: '',
@@ -47,6 +47,13 @@ const VendorQuestion = () => {
 
   const setQualityRating = (rating) =>
     setFormData(prev => ({ ...prev, vendorQuality: rating }));
+
+  const toggleProductCategory = (cat) => setFormData(prev => ({
+    ...prev,
+    productCategories: prev.productCategories.includes(cat)
+      ? prev.productCategories.filter(c => c !== cat)
+      : [...prev.productCategories, cat],
+  }));
 
   const toggleSeason = (season) => setFormData(prev => ({
     ...prev,
@@ -103,7 +110,7 @@ const VendorQuestion = () => {
       fd.append('email',               formData.email || '');
       fd.append('cityLocation',        formData.cityLocation);
       fd.append('businessType',        formData.businessType !== 'Other:' ? formData.businessType : formData.businessTypeOther);
-      fd.append('productCategory',     formData.productCategory);
+      fd.append('productCategory',     formData.productCategories.join(', ') + (formData.productCategoryItems.trim() ? ` — ${formData.productCategoryItems.trim()}` : ''));
       fd.append('vendorQuality',       String(formData.vendorQuality));
       fd.append('moq',                 formData.moq);
       fd.append('priceRange',          formData.priceRange);
@@ -310,13 +317,17 @@ const VendorQuestion = () => {
                   {/* Category */}
                   <div className="space-y-3">
                     <label className="text-sm font-semibold text-slate-700">Product Category</label>
+                    <p className="text-xs text-slate-400 -mt-2">Select all that you supply.</p>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {['MEN', 'WOMEN', 'KIDS', 'ALL'].map(cat => (
-                        <RadioPill key={cat} name="productCategory" value={cat}
-                          checked={formData.productCategory === cat} onChange={handleInputChange} label={cat}
-                          color={activeStep.color} />
+                      {['MEN', 'WOMEN', 'KIDS'].map(cat => (
+                        <CheckPill key={cat} checked={formData.productCategories.includes(cat)}
+                          onChange={() => toggleProductCategory(cat)} label={cat} color={activeStep.color} />
                       ))}
                     </div>
+                    <input type="text" value={formData.productCategoryItems}
+                      onChange={e => setFormData(prev => ({ ...prev, productCategoryItems: e.target.value }))}
+                      placeholder="Specific items (optional), e.g. Men's Shirts, Women's Trousers"
+                      className="w-full px-4 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-sky-400 focus:border-sky-400 bg-slate-50 text-sm outline-none" />
                   </div>
 
                   {/* Upload */}

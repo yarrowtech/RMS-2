@@ -119,7 +119,7 @@ const DEPARTMENT_TAB_PERMISSIONS = {
     { id: "stock.ledger", label: "Stock Ledger / Movement", desc: "View stock movement history. Read-only — there's no write action to gate here." },
     { id: "stock.adjustment", label: "Stock Adjustment", desc: "Create manual stock adjustments (damage, correction, write-off, etc.)." },
     { id: "stock.stockTake", label: "Stock Take", desc: "Run physical stock-count sessions — start, scan items, import counts, post or cancel." },
-    { id: "stock.transfer", label: "Return Stock to Central", desc: "Dispatch, receive, and edit stock transfers back to the central warehouse." },
+    { id: "stock.transfer", label: "Stock Transfer", desc: "Dispatch, receive, and edit stock transfers — Central to store, store back to Central, and store-to-store." },
     { id: "grn.grc", label: "Goods Return Challan (GRC)", desc: "Create, approve, or reject Goods Return Challans for stock sent back to a vendor." },
     { id: "grn.grn", label: "Goods Receipt Note (GRN)", desc: "Create, post, or cancel Goods Receipt Notes when stock arrives from a vendor." },
     { id: "grn.supplierReturn", label: "Supplier Return Register", desc: "Create and track supplier return dispatches." },
