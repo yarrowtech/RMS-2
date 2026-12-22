@@ -101,6 +101,18 @@ async def _raphaaa_item_names(tenant_id: str) -> Dict[str, str]:
     return names
 
 
+def _gst_split(gst_rate: float, cgst_rate: float, sgst_rate: float, igst_rate: float):
+    """Many products only ever had a single combined gst_rate set, never the
+    cgst_rate/sgst_rate/igst_rate split fields -- same derivation products.py
+    uses when one is edited without the others (intra-state CGST+SGST = gst,
+    inter-state IGST = gst)."""
+    if gst_rate and not (cgst_rate or sgst_rate):
+        cgst_rate = sgst_rate = round(gst_rate / 2, 2)
+    if gst_rate and not igst_rate:
+        igst_rate = gst_rate
+    return cgst_rate, sgst_rate, igst_rate
+
+
 def _variant_token(value: str, fallback: str) -> str:
     cleaned = "".join(ch for ch in str(value or "").upper() if ch.isalnum())
     return cleaned[:4] or fallback
@@ -183,6 +195,13 @@ async def get_central_stock(authorization: str = Header(None)):
         barcode = doc.get("barcode", "")
         product = product_by_barcode.get(barcode, {})
         stock_qty = float(doc.get("stockQty", 0))
+        gst_rate  = float(doc.get("gst_rate")  if doc.get("gst_rate")  is not None else (product.get("gst_rate")  or 0))
+        cgst_rate, sgst_rate, igst_rate = _gst_split(
+            gst_rate,
+            float(doc.get("cgst_rate") if doc.get("cgst_rate") is not None else (product.get("cgst_rate") or 0)),
+            float(doc.get("sgst_rate") if doc.get("sgst_rate") is not None else (product.get("sgst_rate") or 0)),
+            float(doc.get("igst_rate") if doc.get("igst_rate") is not None else (product.get("igst_rate") or 0)),
+        )
         rows.append({
             "barcode":     barcode,
             "stockQty":    stock_qty,
@@ -198,10 +217,10 @@ async def get_central_stock(authorization: str = Header(None)):
             "size_label":  doc.get("size_label", ""),
             "color":       doc.get("color", ""),
             "hsn_code":    doc.get("hsn_code") or product.get("hsn_code") or "",
-            "gst_rate":    float(doc.get("gst_rate")  if doc.get("gst_rate")  is not None else (product.get("gst_rate")  or 0)),
-            "cgst_rate":   float(doc.get("cgst_rate") if doc.get("cgst_rate") is not None else (product.get("cgst_rate") or 0)),
-            "sgst_rate":   float(doc.get("sgst_rate") if doc.get("sgst_rate") is not None else (product.get("sgst_rate") or 0)),
-            "igst_rate":   float(doc.get("igst_rate") if doc.get("igst_rate") is not None else (product.get("igst_rate") or 0)),
+            "gst_rate":    gst_rate,
+            "cgst_rate":   cgst_rate,
+            "sgst_rate":   sgst_rate,
+            "igst_rate":   igst_rate,
             "mrp":         float(doc.get("mrp") or doc.get("rate") or 0),
             "rate":        float(doc.get("mrp") or doc.get("rate") or 0),
         })
@@ -260,6 +279,13 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
         barcode = doc.get("barcode", "")
         central = central_by_barcode.get(barcode) or {}
         product = product_by_barcode.get(barcode) or {}
+        gst_rate = float(doc.get("gst_rate") or central.get("gst_rate") or product.get("gst_rate") or 0)
+        cgst_rate, sgst_rate, igst_rate = _gst_split(
+            gst_rate,
+            float(doc.get("cgst_rate") or central.get("cgst_rate") or product.get("cgst_rate") or 0),
+            float(doc.get("sgst_rate") or central.get("sgst_rate") or product.get("sgst_rate") or 0),
+            float(doc.get("igst_rate") or central.get("igst_rate") or product.get("igst_rate") or 0),
+        )
 
         rows.append({
             "barcode":     barcode,
@@ -280,10 +306,10 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
             "size_label": doc.get("size_label", ""),
             "color":      doc.get("color", ""),
             "hsn_code":   doc.get("hsn_code") or central.get("hsn_code") or product.get("hsn_code") or "",
-            "gst_rate":   float(doc.get("gst_rate")  or central.get("gst_rate")  or product.get("gst_rate")  or 0),
-            "cgst_rate":  float(doc.get("cgst_rate") or central.get("cgst_rate") or product.get("cgst_rate") or 0),
-            "sgst_rate":  float(doc.get("sgst_rate") or central.get("sgst_rate") or product.get("sgst_rate") or 0),
-            "igst_rate":  float(doc.get("igst_rate") or central.get("igst_rate") or product.get("igst_rate") or 0),
+            "gst_rate":   gst_rate,
+            "cgst_rate":  cgst_rate,
+            "sgst_rate":  sgst_rate,
+            "igst_rate":  igst_rate,
         })
 
     return {"status": "success", "store_id": store_id, "count": len(rows), "data": rows}
@@ -776,6 +802,11 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
             bc = prod.get("barcode", "")
             existing = tax_by_barcode.get(bc, {})
             tax_by_barcode[bc] = {**prod, **{k: v for k, v in existing.items() if v}}
+
+    for tax in tax_by_barcode.values():
+        tax["cgst_rate"], tax["sgst_rate"], tax["igst_rate"] = _gst_split(
+            tax.get("gst_rate") or 0, tax.get("cgst_rate") or 0, tax.get("sgst_rate") or 0, tax.get("igst_rate") or 0,
+        )
 
     rows = []
     for doc in docs:

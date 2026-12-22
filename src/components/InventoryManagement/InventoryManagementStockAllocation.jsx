@@ -313,7 +313,7 @@ export default function InventoryManagementStockAllocation() {
 
     autoTable(doc, {
       startY: y,
-      head: [["#", "Item", "HSN", "Qty", "UOM", "Rate", "Amount", "CGST", "SGST", "IGST", "Total"]],
+      head: [["#", "Item", "Barcode", "HSN", "Qty", "UOM", "Rate", "Amount", "CGST", "SGST", "IGST", "Total"]],
       body: info.items.map((it, i) => {
         const amount = Number(it.qty) * Number(it.rate || 0);
         // Real per-item GST rate from the product master, where set —
@@ -325,7 +325,7 @@ export default function InventoryManagementStockAllocation() {
         const sgst = amount * (Number(it.sgst_rate || 0) / 100);
         const igst = amount * (Number(it.igst_rate || 0) / 100);
         return [
-          i + 1, it.product || it.barcode, it.hsn_code || "—", it.qty, "PCS",
+          i + 1, it.product || "—", it.barcode || "—", it.hsn_code || "—", it.qty, "PCS",
           Number(it.rate || 0).toFixed(2), amount.toFixed(2),
           cgst.toFixed(2), sgst.toFixed(2), igst.toFixed(2), amount.toFixed(2),
         ];
@@ -333,7 +333,7 @@ export default function InventoryManagementStockAllocation() {
       styles: { font: "helvetica", fontSize: 8, cellPadding: 4 },
       headStyles: { fillColor: [51, 65, 85], textColor: [255, 255, 255] },
       alternateRowStyles: { fillColor: [248, 250, 252] },
-      columnStyles: { 0: { cellWidth: 20 }, 3: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" }, 10: { halign: "right" } },
+      columnStyles: { 0: { cellWidth: 20 }, 4: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" }, 10: { halign: "right" }, 11: { halign: "right" } },
       margin: { left, right: pageW - right },
     });
 
