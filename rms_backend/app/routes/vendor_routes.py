@@ -1980,6 +1980,7 @@ async def submit_questionnaire(
     priceRange:          str              = Form(""),
     leadTime:            str              = Form(""),
     paymentTerms:        str              = Form(""),
+    seasons:             str              = Form(""),  # JSON-encoded array of season strings (presets + any custom ones added)
     brandSection:        str              = Form(""),
     onlineCollaboration: str              = Form(""),
     email:               str              = Form(""),
@@ -1990,6 +1991,12 @@ async def submit_questionnaire(
     vendorName = vendorName.strip()
     if not vendorName:
         raise HTTPException(status_code=400, detail="vendorName is required.")
+
+    import json as _json
+    try:
+        seasons_list = [str(s).strip() for s in _json.loads(seasons or "[]") if str(s).strip()]
+    except (ValueError, TypeError):
+        seasons_list = []
 
     target_tenant_id = (tenantId or "").strip()
     if target_tenant_id:
@@ -2029,6 +2036,7 @@ async def submit_questionnaire(
         "priceRange":          priceRange.strip(),
         "leadTime":            leadTime.strip(),
         "paymentTerms":        paymentTerms.strip(),
+        "seasons":             seasons_list,
         "brandSection":        brandSection.strip(),
         "onlineCollaboration": onlineCollaboration.strip(),
         "images":              image_urls,

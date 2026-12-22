@@ -14,6 +14,8 @@ import toast from 'react-hot-toast';
 const API_BASE_URL = APP_API_URL;
 const QUESTIONNAIRE_TENANT_ID = new URLSearchParams(window.location.search).get("tenant") || "";
 
+const SEASON_PRESETS = ['Summer', 'Winter', 'Monsoon', 'Autumn', 'Spring', 'Festive (Durga Puja / Diwali)', 'Wedding Season', 'All Season'];
+
 const STEPS = [
   { id: 1, label: 'General',     icon: Building2,   color: '#6366f1' },
   { id: 2, label: 'Products',    icon: Package,     color: '#0ea5e9' },
@@ -27,7 +29,8 @@ const VendorQuestion = () => {
     businessType: '', businessTypeOther: '',
     productCategory: '', images: [], vendorQuality: 0,
     moq: '', priceRange: '', leadTime: '',
-    paymentTerms: '', brandSection: '', onlineCollaboration: '',
+    paymentTerms: '', paymentTermsOther: '', brandSection: '', onlineCollaboration: '',
+    seasons: [], seasonOther: '',
   };
 
   const [formData,     setFormData]     = useState(initialFormState);
@@ -44,6 +47,20 @@ const VendorQuestion = () => {
 
   const setQualityRating = (rating) =>
     setFormData(prev => ({ ...prev, vendorQuality: rating }));
+
+  const toggleSeason = (season) => setFormData(prev => ({
+    ...prev,
+    seasons: prev.seasons.includes(season)
+      ? prev.seasons.filter(s => s !== season)
+      : [...prev.seasons, season],
+  }));
+
+  const addCustomSeason = () => {
+    const value = formData.seasonOther.trim();
+    if (!value) return;
+    if (formData.seasons.includes(value)) { setFormData(prev => ({ ...prev, seasonOther: '' })); return; }
+    setFormData(prev => ({ ...prev, seasons: [...prev.seasons, value], seasonOther: '' }));
+  };
 
   function handleFileChange(e) {
     const files = Array.from(e.target.files || []);
@@ -91,7 +108,8 @@ const VendorQuestion = () => {
       fd.append('moq',                 formData.moq);
       fd.append('priceRange',          formData.priceRange);
       fd.append('leadTime',            formData.leadTime);
-      fd.append('paymentTerms',        formData.paymentTerms);
+      fd.append('paymentTerms',        formData.paymentTerms !== 'Other:' ? formData.paymentTerms : formData.paymentTermsOther);
+      fd.append('seasons',             JSON.stringify(formData.seasons));
       fd.append('brandSection',        formData.brandSection);
       fd.append('onlineCollaboration', formData.onlineCollaboration);
       if (QUESTIONNAIRE_TENANT_ID) fd.append('tenantId', QUESTIONNAIRE_TENANT_ID);
@@ -404,12 +422,50 @@ const VendorQuestion = () => {
 
                   <div className="space-y-3">
                     <label className="text-sm font-semibold text-slate-700">Payment Terms</label>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {['ADVANCE', 'PDC', 'CREDIT 45 - 60 DAYS'].map(term => (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {[
+                        'ADVANCE', 'COD', 'PDC',
+                        'CREDIT 15 - 30 DAYS', 'CREDIT 30 - 45 DAYS', 'CREDIT 45 - 60 DAYS',
+                        'CREDIT 60 - 90 DAYS', 'LC (LETTER OF CREDIT)', 'Other:',
+                      ].map(term => (
                         <RadioPill key={term} name="paymentTerms" value={term}
                           checked={formData.paymentTerms === term} onChange={handleInputChange} label={term}
                           color={activeStep.color} />
                       ))}
+                    </div>
+                    <AnimatePresence>
+                      {formData.paymentTerms === 'Other:' && (
+                        <motion.input initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
+                          type="text" name="paymentTermsOther" value={formData.paymentTermsOther}
+                          onChange={handleInputChange} placeholder="Please specify payment terms"
+                          className="block w-full px-4 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-400 focus:border-amber-400 bg-slate-50 text-sm outline-none" />
+                      )}
+                    </AnimatePresence>
+                  </div>
+
+                  <div className="space-y-3">
+                    <label className="text-sm font-semibold text-slate-700">Season(s) Supplied</label>
+                    <p className="text-xs text-slate-400 -mt-2">Select all that apply — you can also add your own.</p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {SEASON_PRESETS.map(season => (
+                        <CheckPill key={season} checked={formData.seasons.includes(season)}
+                          onChange={() => toggleSeason(season)} label={season} color={activeStep.color} />
+                      ))}
+                      {formData.seasons.filter(s => !SEASON_PRESETS.includes(s)).map(season => (
+                        <CheckPill key={season} checked onChange={() => toggleSeason(season)} label={season} color={activeStep.color} />
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input type="text" value={formData.seasonOther}
+                        onChange={e => setFormData(prev => ({ ...prev, seasonOther: e.target.value }))}
+                        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCustomSeason(); } }}
+                        placeholder="Add another season (e.g. Holi, Eid)"
+                        className="flex-1 px-4 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-amber-400 focus:border-amber-400 bg-slate-50 text-sm outline-none" />
+                      <button type="button" onClick={addCustomSeason}
+                        className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white shrink-0"
+                        style={{ backgroundColor: activeStep.color }}>
+                        Add
+                      </button>
                     </div>
                   </div>
 
@@ -423,8 +479,8 @@ const VendorQuestion = () => {
 
                   <div className="space-y-3">
                     <label className="text-sm font-semibold text-slate-700">Brand Section</label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {['CITI MART', 'RAPHAAA', 'NP', 'MIX'].map(brand => (
+                    <div className="grid grid-cols-2 gap-2">
+                      {['CITI MART', 'RAPHAAA'].map(brand => (
                         <RadioPill key={brand} name="brandSection" value={brand}
                           checked={formData.brandSection === brand} onChange={handleInputChange} label={brand}
                           color={activeStep.color} />
@@ -510,6 +566,19 @@ function RadioPill({ name, value, checked, onChange, label, color, wide }) {
         : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'}`}
       style={checked ? { backgroundColor: color, boxShadow: `0 2px 10px ${color}44` } : {}}>
       <input type="radio" name={name} value={value} checked={checked} onChange={onChange} className="hidden" />
+      {label}
+    </label>
+  );
+}
+
+function CheckPill({ checked, onChange, label, color }) {
+  return (
+    <label className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border cursor-pointer transition-all text-sm font-semibold select-none
+      ${checked
+        ? 'border-transparent text-white shadow-md'
+        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'}`}
+      style={checked ? { backgroundColor: color, boxShadow: `0 2px 10px ${color}44` } : {}}>
+      <input type="checkbox" checked={checked} onChange={onChange} className="hidden" />
       {label}
     </label>
   );
