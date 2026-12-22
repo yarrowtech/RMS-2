@@ -173,7 +173,8 @@ async def get_central_stock(authorization: str = Header(None)):
     product_by_barcode = {}
     async for product_doc in product_collection.find(
         {"barcode": {"$in": barcodes}, "tenant_id": tenant_id},
-        {"barcode": 1, "sku": 1, "division": 1, "section": 1, "department": 1, "category1": 1, "hsn_code": 1},
+        {"barcode": 1, "sku": 1, "division": 1, "section": 1, "department": 1, "category1": 1, "hsn_code": 1,
+         "gst_rate": 1, "cgst_rate": 1, "sgst_rate": 1, "igst_rate": 1},
     ):
         product_by_barcode[product_doc.get("barcode", "")] = product_doc
 
@@ -197,6 +198,10 @@ async def get_central_stock(authorization: str = Header(None)):
             "size_label":  doc.get("size_label", ""),
             "color":       doc.get("color", ""),
             "hsn_code":    doc.get("hsn_code") or product.get("hsn_code") or "",
+            "gst_rate":    float(doc.get("gst_rate")  if doc.get("gst_rate")  is not None else (product.get("gst_rate")  or 0)),
+            "cgst_rate":   float(doc.get("cgst_rate") if doc.get("cgst_rate") is not None else (product.get("cgst_rate") or 0)),
+            "sgst_rate":   float(doc.get("sgst_rate") if doc.get("sgst_rate") is not None else (product.get("sgst_rate") or 0)),
+            "igst_rate":   float(doc.get("igst_rate") if doc.get("igst_rate") is not None else (product.get("igst_rate") or 0)),
             "mrp":         float(doc.get("mrp") or doc.get("rate") or 0),
             "rate":        float(doc.get("mrp") or doc.get("rate") or 0),
         })
@@ -245,7 +250,8 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
     product_by_barcode = {}
     async for product_doc in product_collection.find(
         {"barcode": {"$in": barcodes}, "tenant_id": tenant_id},
-        {"barcode": 1, "division": 1, "section": 1, "department": 1, "sku": 1, "product_name": 1, "category1": 1, "hsn_code": 1},
+        {"barcode": 1, "division": 1, "section": 1, "department": 1, "sku": 1, "product_name": 1, "category1": 1, "hsn_code": 1,
+         "gst_rate": 1, "cgst_rate": 1, "sgst_rate": 1, "igst_rate": 1},
     ):
         product_by_barcode[product_doc.get("barcode", "")] = product_doc
 
@@ -274,6 +280,10 @@ async def get_store_stock(store_id: str, authorization: str = Header(None)):
             "size_label": doc.get("size_label", ""),
             "color":      doc.get("color", ""),
             "hsn_code":   doc.get("hsn_code") or central.get("hsn_code") or product.get("hsn_code") or "",
+            "gst_rate":   float(doc.get("gst_rate")  or central.get("gst_rate")  or product.get("gst_rate")  or 0),
+            "cgst_rate":  float(doc.get("cgst_rate") or central.get("cgst_rate") or product.get("cgst_rate") or 0),
+            "sgst_rate":  float(doc.get("sgst_rate") or central.get("sgst_rate") or product.get("sgst_rate") or 0),
+            "igst_rate":  float(doc.get("igst_rate") or central.get("igst_rate") or product.get("igst_rate") or 0),
         })
 
     return {"status": "success", "store_id": store_id, "count": len(rows), "data": rows}
@@ -743,11 +753,44 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
     if barcode:
         query["lines.barcode"] = barcode
 
+    docs = await stock_transfers_collection.find(query).sort("createdAt", -1).limit(200).to_list(None)
+
+    # Older transfers (dispatched before HSN/GST were captured on the line
+    # itself) have nothing stored on the line -- fall back to a live lookup
+    # by barcode so History / the Transfer Out PDF still show the product's
+    # current HSN code and GST rate instead of blank/zero. Batched once for
+    # every barcode across all 200 transfers rather than per-line.
+    all_barcodes = list({l.get("barcode", "") for d in docs for l in d.get("lines", []) if l.get("barcode")})
+    tax_by_barcode = {}
+    async for inv in inventory_collection.find(
+        {"barcode": {"$in": all_barcodes}, "tenant_id": tenant_id},
+        {"barcode": 1, "hsn_code": 1, "gst_rate": 1, "cgst_rate": 1, "sgst_rate": 1, "igst_rate": 1},
+    ):
+        tax_by_barcode[inv.get("barcode", "")] = inv
+    missing = [bc for bc in all_barcodes if bc not in tax_by_barcode or not tax_by_barcode[bc].get("hsn_code")]
+    if missing:
+        async for prod in product_collection.find(
+            {"barcode": {"$in": missing}, "tenant_id": tenant_id},
+            {"barcode": 1, "hsn_code": 1, "gst_rate": 1, "cgst_rate": 1, "sgst_rate": 1, "igst_rate": 1},
+        ):
+            bc = prod.get("barcode", "")
+            existing = tax_by_barcode.get(bc, {})
+            tax_by_barcode[bc] = {**prod, **{k: v for k, v in existing.items() if v}}
+
     rows = []
-    async for doc in stock_transfers_collection.find(query).sort("createdAt", -1).limit(200):
+    for doc in docs:
+        # createdAt is stored as a naive UTC datetime (datetime.utcnow()) --
+        # tagging it explicitly as UTC here lets the browser's Date parser
+        # convert it to the viewer's local time instead of silently treating
+        # the raw UTC clock digits as if they were already local (which is
+        # what `str(doc.get("createdAt",""))[:19]` used to do, showing a
+        # time several hours off from when the dispatch actually happened).
+        _created = doc.get("createdAt")
+        created_iso = (_created.isoformat() + "Z") if isinstance(_created, datetime) else str(_created or "")
         for line in doc.get("lines", []):
             if barcode and line.get("barcode") != barcode:
                 continue
+            tax = tax_by_barcode.get(line.get("barcode", ""), {})
             rows.append({
                 "id":         str(doc["_id"]),
                 "barcode":    line.get("barcode", ""),
@@ -755,7 +798,11 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
                 "rate":       line.get("rate", 0),
                 "value":      line.get("value", 0),
                 "qty":        line.get("qty", 0),
-                "hsn_code":   line.get("hsn_code", ""),
+                "hsn_code":   line.get("hsn_code") or tax.get("hsn_code", ""),
+                "gst_rate":   line.get("gst_rate")  or tax.get("gst_rate", 0),
+                "cgst_rate":  line.get("cgst_rate") or tax.get("cgst_rate", 0),
+                "sgst_rate":  line.get("sgst_rate") or tax.get("sgst_rate", 0),
+                "igst_rate":  line.get("igst_rate") or tax.get("igst_rate", 0),
                 "type":       "allocation" if doc.get("type") == "Out" and not doc.get("from_store_id") else
                               "return_to_central" if doc.get("type") == "Out" and not doc.get("to_store_id") else
                               "transfer" if doc.get("type") == "Out" else "receive",
@@ -766,7 +813,7 @@ async def get_allocation_history(store_id: str = None, barcode: str = None, auth
                 "refNo":      doc.get("refNo", ""),
                 "invoiceNo":  doc.get("invoiceNo", ""),
                 "createdBy":  doc.get("createdBy", ""),
-                "created_at": str(doc.get("createdAt", ""))[:19],
+                "created_at": created_iso,
             })
 
     return {"status": "success", "count": len(rows), "data": rows}

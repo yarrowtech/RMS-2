@@ -136,6 +136,10 @@ def _clean_lines(lines: list) -> list:
             "size_label":    (l.get("size_label") or l.get("size") or "").strip(),
             "color":         (l.get("color") or "").strip(),
             "hsn_code":      (l.get("hsn_code") or "").strip(),
+            "gst_rate":      _float(l.get("gst_rate", 0)),
+            "cgst_rate":     _float(l.get("cgst_rate", 0)),
+            "sgst_rate":     _float(l.get("sgst_rate", 0)),
+            "igst_rate":     _float(l.get("igst_rate", 0)),
         })
     return cleaned
 

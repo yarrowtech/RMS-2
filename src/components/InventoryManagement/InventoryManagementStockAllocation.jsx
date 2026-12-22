@@ -16,6 +16,17 @@ const API = APP_API_URL;
 const cn = (...a) => a.filter(Boolean).join(" ");
 const cryptoId = () => `id_${Math.random().toString(16).slice(2)}_${Date.now()}`;
 
+// created_at now arrives as a proper UTC ISO string (see stock_allocation_
+// routes.py) -- format it in the viewer's own local time instead of
+// slicing the raw UTC digits, which used to display a time several hours
+// off from when the dispatch actually happened.
+const fmtLocal = (iso) => {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  return d.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+};
+
 const INP = "w-full bg-white rounded-lg px-3 py-2 text-sm text-slate-900 border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none placeholder:text-slate-400 transition";
 const RO  = "bg-slate-100 cursor-not-allowed text-slate-600 border-slate-200 focus:ring-0";
 
@@ -305,10 +316,18 @@ export default function InventoryManagementStockAllocation() {
       head: [["#", "Item", "HSN", "Qty", "UOM", "Rate", "Amount", "CGST", "SGST", "IGST", "Total"]],
       body: info.items.map((it, i) => {
         const amount = Number(it.qty) * Number(it.rate || 0);
+        // Real per-item GST rate from the product master, where set —
+        // internal stock transfers between a retailer's own locations
+        // under one GSTIN are still non-taxable (a delivery challan, not
+        // a sale), so this is shown for reference/compliance, not charged;
+        // the Total column deliberately excludes it.
+        const cgst = amount * (Number(it.cgst_rate || 0) / 100);
+        const sgst = amount * (Number(it.sgst_rate || 0) / 100);
+        const igst = amount * (Number(it.igst_rate || 0) / 100);
         return [
           i + 1, it.product || it.barcode, it.hsn_code || "—", it.qty, "PCS",
           Number(it.rate || 0).toFixed(2), amount.toFixed(2),
-          "0.00", "0.00", "0.00", amount.toFixed(2),
+          cgst.toFixed(2), sgst.toFixed(2), igst.toFixed(2), amount.toFixed(2),
         ];
       }),
       styles: { font: "helvetica", fontSize: 8, cellPadding: 4 },
@@ -374,6 +393,7 @@ export default function InventoryManagementStockAllocation() {
       }
       groups.get(key).items.push({
         product: r.product, barcode: r.barcode, qty: r.qty, rate: r.rate, hsn_code: r.hsn_code,
+        cgst_rate: r.cgst_rate, sgst_rate: r.sgst_rate, igst_rate: r.igst_rate,
       });
     }
 
@@ -410,13 +430,16 @@ export default function InventoryManagementStockAllocation() {
           available: found ? (found.available ?? found.stockQty ?? 0) : 0,
           rate:      found ? (found.rate || 0) : 0,   // ← pull rate from stock
           hsn_code:  found ? (found.hsn_code || "") : "",
+          cgst_rate: found ? (found.cgst_rate || 0) : 0,
+          sgst_rate: found ? (found.sgst_rate || 0) : 0,
+          igst_rate: found ? (found.igst_rate || 0) : 0,
         }
       )
     );
   };
 
  const addDispatchLine = () =>
-    setDispatchLines((l) => [...l, { lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0, hsn_code: "" }]);
+    setDispatchLines((l) => [...l, { lineId: cryptoId(), barcode: "", product: "", available: 0, qty: "", rate: 0, hsn_code: "", cgst_rate: 0, sgst_rate: 0, igst_rate: 0 }]);
 
   // Scan-to-add: scanning (or typing + Enter) a barcode bumps an existing
   // line's qty by 1 or fills/appends a fresh line, so a physical scanner can
@@ -443,6 +466,9 @@ export default function InventoryManagementStockAllocation() {
         available: found ? (found.available ?? found.stockQty ?? 0) : 0,
         qty: 1, rate: found ? (found.rate || 0) : 0,
         hsn_code: found ? (found.hsn_code || "") : "",
+        cgst_rate: found ? (found.cgst_rate || 0) : 0,
+        sgst_rate: found ? (found.sgst_rate || 0) : 0,
+        igst_rate: found ? (found.igst_rate || 0) : 0,
       };
       return blankIdx >= 0 ? lines.map((l, i) => (i === blankIdx ? newLine : l)) : [...lines, newLine];
     });
@@ -465,7 +491,10 @@ export default function InventoryManagementStockAllocation() {
 
     const items = dispatchLines
       .filter((l) => l.barcode.trim() && Number(l.qty) > 0)
-      .map((l) => ({ barcode: l.barcode.trim(), product: l.product, qty: Number(l.qty), rate: Number(l.rate) || 0, hsn_code: l.hsn_code || "" }));
+      .map((l) => ({
+        barcode: l.barcode.trim(), product: l.product, qty: Number(l.qty), rate: Number(l.rate) || 0,
+        hsn_code: l.hsn_code || "", cgst_rate: Number(l.cgst_rate) || 0, sgst_rate: Number(l.sgst_rate) || 0, igst_rate: Number(l.igst_rate) || 0,
+      }));
     if (!items.length) { toast.error("Add at least one item with quantity."); return; }
 
     const overQty = dispatchLines.find((l) => Number(l.qty) > Number(l.available));
@@ -963,7 +992,7 @@ export default function InventoryManagementStockAllocation() {
                     <tr><td colSpan={8} className="py-16 text-center text-slate-400">No transfer history yet.</td></tr>
                   ) : filteredHistory.map((row, i) => (
                     <tr key={`${row.id}-${i}`} className="hover:bg-slate-50 transition-colors">
-                      <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">{row.created_at?.slice(0, 16) || "—"}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">{fmtLocal(row.created_at)}</td>
                       <td className="px-3 py-2.5 text-xs font-bold text-slate-700">{row.refNo}</td>
                       <td className="px-3 py-2.5">
                         <span className={cn("inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border",
