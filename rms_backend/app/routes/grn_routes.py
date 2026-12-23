@@ -1206,6 +1206,26 @@ async def post_grn(
         await update_single_store_stock(grn, destination)
     else:
         await update_inventory(grn)
+        # Central inventory just changed -- /inventory/current-stock serves
+        # from a background-refreshed cache (inventory_cache_job.py, every
+        # 3 min) rather than a live query, so without this a freshly posted
+        # GRN would sit invisible there until the next scheduled cycle.
+        # Fire-and-forget: the GRN post itself must not wait on a full
+        # Product Master + GRN + inventory join. refresh_current_stock_cache
+        # already skips instead of double-running if one is already
+        # in-flight for this tenant (the scheduled job, say), so this can
+        # never pile up concurrent joins against an already-throttled DB.
+        import asyncio
+
+        async def _refresh_current_stock_cache_safely(tenant_id: str) -> None:
+            from .inventoryroutes import refresh_current_stock_cache
+            from ..error_log import log_error
+            try:
+                await refresh_current_stock_cache(tenant_id)
+            except Exception as exc:
+                await log_error("grn.post_grn", f"Post-GRN current-stock cache refresh failed: {exc}", exc=exc, context={"tenant_id": tenant_id})
+
+        asyncio.create_task(_refresh_current_stock_cache_safely(ctx["tenant_id"]))
 
     await grn_collection.update_one(
         {"_id": ObjectId(grn_id), "tenant_id": ctx["tenant_id"]},

@@ -571,12 +571,17 @@ def _current_stock_needs_fix(r: dict) -> bool:
     return not r["division"] or not r["section"] or not r["department"] or not r["hsn_code"] or not r["sku"]
 
 
-async def refresh_current_stock_cache(tenant_id: str) -> int:
+_current_stock_refresh_in_progress: set = set()
+
+
+async def refresh_current_stock_cache(tenant_id: str, _force: bool = False) -> int:
     """Recomputes /current-stock's full row set for one tenant and replaces
     its cached copy wholesale -- same delete-then-insert-per-tenant
     convention forecast_low_stock_alerts_collection already uses. Called on
-    a schedule by inventory_cache_job.py, and once inline as a cache-miss
-    fallback by the endpoint itself.
+    a schedule by inventory_cache_job.py, once inline as a cache-miss
+    fallback by the endpoint itself, and once right after a GRN posts into
+    central inventory (see grn_routes.py's post_grn) so newly-received stock
+    doesn't sit invisible for a full scheduled cycle.
 
     Stored as ONE DOCUMENT PER ROW, not one big array document -- a single
     document holding a whole tenant's rows still has to cross the wire in
@@ -587,7 +592,30 @@ async def refresh_current_stock_cache(tenant_id: str) -> int:
     The matching summary/counts for the unfiltered view are precomputed
     once here too, into inventory_current_stock_meta_collection, so a plain
     page load never has to re-scan every row just to show totals.
+
+    Guarded against overlapping refreshes for the same tenant -- the
+    scheduled job, a cache-miss fallback, and a post-GRN trigger can all
+    legitimately fire close together, and running two full joins for the
+    same tenant at once only doubles the load on an already-throttled
+    Atlas tier for no benefit (the second one would just overwrite the
+    first's result). A second caller skips instead of queueing; `_force`
+    (used by the cache-miss fallback, which has no result to serve
+    otherwise) waits for the in-flight one instead of skipping.
     """
+    if tenant_id in _current_stock_refresh_in_progress:
+        if not _force:
+            return -1
+        while tenant_id in _current_stock_refresh_in_progress:
+            await asyncio.sleep(0.5)
+        return -1
+    _current_stock_refresh_in_progress.add(tenant_id)
+    try:
+        return await _do_refresh_current_stock_cache(tenant_id)
+    finally:
+        _current_stock_refresh_in_progress.discard(tenant_id)
+
+
+async def _do_refresh_current_stock_cache(tenant_id: str) -> int:
     rows = await _compute_current_stock_rows(tenant_id)
     now = datetime.utcnow()
 
@@ -706,7 +734,7 @@ async def get_current_stock(
         )
         cached_at = meta.get("computed_at") if meta else None
     else:
-        await refresh_current_stock_cache(tenant_id)
+        await refresh_current_stock_cache(tenant_id, _force=True)
         cursor = inventory_current_stock_cache_collection.find(
             {"tenant_id": tenant_id}, _cache_projection
         ).batch_size(5000)
