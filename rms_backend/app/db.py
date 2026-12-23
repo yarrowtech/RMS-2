@@ -252,6 +252,12 @@ forecast_restock_drafts_collection   = db["forecast_restock_drafts"]
 inventory_current_stock_cache_collection = db["inventory_current_stock_cache"]
 inventory_current_stock_meta_collection = db["inventory_current_stock_meta"]
 
+# Same pattern again for Forecast & Analytics's /dashboard -- a single small
+# JSON payload per tenant (unlike current-stock, there's no per-row volume
+# problem here), so it's cached as ONE document per tenant, wholesale-
+# replaced on every background refresh.
+forecast_dashboard_cache_collection = db["forecast_dashboard_cache"]
+
 # Raphaa pilot Sales & Stock Data Hub — audit + rollback log for every
 # spreadsheet import run that wrote into inventory / store_stock / sales.
 # Purely additive: nothing outside forecast_data_hub_routes.py reads or
@@ -607,3 +613,4 @@ async def ensure_procurement_indexes():
     await staff_tasks_collection.create_index([("tenant_id", 1), ("store_id", 1), ("status", 1)], name="staff_task_store_status")
     await inventory_current_stock_cache_collection.create_index([("tenant_id", 1), ("sort_key", 1)], name="current_stock_cache_tenant_sort")
     await inventory_current_stock_meta_collection.create_index("tenant_id", unique=True, name="current_stock_meta_tenant_unique")
+    await forecast_dashboard_cache_collection.create_index("tenant_id", unique=True, name="forecast_dashboard_cache_tenant_unique")

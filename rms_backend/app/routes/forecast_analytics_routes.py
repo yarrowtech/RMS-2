@@ -58,6 +58,7 @@ from ..db import (
     stores_collection, store_stock_collection, tech_packs_collection, tenants_collection, unstitched_stock_collection,
     vendor_catalogue_collection, vendor_tenant_links_collection, vendors_collection,
     forecast_low_stock_alerts_collection, forecast_restock_drafts_collection,
+    forecast_dashboard_cache_collection,
     internal_notifications_collection, production_batches_collection,
 )
 from .citimart_data_hub_routes import _build_location_lookup, _resolve_location
@@ -2484,9 +2485,11 @@ async def _dashboard_sales_kpis(tenant_id: str, lookback_days: int) -> Dict[str,
     }
 
 
-@router.get("/dashboard")
-async def get_dashboard(ctx: TenantCtx = Depends(_require_forecast_context)):
-    tenant_id = ctx["tenant_id"]
+async def _compute_dashboard_payload(tenant_id: str) -> Dict[str, Any]:
+    """The full, expensive /dashboard computation -- shared by the live
+    endpoint (cache-miss fallback) and the background refresh job
+    (forecast_cache_job.py) so there's exactly one place this logic lives,
+    same split as current-stock's _compute_current_stock_rows."""
     demand_limit = 1000 if is_raphaaa_tenant(tenant_id) else 5
     lookback_days = 90
 
@@ -2537,6 +2540,45 @@ async def get_dashboard(ctx: TenantCtx = Depends(_require_forecast_context)):
             "message": "No footfall data source is connected yet — POS only records completed sales, not raw store traffic. This section will populate once a footfall source (in-store counter, sensor, etc.) is wired in.",
         },
     }
+
+
+async def refresh_forecast_dashboard_cache(tenant_id: str) -> None:
+    """Recomputes /dashboard's payload for one tenant and wholesale-replaces
+    its cached copy -- called on a schedule by forecast_cache_job.py, and
+    once inline as a cache-miss fallback by the endpoint itself."""
+    payload = await _compute_dashboard_payload(tenant_id)
+    await forecast_dashboard_cache_collection.replace_one(
+        {"tenant_id": tenant_id},
+        {"tenant_id": tenant_id, "payload": payload, "computed_at": datetime.utcnow()},
+        upsert=True,
+    )
+
+
+@router.get("/dashboard")
+async def get_dashboard(ctx: TenantCtx = Depends(_require_forecast_context)):
+    tenant_id = ctx["tenant_id"]
+
+    # Serve from the background-refreshed cache (forecast_cache_job.py)
+    # whenever it exists -- a tiny single-document read instead of the full
+    # demand-forecast + sales-KPI + stock-map computation on every page
+    # load. Figures can be a few minutes stale; only a cache miss (first
+    # request ever for this tenant) pays the live cost, and that result is
+    # stored so every request after it is fast too.
+    cached = await forecast_dashboard_cache_collection.find_one({"tenant_id": tenant_id})
+    if cached and cached.get("payload") is not None:
+        payload = dict(cached["payload"])
+        payload["cached_at"] = cached["computed_at"].isoformat() + "Z" if cached.get("computed_at") else None
+        return payload
+
+    payload = await _compute_dashboard_payload(tenant_id)
+    await forecast_dashboard_cache_collection.replace_one(
+        {"tenant_id": tenant_id},
+        {"tenant_id": tenant_id, "payload": payload, "computed_at": datetime.utcnow()},
+        upsert=True,
+    )
+    payload = dict(payload)
+    payload["cached_at"] = datetime.utcnow().isoformat() + "Z"
+    return payload
 
 
 # ═══════════════════════════════════════════════════════════════════════════
