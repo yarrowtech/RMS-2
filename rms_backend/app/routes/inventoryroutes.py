@@ -354,7 +354,7 @@ async def get_stock_as_on(
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = {
@@ -487,7 +487,7 @@ async def get_current_stock(
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = {
@@ -650,7 +650,7 @@ async def get_stock_summary(ctx: dict = Depends(get_hq_tenant)):
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = {
@@ -836,7 +836,7 @@ async def get_low_stock_alerts(threshold: int = Query(20), ctx: dict = Depends(g
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = float(doc.get("stockQty", 0))
@@ -1228,7 +1228,7 @@ async def get_reorder_rules(
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         identity = doc.get("stock_identity") or stock_identity(doc)
         if bc:
@@ -1655,7 +1655,7 @@ async def create_damage_return(payload: dict, ctx: dict = Depends(get_hq_tenant)
         raise HTTPException(status_code=400, detail="At least one line is required.")
 
     stock_map: dict = {}
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}, {"barcode": 1, "stockQty": 1, "_id": 0}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}, {"barcode": 1, "stockQty": 1, "_id": 0}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = float(doc.get("stockQty", 0) or 0)
@@ -1768,7 +1768,7 @@ async def get_inventory_dashboard(ctx: dict = Depends(get_hq_tenant),
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = {
@@ -2006,7 +2006,7 @@ async def get_expiry_aging(
     today = datetime.utcnow().date()
 
     stock_map: dict = {}
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}, {"barcode": 1, "stockQty": 1, "_id": 0}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}, {"barcode": 1, "stockQty": 1, "_id": 0}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = float(doc.get("stockQty", 0) or 0)
@@ -2219,7 +2219,7 @@ async def get_item_aging(
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         qty = float(doc.get("stockQty", 0) or 0)
         if not bc or qty <= 0:
@@ -2343,7 +2343,7 @@ async def get_stock_valuation(
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         qty = float(doc.get("stockQty", 0) or 0)
         if not bc or qty <= 0:
@@ -2624,7 +2624,7 @@ async def get_warehouse_stock(
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
     # mirrors the SUM of the variants, so counting them here on top of the
     # variants themselves double-counts both quantity and value.
-    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}):
+    async for doc in inventory_collection.find({"tenant_id": tenant_id, "is_master": {"$ne": True}}).batch_size(10000):
         bc = (doc.get("barcode") or "").strip()
         if not bc:
             continue

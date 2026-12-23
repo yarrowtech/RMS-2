@@ -86,7 +86,7 @@ async def _barcode_identity_aliases(tenant_id: str) -> Dict[str, str]:
         "barcode": 1, "sku": 1, "design_no": 1, "material_code": 1,
         "vendor_barcode": 1, "barcode_policy": 1, "variants": 1,
     }
-    async for product in product_collection.find({"tenant_id": tenant_id}, projection):
+    async for product in product_collection.find({"tenant_id": tenant_id}, projection).batch_size(2000):
         product_id = str(product.get("_id") or "")
         barcode = (product.get("barcode") or "").strip()
         if barcode:
@@ -121,7 +121,7 @@ async def _raphaaa_product_metadata(tenant_id: str) -> Dict[str, dict]:
         "size": 1, "category5": 1, "vendor_name": 1, "vendor_id": 1,
         "cost_price": 1, "variants": 1,
     }
-    async for product in product_collection.find({"tenant_id": tenant_id}, projection):
+    async for product in product_collection.find({"tenant_id": tenant_id}, projection).batch_size(2000):
         barcode = (product.get("barcode") or "").strip()
         if barcode:
             by_barcode[barcode] = product
@@ -281,7 +281,7 @@ async def _compute_demand_forecast(tenant_id: str, store_id: Optional[str], look
 
     barcode_aliases = await _barcode_identity_aliases(tenant_id)
     product_metadata = await _raphaaa_product_metadata(tenant_id)
-    async for inventory in inventory_collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stock_identity": 1, "product_id": 1, "variant_id": 1, "design_no": 1, "material_code": 1, "sku": 1, "vendor_barcode": 1, "barcode_policy": 1}):
+    async for inventory in inventory_collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stock_identity": 1, "product_id": 1, "variant_id": 1, "design_no": 1, "material_code": 1, "sku": 1, "vendor_barcode": 1, "barcode_policy": 1}).batch_size(2000):
         barcode = (inventory.get("barcode") or "").strip()
         identity = inventory.get("stock_identity") or barcode_aliases.get(barcode) or stock_identity(inventory)
         if barcode and identity:
@@ -299,7 +299,7 @@ async def _compute_demand_forecast(tenant_id: str, store_id: Optional[str], look
     weekly: Dict[str, Dict[tuple, float]] = defaultdict(lambda: defaultdict(float))
     meta: Dict[str, Dict[str, Any]] = {}
 
-    async for doc in sales_collection.find(match, {"items": 1, "created_at": 1}).sort("created_at", 1):
+    async for doc in sales_collection.find(match, {"items": 1, "created_at": 1}).sort("created_at", 1).batch_size(2000):
         created = doc.get("created_at")
         if not isinstance(created, datetime):
             continue
@@ -636,7 +636,7 @@ async def _barcode_stock_map(
         match: Dict[str, Any] = {"tenant_id": tenant_id, "store_id": store_id}
         if barcode_filter is not None:
             match["barcode"] = barcode_filter
-        async for doc in store_stock_collection.find(match, {"barcode": 1, "stockQty": 1}):
+        async for doc in store_stock_collection.find(match, {"barcode": 1, "stockQty": 1}).batch_size(2000):
             bc = (doc.get("barcode") or "").strip()
             if bc:
                 stock[bc] += float(doc.get("stockQty") or 0)
@@ -645,7 +645,7 @@ async def _barcode_stock_map(
             match = {"tenant_id": tenant_id}
             if barcode_filter is not None:
                 match["barcode"] = barcode_filter
-            async for doc in collection.find(match, {"barcode": 1, "stockQty": 1}):
+            async for doc in collection.find(match, {"barcode": 1, "stockQty": 1}).batch_size(2000):
                 bc = (doc.get("barcode") or "").strip()
                 if bc:
                     stock[bc] += float(doc.get("stockQty") or 0)
@@ -2429,7 +2429,7 @@ async def _sales_window_totals(tenant_id: str, since: datetime, until: datetime)
     total_revenue = 0.0
     total_units = 0.0
     bill_count = 0
-    async for doc in collection.find(match, {"items": 1}):
+    async for doc in collection.find(match, {"items": 1}).batch_size(2000):
         bill_count += 1
         for item in doc.get("items", []):
             qty = float(item.get("qty") or 0)
@@ -2465,7 +2465,7 @@ async def _dashboard_sales_kpis(tenant_id: str, lookback_days: int) -> Dict[str,
     if collection is sales_collection:
         match["type"] = "sale"
     daily_revenue: Dict[str, float] = {}
-    async for doc in collection.find(match, {"items": 1, "created_at": 1}):
+    async for doc in collection.find(match, {"items": 1, "created_at": 1}).batch_size(2000):
         created = doc.get("created_at")
         if not isinstance(created, datetime):
             continue
