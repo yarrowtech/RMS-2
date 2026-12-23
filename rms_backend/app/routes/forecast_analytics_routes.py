@@ -903,7 +903,7 @@ async def _tenant_stock_map(tenant_id: str, aliases: Dict[str, str]) -> Dict[str
         "vendor_barcode": 1, "barcode_policy": 1,
     }
     for collection in (inventory_collection, store_stock_collection):
-        async for doc in collection.find({"tenant_id": tenant_id}, projection):
+        async for doc in collection.find({"tenant_id": tenant_id}, projection).batch_size(2000):
             barcode = str(doc.get("barcode") or "").strip()
             identity = (
                 doc.get("stock_identity") or aliases.get(barcode) or stock_identity(doc)
@@ -931,7 +931,7 @@ async def _tenant_stock_ageing_map(tenant_id: str, aliases: Dict[str, str]) -> D
         "material_code": 1, "sku": 1, "vendor_barcode": 1, "barcode_policy": 1,
     }
     for collection in (inventory_collection, store_stock_collection):
-        async for doc in collection.find({"tenant_id": tenant_id}, projection):
+        async for doc in collection.find({"tenant_id": tenant_id}, projection).batch_size(2000):
             barcode = str(doc.get("barcode") or "").strip()
             identity = (
                 doc.get("stock_identity") or aliases.get(barcode) or stock_identity(doc)
@@ -959,7 +959,7 @@ async def _latest_grn_costs(tenant_id: str, aliases: Dict[str, str]) -> Dict[str
     cursor = grn_collection.find(
         {"tenant_id": tenant_id, "status": "Posted"},
         {"items": 1, "vendorName": 1, "createdAt": 1, "grnNo": 1},
-    ).sort("createdAt", 1)
+    ).sort("createdAt", 1).batch_size(2000)
     async for grn in cursor:
         for item in grn.get("items") or []:
             barcode = str(item.get("barcode") or item.get("_effective_barcode") or "").strip()
@@ -1003,7 +1003,7 @@ async def _compute_raphaaa_purchase_plan(tenant_id: str, payload: RaphaaaPurchas
         "applied_offer": 1, "discount_pct": 1, "appliedOffer": 1, "discount": 1,
         "promotion_name": 1, "promotion_type": 1, "promo_name": 1,
         "campaign_name": 1, "offer_name": 1, "coupon_code": 1,
-    }).sort("created_at", 1)
+    }).sort("created_at", 1).batch_size(2000)
 
     invoice_count = 0
     named_promotion_lines = 0
@@ -1317,7 +1317,7 @@ async def _compute_design_performance(
     cursor = sales_collection.find(
         {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}},
         {"type": 1, "created_at": 1, "items": 1, "summary": 1},
-    )
+    ).batch_size(2000)
     async for sale in cursor:
         created_at = sale.get("created_at")
         if not isinstance(created_at, datetime):
@@ -1374,7 +1374,7 @@ async def _compute_design_performance(
     async for batch in production_batches_collection.find(
         {"tenant_id": tenant_id, "status": "COMPLETED"},
         {"design_no": 1, "planned_quantity": 1, "completed_at": 1},
-    ):
+    ).batch_size(2000):
         key = _design_key(batch.get("design_no"))
         if not key:
             continue
@@ -1390,7 +1390,7 @@ async def _compute_design_performance(
         async for doc in collection.find(
             {"tenant_id": tenant_id},
             {"barcode": 1, "stockQty": 1, "freshQty": 1, "agedQty": 1, "design_no": 1},
-        ):
+        ).batch_size(2000):
             barcode = str(doc.get("barcode") or "").strip()
             master = product_metadata.get(barcode) or {}
             design_no = str(master.get("design_no") or master.get("category1") or doc.get("design_no") or "").strip()
@@ -1408,7 +1408,7 @@ async def _compute_design_performance(
             row["stitched_aged"] += max(0.0, aged)
             fill_meta(row, master)
 
-    async for doc in unstitched_stock_collection.find({"tenant_id": tenant_id}):
+    async for doc in unstitched_stock_collection.find({"tenant_id": tenant_id}).batch_size(2000):
         key = _design_key(doc.get("design_key") or doc.get("design_no"))
         pcs = _number(doc.get("pcs"))
         if not key or pcs <= 0:
@@ -1478,7 +1478,7 @@ async def _compute_design_performance(
         pack async for pack in tech_packs_collection.find(
             {"tenant_id": tenant_id},
             {"design_no": 1, "tech_pack_no": 1, "version": 1, "status": 1, "updated_at": 1, "created_at": 1},
-        )
+        ).batch_size(2000)
     ])
     for row in rows:
         decision = decide_action(
@@ -1701,7 +1701,7 @@ async def _compute_restock_alerts(tenant_id: str, days: int) -> dict:
 
     stock_by_barcode: Dict[str, float] = defaultdict(float)
     for collection in (inventory_collection, store_stock_collection):
-        async for doc in collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}):
+        async for doc in collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}).batch_size(2000):
             bc = str(doc.get("barcode") or "").strip()
             if bc:
                 stock_by_barcode[bc] += _number(doc.get("stockQty"))
@@ -2003,7 +2003,7 @@ async def _design_sales_explorer(
     # same source and sum-across-barcodes approach as _compute_restock_alerts.
     stock_by_barcode: Dict[str, float] = defaultdict(float)
     for collection in (inventory_collection, store_stock_collection):
-        async for doc in collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}):
+        async for doc in collection.find({"tenant_id": tenant_id}, {"barcode": 1, "stockQty": 1}).batch_size(2000):
             bc = str(doc.get("barcode") or "").strip()
             if bc:
                 stock_by_barcode[bc] += _number(doc.get("stockQty"))
@@ -2221,7 +2221,7 @@ async def _compute_design_themes(
         {"tenant_id": tenant_id},
         {"design_no": 1, "style_name": 1, "tech_pack_no": 1, "version": 1, "status": 1,
          "updated_at": 1, "created_at": 1, "collection": 1, "theme_name": 1, "theme_id": 1},
-    ):
+    ).batch_size(2000):
         key = _design_key(pack.get("design_no"))
         if not key:
             continue
@@ -2382,7 +2382,7 @@ async def tag_raphaaa_design_theme(
     skipped_linked: List[str] = []
     async for pack in tech_packs_collection.find(
         {"tenant_id": tenant_id}, {"design_no": 1, "theme_id": 1},
-    ):
+    ).batch_size(2000):
         key = _design_key(pack.get("design_no"))
         if key not in wanted:
             continue
