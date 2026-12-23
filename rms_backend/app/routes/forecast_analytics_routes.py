@@ -14,6 +14,8 @@ transaction volume per tenant to justify one, and a transparent, auditable
 method is more useful for "why did the system suggest this" than a black
 box would be at this stage.
 """
+import hashlib
+import json
 import math
 import re
 from collections import defaultdict
@@ -58,7 +60,7 @@ from ..db import (
     stores_collection, store_stock_collection, tech_packs_collection, tenants_collection, unstitched_stock_collection,
     vendor_catalogue_collection, vendor_tenant_links_collection, vendors_collection,
     forecast_low_stock_alerts_collection, forecast_restock_drafts_collection,
-    forecast_dashboard_cache_collection,
+    forecast_dashboard_cache_collection, forecast_param_cache_collection,
     internal_notifications_collection, production_batches_collection,
 )
 from .citimart_data_hub_routes import _build_location_lookup, _resolve_location
@@ -1251,7 +1253,23 @@ async def build_raphaaa_purchase_plan(
             status_code=404,
             detail="This purchase policy is configured only for the Raphaaa tenant.",
         )
-    return await _compute_raphaaa_purchase_plan(ctx["tenant_id"], payload)
+    tenant_id = ctx["tenant_id"]
+    params = {
+        "history_periods": payload.history_periods, "period_mode": payload.period_mode,
+        "season_start_month": payload.season_start_month, "season_end_month": payload.season_end_month,
+    }
+
+    cached = await _get_param_cache(tenant_id, "purchase-plan-raphaaa", params)
+    if cached:
+        result = dict(cached["payload"])
+        result["cached_at"] = cached["computed_at"].isoformat() + "Z"
+        return result
+
+    result = await _compute_raphaaa_purchase_plan(tenant_id, payload)
+    await _set_param_cache(tenant_id, "purchase-plan-raphaaa", params, result)
+    result = dict(result)
+    result["cached_at"] = datetime.utcnow().isoformat() + "Z"
+    return result
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1583,6 +1601,40 @@ async def _compute_design_performance(
     }
 
 
+def _param_cache_key(endpoint: str, params: Dict[str, Any]) -> str:
+    normalized = json.dumps(params, sort_keys=True, default=str)
+    return f"{endpoint}:{hashlib.sha256(normalized.encode()).hexdigest()[:16]}"
+
+
+async def _get_param_cache(tenant_id: str, endpoint: str, params: Dict[str, Any]) -> Optional[dict]:
+    return await forecast_param_cache_collection.find_one(
+        {"tenant_id": tenant_id, "cache_key": _param_cache_key(endpoint, params)}
+    )
+
+
+async def _set_param_cache(tenant_id: str, endpoint: str, params: Dict[str, Any], payload: dict) -> None:
+    await forecast_param_cache_collection.replace_one(
+        {"tenant_id": tenant_id, "cache_key": _param_cache_key(endpoint, params)},
+        {
+            "tenant_id": tenant_id, "cache_key": _param_cache_key(endpoint, params),
+            "endpoint": endpoint, "params": params, "payload": payload,
+            "computed_at": datetime.utcnow(),
+        },
+        upsert=True,
+    )
+
+
+# Default parameter combinations the background job (forecast_cache_job.py)
+# keeps warm for the Raphaaa-only endpoints below -- whatever each tab shows
+# on first open, before a user changes any filter. A non-default combination
+# is still served fast after its first request (see _get_param_cache's
+# cache-miss-fills-the-cache fallback in each endpoint), just not kept
+# warm proactively.
+DESIGN_PERFORMANCE_DEFAULT_PARAMS = {"history_years": 2, "good_top_pct": 30.0, "max_decline_pct": 50.0, "date_from": None, "date_to": None}
+DESIGN_THEMES_DEFAULT_PARAMS = {"history_years": 2, "good_top_pct": 30.0, "max_decline_pct": 50.0}
+PURCHASE_PLAN_RAPHAAA_DEFAULT_PARAMS = {"history_periods": 2, "period_mode": "calendar_year", "season_start_month": 10, "season_end_month": 2}
+
+
 @router.get("/design-performance/raphaaa")
 async def get_raphaaa_design_performance(
     history_years: int = Query(2, ge=1, le=5),
@@ -1594,7 +1646,27 @@ async def get_raphaaa_design_performance(
 ):
     if not is_raphaaa_tenant(ctx["tenant_id"]):
         raise HTTPException(status_code=404, detail="Design Performance is available only for the Raphaaa tenant.")
-    return await _compute_design_performance(ctx["tenant_id"], history_years, good_top_pct, max_decline_pct, date_from, date_to)
+    tenant_id = ctx["tenant_id"]
+    params = {"history_years": history_years, "good_top_pct": good_top_pct, "max_decline_pct": max_decline_pct, "date_from": date_from, "date_to": date_to}
+
+    # The underlying scan (full sales history, production batches, stock)
+    # is identical regardless of these params -- only the classification
+    # that follows it varies -- but splitting that out is a bigger refactor
+    # than this incident calls for, so caching is keyed on the exact
+    # parameter combination requested, same as the other two endpoints
+    # below. Every tab opens with the same default params, so this still
+    # turns the common case fast.
+    cached = await _get_param_cache(tenant_id, "design-performance", params)
+    if cached:
+        payload = dict(cached["payload"])
+        payload["cached_at"] = cached["computed_at"].isoformat() + "Z"
+        return payload
+
+    payload = await _compute_design_performance(tenant_id, history_years, good_top_pct, max_decline_pct, date_from, date_to)
+    await _set_param_cache(tenant_id, "design-performance", params, payload)
+    payload = dict(payload)
+    payload["cached_at"] = datetime.utcnow().isoformat() + "Z"
+    return payload
 
 
 async def _design_daily_sales(tenant_id: str, design_no: str, date_from: Optional[str], date_to: Optional[str]) -> list:
@@ -2349,7 +2421,20 @@ async def get_raphaaa_design_themes(
 ):
     if not is_raphaaa_tenant(ctx["tenant_id"]):
         raise HTTPException(status_code=404, detail="Theme Planning is available only for the Raphaaa tenant.")
-    return await _compute_design_themes(ctx["tenant_id"], history_years, good_top_pct, max_decline_pct)
+    tenant_id = ctx["tenant_id"]
+    params = {"history_years": history_years, "good_top_pct": good_top_pct, "max_decline_pct": max_decline_pct}
+
+    cached = await _get_param_cache(tenant_id, "design-themes", params)
+    if cached:
+        payload = dict(cached["payload"])
+        payload["cached_at"] = cached["computed_at"].isoformat() + "Z"
+        return payload
+
+    payload = await _compute_design_themes(tenant_id, history_years, good_top_pct, max_decline_pct)
+    await _set_param_cache(tenant_id, "design-themes", params, payload)
+    payload = dict(payload)
+    payload["cached_at"] = datetime.utcnow().isoformat() + "Z"
+    return payload
 
 
 class DesignThemeTagRequest(BaseModel):

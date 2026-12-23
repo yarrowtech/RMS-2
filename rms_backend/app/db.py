@@ -258,6 +258,19 @@ inventory_current_stock_meta_collection = db["inventory_current_stock_meta"]
 # replaced on every background refresh.
 forecast_dashboard_cache_collection = db["forecast_dashboard_cache"]
 
+# Generic cache for Forecast & Analytics endpoints whose heavy DB scan
+# genuinely depends on request parameters (date ranges, history length,
+# etc.) -- design-performance/raphaaa, design-themes/raphaaa and
+# purchase-plan/raphaaa. Keyed by (tenant_id, endpoint name, a hash of the
+# exact parameters used) rather than one document per tenant, since the
+# same tenant can legitimately need several different cached results (one
+# per distinct parameter combination actually requested). The background
+# job only ever refreshes the DEFAULT parameter combination (what a tab
+# shows on first open); a non-default combination is cached lazily the
+# first time someone requests it, same cache-miss-fills-the-cache
+# fallback the other caches use.
+forecast_param_cache_collection = db["forecast_param_cache"]
+
 # Raphaa pilot Sales & Stock Data Hub — audit + rollback log for every
 # spreadsheet import run that wrote into inventory / store_stock / sales.
 # Purely additive: nothing outside forecast_data_hub_routes.py reads or
@@ -614,3 +627,4 @@ async def ensure_procurement_indexes():
     await inventory_current_stock_cache_collection.create_index([("tenant_id", 1), ("sort_key", 1)], name="current_stock_cache_tenant_sort")
     await inventory_current_stock_meta_collection.create_index("tenant_id", unique=True, name="current_stock_meta_tenant_unique")
     await forecast_dashboard_cache_collection.create_index("tenant_id", unique=True, name="forecast_dashboard_cache_tenant_unique")
+    await forecast_param_cache_collection.create_index([("tenant_id", 1), ("cache_key", 1)], unique=True, name="forecast_param_cache_tenant_key_unique")
