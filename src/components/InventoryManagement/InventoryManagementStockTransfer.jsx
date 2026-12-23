@@ -891,11 +891,12 @@ import toast from "react-hot-toast";
 import {
   FaExchangeAlt, FaWarehouse, FaLayerGroup, FaFilter,
   FaBuilding, FaSearch, FaPlus, FaSave, FaTrash,
-  FaEdit, FaFilePdf, FaTimes, FaChevronDown, FaChevronUp,
-  FaSync, FaInbox, FaClock, FaCheckCircle, FaBarcode,
+  FaEdit, FaFilePdf, FaFileExcel, FaTimes, FaChevronDown, FaChevronUp,
+  FaSync, FaInbox, FaClock, FaCheckCircle, FaBarcode, FaCalendarAlt,
 } from "react-icons/fa";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import * as XLSX from "xlsx";
 import DocumentComments from "../DocumentComments.jsx";
 
 const API = APP_API_URL;
@@ -1054,6 +1055,13 @@ export default function StockTransfer() {
   const [outDocNo,      setOutDocNo]     = useState("");
   const [outTransporter,setOutTransporter]=useState("");
   const [outStatus,     setOutStatus]    = useState("");
+  // Date filter -- From/To pick a range; setting just one of them acts as an
+  // open-ended range; setting both to the same day picks that one specific
+  // date. Filtered against createdAt (a reliable ISO timestamp) rather than
+  // the free-text "date" display field, which can be hand-edited and isn't
+  // safe to sort/compare across months.
+  const [outDateFrom,   setOutDateFrom]  = useState("");
+  const [outDateTo,     setOutDateTo]    = useState("");
 
   /* ── fetch ── */
   const fetchAll = useCallback(async () => {
@@ -1123,6 +1131,12 @@ export default function StockTransfer() {
         if (outDocNo      && !(rec.documentNo||"").toLowerCase().includes(outDocNo.toLowerCase()))     return false;
         if (outTransporter&& !(rec.transporter||"").toLowerCase().includes(outTransporter.toLowerCase()))return false;
         if (outStatus     && !(rec.status||"").toLowerCase().includes(outStatus.toLowerCase()))        return false;
+        if (outDateFrom || outDateTo) {
+          const recDay = (rec.createdAt || "").slice(0, 10); // ISO -> YYYY-MM-DD
+          if (!recDay) return false;
+          if (outDateFrom && recDay < outDateFrom) return false;
+          if (outDateTo   && recDay > outDateTo)   return false;
+        }
       }
       if (q) {
         const hit = [rec.refNo,rec.documentNo,rec.invoiceNo,rec.transporter,rec.gateEntryNo,rec.logisticNo]
@@ -1132,7 +1146,7 @@ export default function StockTransfer() {
       }
       return true;
     });
-  }, [outRecords, inRecords, activeTab, search, outOwnerSite, outToWh, outInvoiceNo, outDocNo, outTransporter, outStatus]);
+  }, [outRecords, inRecords, activeTab, search, outOwnerSite, outToWh, outInvoiceNo, outDocNo, outTransporter, outStatus, outDateFrom, outDateTo]);
 
   /* ── line helpers ── */
  const setLineOut = (lineId, patch) => setFormOut(s => ({
@@ -1416,6 +1430,41 @@ export default function StockTransfer() {
     toast.success("PDF exported!");
   };
 
+  /* ── Excel export (bulk) -- same filtered rows as the PDF above, kept as
+     raw numbers rather than "Rs."-prefixed strings so Qty/Rate/Value stay
+     usable for sums/pivots once opened in a spreadsheet. ── */
+  const exportExcel = () => {
+    const createdOn = todayYmd();
+    const targetRecs = filtered;
+    if (!targetRecs.length) { toast.error("No records to export."); return; }
+
+    const isOut = activeTab === "out";
+    const head = isOut
+      ? ["Date","Ref No","Invoice","From","To","Status","SKU","Barcode","Product","Qty","Rate","Value"]
+      : ["Date","Ref No","From Out Ref","Source","Dest","Status","SKU","Barcode","Product","Qty","Rate","Value"];
+
+    const body = [];
+    targetRecs.forEach(rec => {
+      (rec.lines||[]).forEach(l => {
+        const qty = Number(l.qty||0), rate = Number(l.rate||0);
+        body.push([
+          rec.date, rec.refNo,
+          isOut ? rec.invoiceNo||"" : rec.outDocNo||"",
+          rec.fromWh, rec.toWh, rec.status||"",
+          l.sku||"", l.barcode||"", l.product||"",
+          qty, rate, +(qty*rate).toFixed(2),
+        ]);
+      });
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
+    ws["!cols"] = head.map((_, i) => ({ wch: i === 8 ? 28 : 14 }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, isOut ? "Transfer Out" : "Transfer In");
+    XLSX.writeFile(wb, `stock-transfer-${activeTab}-${createdOn}.xlsx`);
+    toast.success("Excel exported!");
+  };
+
   /* ── totals ── */
   const totOut = useMemo(() => ({ qty: sumQty(formOut.lines), val: sumVal(formOut.lines), valid: formOut.lines.filter(l=>(l.product||"").trim()&&Number(l.qty)>0).length }), [formOut.lines]);
 
@@ -1430,8 +1479,9 @@ export default function StockTransfer() {
 
   const clearFilters = () => {
     setSearch(""); setOutOwnerSite(""); setOutToWh(""); setOutInvoiceNo(""); setOutDocNo(""); setOutTransporter(""); setOutStatus("");
+    setOutDateFrom(""); setOutDateTo("");
   };
-  const hasFilters = search||outOwnerSite||outToWh||outInvoiceNo||outDocNo||outTransporter||outStatus;
+  const hasFilters = search||outOwnerSite||outToWh||outInvoiceNo||outDocNo||outTransporter||outStatus||outDateFrom||outDateTo;
 
   return (
     <div className="min-h-full w-full px-3 sm:px-4 lg:px-6 py-4 flex flex-col gap-4">
@@ -1453,6 +1503,9 @@ export default function StockTransfer() {
           </button>
           <button onClick={exportPdf} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-sky-600 text-white text-sm font-semibold hover:bg-sky-700 transition shadow-sm">
             <FaFilePdf /> Export PDF
+          </button>
+          <button onClick={exportExcel} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 transition shadow-sm">
+            <FaFileExcel /> Export Excel
           </button>
           <button onClick={() => { setEditId(null); setFormOut(emptyOut()); setSecOut({general:true,additional:false,quickScan:false,itemInfo:false}); setSubOut({logistics:false,others:false}); setOpenOut(true); }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition shadow-sm">
@@ -1487,13 +1540,15 @@ export default function StockTransfer() {
           {/* Filters (Out tab only — In is read-only history) */}
           {activeTab === "out" && (
             <div className="bg-white rounded-xl shadow-sm p-4 border border-slate-200">
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-9 gap-3">
                 <FiltInput label="Owner Site"  icon={<FaBuilding/>}   val={outOwnerSite}  set={setOutOwnerSite}  ph="Filter..." />
                 <FiltInput label="Destination" icon={<FaWarehouse/>}  val={outToWh}       set={setOutToWh}       ph="Filter..." />
                 <FiltInput label="Invoice No"  icon={<FaLayerGroup/>} val={outInvoiceNo}  set={setOutInvoiceNo}  ph="Filter..." />
                 <FiltInput label="Document No" icon={<FaLayerGroup/>} val={outDocNo}      set={setOutDocNo}      ph="Filter..." />
                 <FiltInput label="Transporter" icon={<FaWarehouse/>}  val={outTransporter}set={setOutTransporter} ph="Filter..." />
                 <FiltInput label="Status"      icon={<FaFilter/>}     val={outStatus}     set={setOutStatus}     ph="Dispatched / Received" />
+                <FiltInput label="Date From"   icon={<FaCalendarAlt/>} val={outDateFrom}  set={setOutDateFrom}  type="date" />
+                <FiltInput label="Date To"     icon={<FaCalendarAlt/>} val={outDateTo}    set={setOutDateTo}    type="date" />
                 <div>
                   <label className="text-xs font-bold text-slate-600 flex items-center gap-1 mb-1"><FaSearch className="text-slate-400"/> Search</label>
                   <div className="flex items-center gap-2 rounded-lg px-3 bg-slate-50 border border-slate-300">
@@ -1929,13 +1984,13 @@ export default function StockTransfer() {
 }
 
 /* ── UI primitives (unchanged) ── */
-function FiltInput({ label, icon, val, set, ph }) {
+function FiltInput({ label, icon, val, set, ph, type = "text" }) {
   return (
     <div>
       <label className="text-xs font-bold text-slate-600 flex items-center gap-1 mb-1">
         <span className="text-slate-400">{icon}</span> {label}
       </label>
-      <input value={val} onChange={e=>set(e.target.value)} placeholder={ph}
+      <input type={type} value={val} onChange={e=>set(e.target.value)} placeholder={ph}
         className="w-full bg-white rounded-lg px-3 py-2 text-xs text-slate-900 border border-slate-300 focus:border-indigo-400 outline-none placeholder:text-slate-400 transition"/>
     </div>
   );
