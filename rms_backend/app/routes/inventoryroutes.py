@@ -692,6 +692,18 @@ async def get_current_stock(
         division, section, department, grn_no, created_from, created_to,
         updated_from, updated_to, search, source, vendor, needs_fix,
     ])
+    # The "other" filters -- these narrow the row set BEFORE source_counts/
+    # vendor_names/needs_fix_count get computed (see the full-fetch path
+    # below), so the facet counts in the meta doc (computed over every row,
+    # no filters at all) are only valid to reuse when none of these are set.
+    # source/vendor/needs_fix alone are a genuinely common case -- clicking
+    # a source tab (e.g. "GRN Inward") right after opening the page -- and
+    # are each expressible as a direct Mongo filter, so they get their own
+    # fast path below instead of falling through to a full-tenant fetch.
+    other_filters_active = any([
+        division, section, department, grn_no, created_from, created_to,
+        updated_from, updated_to, search,
+    ])
     _cache_projection = {"_id": 0, "tenant_id": 0, "sort_key": 0}
 
     # Fast path: a plain, unfiltered page load (the overwhelming common
@@ -718,6 +730,41 @@ async def get_current_stock(
             })
         # Cold start (no cache built yet for this tenant at all) falls
         # through to the full-fetch path below, same as a filtered request.
+
+    # Fast path #2: only source/vendor/needs_fix selected (a tab click, not
+    # a combined filter search) -- push the filter into Mongo itself instead
+    # of pulling every one of the tenant's rows across the wire just to
+    # throw most of them away in Python. This is the path a plain source-tab
+    # click (e.g. "GRN Inward") was hitting the slow full-fetch path for.
+    elif not other_filters_active:
+        meta = await inventory_current_stock_meta_collection.find_one({"tenant_id": tenant_id})
+        if meta:
+            mongo_query: Dict[str, Any] = {"tenant_id": tenant_id}
+            if source and source != "all":
+                mongo_query["source"] = source
+            if vendor:
+                mongo_query["vendor_name"] = vendor
+            if needs_fix:
+                blank_fields = ["division", "section", "department", "hsn_code", "sku"]
+                mongo_query["$or"] = (
+                    [{f: {"$in": [None, ""]}} for f in blank_fields]
+                    + [{f: {"$exists": False}} for f in blank_fields]
+                )
+            start = (page - 1) * page_size
+            total = await inventory_current_stock_cache_collection.count_documents(mongo_query)
+            cursor = inventory_current_stock_cache_collection.find(
+                mongo_query, _cache_projection
+            ).sort("sort_key", 1).skip(start).limit(page_size)
+            page_rows = [doc async for doc in cursor]
+            return JSONResponse({
+                "status": "success", "count": total, "data": page_rows,
+                "page": page, "page_size": page_size,
+                "pages": max(1, (total + page_size - 1) // page_size),
+                "summary": meta["summary"], "source_counts": meta["source_counts"],
+                "vendor_names": meta["vendor_names"], "needs_fix_count": meta["needs_fix_count"],
+                "cached_at": meta["computed_at"].isoformat() + "Z" if meta.get("computed_at") else None,
+            })
+        # Cold start falls through to the full-fetch path below.
 
     # Any filter is set, or this is a tenant's first-ever request before the
     # background job has run -- both need the full row set in memory, same
