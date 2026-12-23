@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Query, HTTPException, Depends
 from fastapi.responses import JSONResponse
 from typing import Optional, Dict, Any
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from bson import ObjectId
 from ..db import product_collection, inventory_collection, grn_collection, vendors_collection, reorder_rules_collection, stock_adjustments_collection, damage_return_collection, store_stock_collection, barcode_label_settings_collection, citimart_stock_snapshot_collection, sales_collection
 from .deps import get_hq_tenant, get_any_tenant, require_staff_tab
@@ -366,7 +366,11 @@ async def get_stock_as_on(
                 "department":  doc.get("department", ""),
             }
 
-    ledger_rows = await _collect_ledger_rows(tenant_id, None, ctx, product_master)
+    # Only movements AFTER as_on_date are ever used below (net_after only
+    # adds rows where r["date"] > as_on_date) -- passing as_on_date as the
+    # lower bound means this stops replaying the tenant's entire lifetime
+    # ledger on every call.
+    ledger_rows = await _collect_ledger_rows(tenant_id, None, ctx, product_master, since=as_on_date)
     net_after: Dict[str, float] = {}
     for r in ledger_rows:
         if r["date"] > as_on_date:
@@ -465,7 +469,7 @@ async def get_current_stock(
     async for grn in grn_collection.find(
         {"status": "Posted", "tenant_id": tenant_id},
         {"grnDate": 1, "items.barcode": 1, "items.design_no": 1, "_id": 0}
-    ):
+    ).batch_size(5000):
         grn_date = (grn.get("grnDate") or "")[:10]
         if not grn_date:
             continue
@@ -1042,13 +1046,22 @@ async def resync_from_grns(payload: dict = {}, ctx: dict = Depends(get_hq_tenant
 # GET /inventory/stock-ledger
 # ─────────────────────────────────────────────
 
-async def _collect_ledger_rows(tenant_id: str, store_id: Optional[str], ctx: dict, product_master: dict) -> list:
+async def _collect_ledger_rows(tenant_id: str, store_id: Optional[str], ctx: dict, product_master: dict, since: Optional[str] = None) -> list:
     """
     Shared by /stock-ledger and /daily-stock-movement — every stock-moving
     event combining:
       1. GRN Posted items     → doc_type = "GRN (Purchase In)"
       2. GRN Cancelled items  → doc_type = "GRN Reversal"
       3. inventory adjustments → doc_type = "Adjustment" / "POS Sale" / "POS Return"
+
+    `since` (YYYY-MM-DD) pushes a lower date bound down into both queries
+    instead of pulling the tenant's *entire* lifetime ledger into Python on
+    every call -- without it, this replays every GRN and every POS sale/
+    adjustment ever recorded, which only gets slower the longer a tenant has
+    been live. Callers that only need recent movements (e.g. /hierarchy-
+    sales-report reconstructing qty as of a given date) should pass it;
+    /stock-ledger passes its own from_date filter through so "no filter"
+    still means "full history", unchanged.
     """
     rows = []
 
@@ -1056,7 +1069,9 @@ async def _collect_ledger_rows(tenant_id: str, store_id: Optional[str], ctx: dic
     grn_query = {"status": {"$in": ["Posted", "Cancelled"]}, "tenant_id": tenant_id}
     if store_id:
         grn_query["receiving_store_id"] = store_id
-    async for grn in grn_collection.find(grn_query):
+    if since:
+        grn_query["grnDate"] = {"$gte": since}
+    async for grn in grn_collection.find(grn_query).batch_size(5000):
         grn_no    = grn.get("grnNo", "")
         grn_date  = (grn.get("grnDate") or "")[:10]
         vendor    = grn.get("vendorName", "")
@@ -1102,15 +1117,22 @@ async def _collect_ledger_rows(tenant_id: str, store_id: Optional[str], ctx: dic
     if store_id:
         adjustment_collection = store_stock_collection
         adjustment_query["store_id"] = store_id
-    async for doc in adjustment_collection.find(adjustment_query):
+    if since:
+        # $elemMatch both narrows to docs that actually have a qualifying
+        # adjustment (skipping items untouched since `since` entirely) and
+        # replaces the plain exists/non-empty check above.
+        adjustment_query["adjustments"] = {"$elemMatch": {"adjustedAt": {"$gte": since}}}
+    async for doc in adjustment_collection.find(adjustment_query).batch_size(5000):
         bc = (doc.get("barcode") or "").strip()
         if not bc:
             continue
         pm = product_master.get(bc, {})
 
         for adj in doc.get("adjustments", []):
-            qty_change  = float(adj.get("qty_change", 0))
             adjusted_at = (adj.get("adjustedAt") or "")[:10]
+            if since and adjusted_at < since:
+                continue
+            qty_change  = float(adj.get("qty_change", 0))
             reason      = adj.get("reason", "")
             adjusted_by = adj.get("adjustedBy", "")
 
@@ -1164,7 +1186,7 @@ async def get_stock_ledger(
     tenant_id = ctx["tenant_id"]
     store_id = active_store_id(ctx)
     product_master = await build_product_master(tenant_id)
-    rows = await _collect_ledger_rows(tenant_id, store_id, ctx, product_master)
+    rows = await _collect_ledger_rows(tenant_id, store_id, ctx, product_master, since=from_date)
 
     # ── Apply filters ─────────────────────────────────────────────────────
     if division:
@@ -2196,7 +2218,7 @@ async def get_item_aging(
     async for grn in grn_collection.find(
         {"status": "Posted", "tenant_id": tenant_id},
         {"grnDate": 1, "items.barcode": 1, "items.design_no": 1, "_id": 0}
-    ):
+    ).batch_size(5000):
         grn_date = (grn.get("grnDate") or "")[:10]
         if not grn_date:
             continue
@@ -2467,30 +2489,37 @@ async def get_hierarchy_sales_report(
     stock_query = {"tenant_id": tenant_id}
     if scoped_store_id:
         stock_query["store_id"] = scoped_store_id
-    async for doc in stock_source.find(stock_query):
+    async for doc in stock_source.find(stock_query).batch_size(5000):
         bc = (doc.get("barcode") or "").strip()
         if bc:
             stock_map[bc] = {"stockQty": _num(doc.get("stockQty"))}
 
-    ledger_rows = await _collect_ledger_rows(tenant_id, scoped_store_id, ctx, product_master)
+    # Only movements after as_on_date matter below -- same lifetime-ledger
+    # fix as /stock-as-on.
+    ledger_rows = await _collect_ledger_rows(tenant_id, scoped_store_id, ctx, product_master, since=as_on_date)
     net_after: Dict[str, float] = {}
     for r in ledger_rows:
         if r["date"] > as_on_date:
             net_after[r["barcode"]] = net_after.get(r["barcode"], 0.0) + (r["in_qty"] - r["out_qty"])
 
     # ── qty sold + net sale over [date_from, date_to] ───────────────────────
-    sales_query: Dict[str, Any] = {"tenant_id": tenant_id, "type": {"$in": ["sale", "return"]}}
+    # Pushed the date range down into the query itself -- this used to fetch
+    # every sale/return the tenant has EVER recorded and filter the window in
+    # Python, which only got slower the longer the tenant had been live.
+    range_start = datetime.strptime(date_from, "%Y-%m-%d")
+    range_end = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
+    sales_query: Dict[str, Any] = {
+        "tenant_id": tenant_id, "type": {"$in": ["sale", "return"]},
+        "created_at": {"$gte": range_start, "$lt": range_end},
+    }
     if scoped_store_id:
         sales_query["store_id"] = scoped_store_id
     qty_sold: Dict[str, float] = {}
     net_sale: Dict[str, float] = {}
-    cursor = sales_collection.find(sales_query, {"type": 1, "created_at": 1, "items": 1, "summary": 1, "store_id": 1})
+    cursor = sales_collection.find(sales_query, {"type": 1, "created_at": 1, "items": 1, "summary": 1, "store_id": 1}).batch_size(5000)
     async for sale in cursor:
         created_at = sale.get("created_at")
         if not isinstance(created_at, datetime):
-            continue
-        sale_date = created_at.strftime("%Y-%m-%d")
-        if sale_date < date_from or sale_date > date_to:
             continue
         sign = -1.0 if sale.get("type") == "return" else 1.0
         bill_summary = sale.get("summary") or {}
@@ -2614,7 +2643,7 @@ async def get_warehouse_stock(
     product_master = await build_product_master(tenant_id)
 
     reorder_map: dict = {}
-    async for rule in reorder_rules_collection.find({"tenant_id": tenant_id}, {"barcode": 1, "reorder_level": 1, "_id": 0}):
+    async for rule in reorder_rules_collection.find({"tenant_id": tenant_id}, {"barcode": 1, "reorder_level": 1, "_id": 0}).batch_size(5000):
         bc = (rule.get("barcode") or "").strip()
         if bc:
             reorder_map[bc] = float(rule.get("reorder_level", 0) or 0)
@@ -2641,7 +2670,7 @@ async def get_warehouse_stock(
             "status":        stock_status(qty)["label"],
         })
 
-    async for doc in store_stock_collection.find({"tenant_id": tenant_id}):
+    async for doc in store_stock_collection.find({"tenant_id": tenant_id}).batch_size(5000):
         bc = (doc.get("barcode") or "").strip()
         if not bc:
             continue
@@ -2707,7 +2736,7 @@ async def get_daily_stock_movement(
     tenant_id = ctx["tenant_id"]
     store_id = active_store_id(ctx)
     product_master = await build_product_master(tenant_id)
-    rows = await _collect_ledger_rows(tenant_id, store_id, ctx, product_master)
+    rows = await _collect_ledger_rows(tenant_id, store_id, ctx, product_master, since=from_date)
 
     if warehouse and warehouse != "All":
         rows = [r for r in rows if r["warehouse"] == warehouse]
