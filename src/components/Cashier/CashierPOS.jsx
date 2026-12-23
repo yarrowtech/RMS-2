@@ -1094,7 +1094,15 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
     }
   };
 
-  const promoDiscount = isReturn ? 0 : Math.max(0, Number(promoPreview?.total_discount || 0));
+  // "Clear All Promotions" lets a cashier override an auto-matched
+  // promotion (e.g. a division/category/price-range rule rather than an
+  // explicit barcode list) that picked up items it wasn't meant to -- most
+  // commonly newly transferred-in stock that happens to share that
+  // taxonomy with an existing rule. Zeroing it here is only the preview;
+  // bill.skipAutoPromotions is sent to the backend too (see onFinalize/
+  // onSaveOffline below), since evaluate_promotions always re-runs
+  // server-side regardless of what's shown here.
+  const promoDiscount = isReturn || bill.skipAutoPromotions ? 0 : Math.max(0, Number(promoPreview?.total_discount || 0));
   const payable = Math.max(0, Math.abs(summary.netPayable) - promoDiscount);
   // Exchange: a prior return's credit can cover part or all of what's
   // actually owed on THIS cart — the cashier only needs to collect
@@ -1439,8 +1447,23 @@ const GenerateBillPopup = React.forwardRef(function GenerateBillPopup({ open, is
                     <span className="font-medium">{label}</span><span>{val}</span>
                   </div>
                 ))}
-                {promoDiscount > 0 && promoPreview?.applied?.length > 0 && (
-                  <p className="text-[11px] font-medium text-emerald-600">{promoPreview.applied.map((p) => p.name).join(", ")}</p>
+                {!bill.skipAutoPromotions && promoDiscount > 0 && promoPreview?.applied?.length > 0 && (
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-medium text-emerald-600">{promoPreview.applied.map((p) => p.name).join(", ")}</p>
+                    <button type="button" onClick={() => setBill(prev => ({ ...prev, skipAutoPromotions: true }))}
+                      className="shrink-0 cursor-pointer text-[10px] font-black uppercase tracking-wider text-rose-500 hover:text-rose-600">
+                      Clear All
+                    </button>
+                  </div>
+                )}
+                {bill.skipAutoPromotions && promoPreview?.applied?.length > 0 && (
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-medium text-slate-400">Promotions cleared for this bill</p>
+                    <button type="button" onClick={() => setBill(prev => ({ ...prev, skipAutoPromotions: false }))}
+                      className="shrink-0 cursor-pointer text-[10px] font-black uppercase tracking-wider text-violet-600 hover:text-violet-700">
+                      Re-apply
+                    </button>
+                  </div>
                 )}
                 <div className="flex justify-between border-t border-slate-200 pt-3 text-lg font-black text-slate-950">
                   <span className="uppercase">{isReturn ? "Credit Note Total" : "Net Payable"}</span>
@@ -2743,7 +2766,7 @@ export default function CashierPOS() {
   const clearAll = () => {
     setItems([]); setBarcode(""); setSearch(""); setSearchRes([]);
     setOriginalInvoice("");
-    setBill(prev => ({ ...prev, salesmanCode: "", customerName: "", mobile: "", customerEmail: "", offer: "", appliedOffer: 0, discount: "", discountType: "percent", promotionName: "", promotionType: "", paymentMethod: "Cash", redeemPoints: 0 }));
+    setBill(prev => ({ ...prev, salesmanCode: "", customerName: "", mobile: "", customerEmail: "", offer: "", appliedOffer: 0, discount: "", discountType: "percent", promotionName: "", promotionType: "", paymentMethod: "Cash", redeemPoints: 0, skipAutoPromotions: false }));
     setCartId(makeOfflineId());
     clearDraftCart();
   };

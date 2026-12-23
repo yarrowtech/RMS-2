@@ -1379,7 +1379,16 @@ async def save_bill(
     auto_promotion_discount = 0.0
     bill_mobile = str(bill_meta.get("mobile") or "").strip()
     customer_loyalty = await get_customer_loyalty_context(tenant_id, bill_mobile) if bill_mobile else None
-    if not is_return:
+    # "Clear All Promotions" in Generate Bill -- a cashier override for when
+    # an auto-matched promotion (e.g. a division/category/price-range rule,
+    # not an explicit barcode list) picks up items it wasn't meant to, such
+    # as newly transferred-in stock that happens to share that taxonomy.
+    # Skipping the evaluation entirely here (not just hiding it client-side)
+    # is required -- evaluate_promotions always re-runs server-side
+    # regardless of what the client shows, specifically so a client can't
+    # fake the discount; this is the one explicit, auditable exception.
+    skip_promotions = bool(bill_meta.get("skipAutoPromotions"))
+    if not is_return and not skip_promotions:
         now_for_promos = datetime.utcnow()
         active_promos = [
             p async for p in promotions_collection.find({"tenant_id": tenant_id, "enabled": True})
@@ -1522,6 +1531,7 @@ async def save_bill(
         },
         "auto_promotions_applied": auto_promotions_applied,
         "auto_promotion_discount": auto_promotion_discount,
+        "promotions_skipped": skip_promotions,
         "loyalty_points_redeemed": points_redeemed,
         "loyalty_points_redeemed_value": points_redeemed_value,
         "loyalty_points_earned": 0.0,   # filled in just below, once net_payable is final
