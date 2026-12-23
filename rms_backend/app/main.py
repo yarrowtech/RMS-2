@@ -17,6 +17,7 @@ from .rate_limit import limiter
 import asyncio
 from .error_log import log_error
 from .citimart_midnight_job import run_citimart_midnight_loop
+from .inventory_cache_job import run_inventory_cache_refresh_loop
 from .routes import superadmin_routes, auth_routes, admin_routes
 from .routes.staff_routes import router as staff_router
 from .routes.stock_take_routes import router as stock_take_router
@@ -257,6 +258,7 @@ async def startup_event():
     """Ensure Super Admin exists and syncs with .env credentials."""
     await ensure_procurement_indexes()
     asyncio.create_task(run_citimart_midnight_loop())
+    asyncio.create_task(run_inventory_cache_refresh_loop())
     existing = await admins_collection.find_one({"email": settings.superadmin_email})
 
     if not existing:

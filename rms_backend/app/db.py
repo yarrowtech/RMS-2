@@ -238,6 +238,20 @@ hr_floor_staff_collection       = db["hr_floor_staff"]
 forecast_low_stock_alerts_collection = db["forecast_low_stock_alerts"]
 forecast_restock_drafts_collection   = db["forecast_restock_drafts"]
 
+# Same recomputed-wholesale-on-a-schedule pattern as the two collections
+# above, applied to /inventory/current-stock's heavy Product Master +
+# inventory join. ONE DOCUMENT PER ROW (not one big document per tenant) --
+# a single document holding a whole tenant's rows still has to cross the
+# wire in full on every read, which measured just as slow as the live join
+# it was meant to replace. Per-row documents let an unfiltered page load use
+# a real server-side skip/limit (sort_key is a precomputed, index-friendly
+# sort string) and only pull back the ~100 rows it actually needs.
+# inventory_current_stock_meta_collection holds the one small per-tenant
+# summary/counts document (also wholesale-replaced every refresh) so a plain
+# page load never needs to re-scan every row just to show totals.
+inventory_current_stock_cache_collection = db["inventory_current_stock_cache"]
+inventory_current_stock_meta_collection = db["inventory_current_stock_meta"]
+
 # Raphaa pilot Sales & Stock Data Hub — audit + rollback log for every
 # spreadsheet import run that wrote into inventory / store_stock / sales.
 # Purely additive: nothing outside forecast_data_hub_routes.py reads or
@@ -591,3 +605,5 @@ async def ensure_procurement_indexes():
     await staff_tasks_collection.create_index([("tenant_id", 1), ("assigned_to", 1), ("status", 1)], name="staff_task_assignee_status")
     await staff_tasks_collection.create_index([("tenant_id", 1), ("assigned_by", 1), ("created_at", -1)], name="staff_task_assigner_created")
     await staff_tasks_collection.create_index([("tenant_id", 1), ("store_id", 1), ("status", 1)], name="staff_task_store_status")
+    await inventory_current_stock_cache_collection.create_index([("tenant_id", 1), ("sort_key", 1)], name="current_stock_cache_tenant_sort")
+    await inventory_current_stock_meta_collection.create_index("tenant_id", unique=True, name="current_stock_meta_tenant_unique")

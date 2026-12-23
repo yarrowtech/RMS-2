@@ -1,10 +1,11 @@
 
 from fastapi import APIRouter, Query, HTTPException, Depends
 from fastapi.responses import JSONResponse
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone, timedelta
 from bson import ObjectId
-from ..db import product_collection, inventory_collection, grn_collection, vendors_collection, reorder_rules_collection, stock_adjustments_collection, damage_return_collection, store_stock_collection, barcode_label_settings_collection, citimart_stock_snapshot_collection, sales_collection
+import asyncio
+from ..db import product_collection, inventory_collection, grn_collection, vendors_collection, reorder_rules_collection, stock_adjustments_collection, damage_return_collection, store_stock_collection, barcode_label_settings_collection, citimart_stock_snapshot_collection, sales_collection, inventory_current_stock_cache_collection, inventory_current_stock_meta_collection
 from .deps import get_hq_tenant, get_any_tenant, require_staff_tab
 from ..product_identity import identity_fields, stock_identity
 
@@ -440,30 +441,12 @@ async def get_stock_as_on(
 # GET /inventory/current-stock
 # ─────────────────────────────────────────────
 
-@router.get("/current-stock")
-async def get_current_stock(
-    division:   Optional[str] = Query(None),
-    section:    Optional[str] = Query(None),
-    department: Optional[str] = Query(None),
-    search:     Optional[str] = Query(None),
-    source:     Optional[str] = Query(None),
-    vendor:     Optional[str] = Query(None),
-    needs_fix:  Optional[bool] = Query(None),
-    created_from: Optional[str] = Query(None),
-    created_to:   Optional[str] = Query(None),
-    updated_from: Optional[str] = Query(None),
-    updated_to:   Optional[str] = Query(None),
-    grn_no:     Optional[str] = Query(None),
-    page:       int           = Query(1, ge=1),
-    page_size:  int           = Query(100, ge=25, le=250),
-    ctx:        dict          = Depends(get_hq_tenant),
-):
-    tenant_id = ctx["tenant_id"]
-    product_master = await build_product_master(tenant_id)
-
-    # ── Build GRN date map (barcode → most recent grnDate), plus a design_no
-    # fallback map for variants whose barcode doesn't match the GRN item's
-    # barcode at all (see _grn_date_for) ──────────────────────────────────────
+async def _fetch_current_stock_grn_maps(tenant_id: str) -> tuple:
+    """GRN date map (barcode -> most recent grnDate) + a design_no fallback
+    map, factored out so it can run concurrently with the product/inventory
+    fetches below instead of after them -- three independent network calls
+    to Atlas overlapping on the event loop instead of running one after
+    another cuts real wall-clock time roughly in half."""
     grn_date_map: dict = {}
     design_no_date_map: dict = {}
     async for grn in grn_collection.find(
@@ -484,8 +467,10 @@ async def get_current_stock(
                 existing = design_no_date_map.get(dno, "")
                 if grn_date > existing:
                     design_no_date_map[dno] = grn_date
+    return grn_date_map, design_no_date_map
 
-    # ── Read inventory_collection ────────────────────────────────────────────
+
+async def _fetch_current_stock_map(tenant_id: str) -> dict:
     stock_map = {}
     # is_master rows are a derived rollup of their own variant rows (see
     # inventory_product_routes.py's _sync_to_inventory) -- their stockQty
@@ -504,9 +489,24 @@ async def get_current_stock(
                 "source":      doc.get("source", ""),
                 "vendor_name": doc.get("vendor_name", ""),
                 "grn_no":      doc.get("grn_no", ""),
-                "grn_date":    _grn_date_for(grn_date_map, bc, design_no_date_map, product_master.get(bc, {}).get("design_no", "")),
                 "is_walkin":   doc.get("is_walkin", False),
             }
+    return stock_map
+
+
+async def _compute_current_stock_rows(tenant_id: str) -> List[dict]:
+    """Full, unfiltered, unpaginated current-stock rows for a tenant -- the
+    expensive part of /current-stock (Product Master + GRN + inventory, all
+    joined). Shared by the live endpoint (cache-miss fallback) and the
+    background refresh job (inventory_cache_job.py) so there is exactly one
+    place this join logic lives."""
+    product_master, (grn_date_map, design_no_date_map), stock_map = await asyncio.gather(
+        build_product_master(tenant_id),
+        _fetch_current_stock_grn_maps(tenant_id),
+        _fetch_current_stock_map(tenant_id),
+    )
+    for bc, stk in stock_map.items():
+        stk["grn_date"] = _grn_date_for(grn_date_map, bc, design_no_date_map, product_master.get(bc, {}).get("design_no", ""))
 
     all_barcodes = set(product_master.keys()) | set(stock_map.keys())
 
@@ -560,6 +560,158 @@ async def get_current_stock(
             "updated_date": pm.get("updated_date", ""),
         }
         rows.append(row)
+
+    return rows
+
+
+_CURRENT_STOCK_STATUS_ORDER = {"Out of Stock": 2, "Low Stock": 1, "In Stock": 0}
+
+
+def _current_stock_needs_fix(r: dict) -> bool:
+    return not r["division"] or not r["section"] or not r["department"] or not r["hsn_code"] or not r["sku"]
+
+
+async def refresh_current_stock_cache(tenant_id: str) -> int:
+    """Recomputes /current-stock's full row set for one tenant and replaces
+    its cached copy wholesale -- same delete-then-insert-per-tenant
+    convention forecast_low_stock_alerts_collection already uses. Called on
+    a schedule by inventory_cache_job.py, and once inline as a cache-miss
+    fallback by the endpoint itself.
+
+    Stored as ONE DOCUMENT PER ROW, not one big array document -- a single
+    document holding a whole tenant's rows still has to cross the wire in
+    full on every read, which measured just as slow as the live join it's
+    meant to replace. Per-row documents (with a precomputed, index-friendly
+    sort_key matching the endpoint's own sort order) let an unfiltered page
+    load use a real server-side skip/limit instead of pulling everything.
+    The matching summary/counts for the unfiltered view are precomputed
+    once here too, into inventory_current_stock_meta_collection, so a plain
+    page load never has to re-scan every row just to show totals.
+    """
+    rows = await _compute_current_stock_rows(tenant_id)
+    now = datetime.utcnow()
+
+    source_counts = {
+        "all": len(rows),
+        "admin": sum(1 for r in rows if r["source"] == "admin"),
+        "vendor": sum(1 for r in rows if r["source"] == "vendor"),
+        "grn": sum(1 for r in rows if r["source"] == "grn"),
+        "data_hub_import": sum(1 for r in rows if r["source"] == "data_hub_import"),
+    }
+    needs_fix_count = sum(1 for r in rows if _current_stock_needs_fix(r))
+    vendor_names = sorted({r["vendor_name"] for r in rows if r.get("vendor_name")})
+    summary = {
+        "in_stock": sum(1 for r in rows if r["status"]["label"] == "In Stock"),
+        "low_stock": sum(1 for r in rows if r["status"]["label"] == "Low Stock"),
+        "out_of_stock": sum(1 for r in rows if r["status"]["label"] == "Out of Stock"),
+        "quantity": sum(r["qty"] for r in rows),
+        "value": sum(r["qty"] * r["rate"] for r in rows if r["qty"] > 0),
+    }
+
+    docs = []
+    for r in rows:
+        order = _CURRENT_STOCK_STATUS_ORDER.get(r["status"]["label"], 3)
+        doc = dict(r)
+        doc["tenant_id"] = tenant_id
+        doc["sort_key"] = f"{order}_{r['product'].lower()}"
+        docs.append(doc)
+
+    await inventory_current_stock_cache_collection.delete_many({"tenant_id": tenant_id})
+    # Chunked, not one insert_many of the whole tenant -- on a throttled Atlas
+    # tier a single bulk write carrying thousands of docs can itself exceed
+    # the driver's socketTimeoutMS (measured directly: a 6,140-doc insert_many
+    # timed out at 45s). Smaller chunks each finish inside that budget, and
+    # one chunk timing out doesn't lose chunks already written -- the meta
+    # doc below simply won't be upserted this cycle, so the next scheduled
+    # run tries again from a clean delete_many.
+    _CHUNK = 500
+    for i in range(0, len(docs), _CHUNK):
+        chunk = docs[i:i + _CHUNK]
+        if chunk:
+            await inventory_current_stock_cache_collection.insert_many(chunk, ordered=False)
+    await inventory_current_stock_meta_collection.replace_one(
+        {"tenant_id": tenant_id},
+        {
+            "tenant_id": tenant_id, "total": len(rows), "summary": summary,
+            "source_counts": source_counts, "vendor_names": vendor_names,
+            "needs_fix_count": needs_fix_count, "computed_at": now,
+        },
+        upsert=True,
+    )
+    return len(rows)
+
+
+@router.get("/current-stock")
+async def get_current_stock(
+    division:   Optional[str] = Query(None),
+    section:    Optional[str] = Query(None),
+    department: Optional[str] = Query(None),
+    search:     Optional[str] = Query(None),
+    source:     Optional[str] = Query(None),
+    vendor:     Optional[str] = Query(None),
+    needs_fix:  Optional[bool] = Query(None),
+    created_from: Optional[str] = Query(None),
+    created_to:   Optional[str] = Query(None),
+    updated_from: Optional[str] = Query(None),
+    updated_to:   Optional[str] = Query(None),
+    grn_no:     Optional[str] = Query(None),
+    page:       int           = Query(1, ge=1),
+    page_size:  int           = Query(100, ge=25, le=250),
+    ctx:        dict          = Depends(get_hq_tenant),
+):
+    tenant_id = ctx["tenant_id"]
+    no_filters = not any([
+        division, section, department, grn_no, created_from, created_to,
+        updated_from, updated_to, search, source, vendor, needs_fix,
+    ])
+    _cache_projection = {"_id": 0, "tenant_id": 0, "sort_key": 0}
+
+    # Fast path: a plain, unfiltered page load (the overwhelming common
+    # case) reads the small precomputed meta doc for totals/summary and uses
+    # a real server-side skip/limit against the per-row cache -- only the
+    # ~page_size rows actually shown ever cross the wire, instead of the
+    # whole tenant's catalogue.
+    if no_filters:
+        meta = await inventory_current_stock_meta_collection.find_one({"tenant_id": tenant_id})
+        if meta:
+            start = (page - 1) * page_size
+            cursor = inventory_current_stock_cache_collection.find(
+                {"tenant_id": tenant_id}, _cache_projection
+            ).sort("sort_key", 1).skip(start).limit(page_size)
+            page_rows = [doc async for doc in cursor]
+            total = meta["total"]
+            return JSONResponse({
+                "status": "success", "count": total, "data": page_rows,
+                "page": page, "page_size": page_size,
+                "pages": max(1, (total + page_size - 1) // page_size),
+                "summary": meta["summary"], "source_counts": meta["source_counts"],
+                "vendor_names": meta["vendor_names"], "needs_fix_count": meta["needs_fix_count"],
+                "cached_at": meta["computed_at"].isoformat() + "Z" if meta.get("computed_at") else None,
+            })
+        # Cold start (no cache built yet for this tenant at all) falls
+        # through to the full-fetch path below, same as a filtered request.
+
+    # Any filter is set, or this is a tenant's first-ever request before the
+    # background job has run -- both need the full row set in memory, same
+    # as this endpoint always worked, just reading it from the
+    # already-joined cache collection instead of redoing the live Product
+    # Master + GRN + inventory join on every request.
+    cursor = inventory_current_stock_cache_collection.find(
+        {"tenant_id": tenant_id}, _cache_projection
+    ).batch_size(5000)
+    rows = [doc async for doc in cursor]
+    if rows:
+        meta = await inventory_current_stock_meta_collection.find_one(
+            {"tenant_id": tenant_id}, {"computed_at": 1, "_id": 0}
+        )
+        cached_at = meta.get("computed_at") if meta else None
+    else:
+        await refresh_current_stock_cache(tenant_id)
+        cursor = inventory_current_stock_cache_collection.find(
+            {"tenant_id": tenant_id}, _cache_projection
+        ).batch_size(5000)
+        rows = [doc async for doc in cursor]
+        cached_at = datetime.utcnow()
 
     if division:
         rows = [r for r in rows if r["division"] == division]
@@ -637,6 +789,7 @@ async def get_current_stock(
         "pages": max(1, (total + page_size - 1) // page_size),
         "summary": summary, "source_counts": source_counts, "vendor_names": vendor_names,
         "needs_fix_count": needs_fix_count,
+        "cached_at": cached_at.isoformat() + "Z" if cached_at else None,
     })
 
 

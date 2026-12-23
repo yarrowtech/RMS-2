@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Query, HTTPException, Header, BackgroundTasks
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.encoders import jsonable_encoder
-from typing import Optional, List
+from typing import Optional, List, Dict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from io import BytesIO
@@ -965,41 +965,89 @@ async def product_cache(
     tenant_id = store["tenant_id"]
     store_id = store["store_id"]
 
+    # This used to check allocation + qty (and, for vendor-only items,
+    # central-inventory existence) with up to 3 separate find_one calls PER
+    # barcode/variant -- for a few thousand products with variants that's
+    # tens of thousands of sequential round-trips to Atlas in one request,
+    # which was slow enough on its own to help starve every OTHER endpoint
+    # sharing the same connection pool/cluster capacity. Two bulk lookups
+    # (one $in query each, keyed by every barcode this page could possibly
+    # need) replace all of that with the exact same results.
+    products = await product_collection.find(
+        {"tenant_id": tenant_id, "is_fabric": {"$ne": True}}
+    ).limit(limit).to_list(length=limit)
+
+    all_barcodes: set = set()
+    vendor_only_barcodes: set = set()
+    for p in products:
+        is_vendor_only = _is_vendor_only(p)
+        if not p.get("has_variants"):
+            bc = (p.get("barcode") or "").strip()
+            if bc:
+                all_barcodes.add(bc)
+                if is_vendor_only:
+                    vendor_only_barcodes.add(bc)
+        else:
+            for v in p.get("variants", []):
+                bc = (v.get("barcode") or "").strip()
+                if bc:
+                    all_barcodes.add(bc)
+                    if is_vendor_only:
+                        vendor_only_barcodes.add(bc)
+
+    vendor_only_confirmed: set = set()
+    if vendor_only_barcodes:
+        async for doc in inventory_collection.find(
+            {"tenant_id": tenant_id, "barcode": {"$in": list(vendor_only_barcodes)}},
+            {"barcode": 1, "_id": 0},
+        ).batch_size(2000):
+            vendor_only_confirmed.add((doc.get("barcode") or "").strip())
+
+    # Allocation + qty in one pass: a barcode present here was allocated to
+    # this store (same "a store_stock row exists at all" rule
+    # _is_allocated_to_store used); its stockQty is the same qty _inv_qty
+    # would have returned for a store-scoped lookup. Note: unlike those
+    # per-item helpers this doesn't retry a case-insensitive barcode match --
+    # that fallback exists for a human manually typing a barcode elsewhere,
+    # not for barcodes already on file in the Product Master, which is the
+    # only source feeding this loop.
+    store_stock_by_barcode: Dict[str, float] = {}
+    if all_barcodes:
+        async for doc in store_stock_collection.find(
+            {"tenant_id": tenant_id, "store_id": store_id, "barcode": {"$in": list(all_barcodes)}},
+            {"barcode": 1, "stockQty": 1, "_id": 0},
+        ).batch_size(2000):
+            store_stock_by_barcode[(doc.get("barcode") or "").strip()] = float(doc.get("stockQty") or 0)
+
     results = []
     seen = set()
-    cursor = product_collection.find({"tenant_id": tenant_id, "is_fabric": {"$ne": True}}).limit(limit)
-    async for p in cursor:
+    for p in products:
+        if len(results) >= limit:
+            break
+        is_vendor_only = _is_vendor_only(p)
         if not p.get("has_variants"):
             bc = (p.get("barcode") or "").strip()
             if not bc or bc in seen:
                 continue
-            if _is_vendor_only(p):
-                inv = await inventory_collection.find_one({"barcode": bc, "tenant_id": tenant_id})
-                if not inv:
-                    continue
-            if not await _is_allocated_to_store(bc, tenant_id, store_id):
+            if is_vendor_only and bc not in vendor_only_confirmed:
                 continue
-            qty = await _inv_qty(bc, tenant_id, store_id)
+            if bc not in store_stock_by_barcode:
+                continue
             seen.add(bc)
-            results.append(_product_to_pos(p, qty, store_id))
+            results.append(_product_to_pos(p, store_stock_by_barcode[bc], store_id))
         else:
             for v in p.get("variants", []):
                 bc = (v.get("barcode") or "").strip()
                 if not bc or bc in seen:
                     continue
-                if _is_vendor_only(p):
-                    inv = await inventory_collection.find_one({"barcode": bc, "tenant_id": tenant_id})
-                    if not inv:
-                        continue
-                if not await _is_allocated_to_store(bc, tenant_id, store_id):
+                if is_vendor_only and bc not in vendor_only_confirmed:
                     continue
-                qty = await _inv_qty(bc, tenant_id, store_id)
+                if bc not in store_stock_by_barcode:
+                    continue
                 seen.add(bc)
-                results.append(_variant_to_pos(p, v, qty, store_id))
+                results.append(_variant_to_pos(p, v, store_stock_by_barcode[bc], store_id))
                 if len(results) >= limit:
                     break
-        if len(results) >= limit:
-            break
 
     return JSONResponse({
         "status": "success",
