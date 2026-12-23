@@ -85,13 +85,15 @@ class PromotionPayload(BaseModel):
     # _resolve_store_ids below.
     store_ids: List[str] = Field(default_factory=list)
 
-    # bogo / buy_x_get_y scope -- an explicit barcode list, AND/OR a set of
+    # bogo / buy_x_get_y scope -- an explicit barcode list, OR a set of
     # taxonomy/category filters (same contains-match + category1..6 model
     # Discount Manager's bulk rules use -- see discount_rules_routes.py).
-    # Barcodes are matched as their own alternative (so an old rule that
-    # only ever set barcodes keeps working exactly as before); when one or
-    # more of the filters below is set, an item must satisfy ALL of them
-    # (division AND brand AND price range AND ..., not just any one).
+    # A non-empty barcode list is authoritative -- it narrows scope to
+    # exactly those items and the filters below are ignored (see
+    # _item_in_promo_scope); the filters are only used as the matching
+    # method when barcodes is left empty, in which case an item must
+    # satisfy ALL of them (division AND brand AND price range AND ...,
+    # not just any one).
     barcodes: List[str] = Field(default_factory=list)
     division_match: str = ""
     section_match: str = ""
@@ -369,8 +371,8 @@ def _item_matches_filters(it: dict, p: dict) -> bool:
     """True only when at least one taxonomy/price/date filter is set on the
     promotion AND the item satisfies every one of them (AND, not OR) --
     same contains-match + category1..6 model as discount_rules_routes.py's
-    _matches, kept separate since promotions also has an independent
-    barcodes-list alternative evaluate_promotions already OR's this with."""
+    _matches. See _item_in_promo_scope below for how this combines with an
+    explicit barcode list."""
     def contains(field: str, needle: str) -> bool:
         needle = (needle or "").strip().lower()
         if not needle:
@@ -433,6 +435,27 @@ def _item_matches_filters(it: dict, p: dict) -> bool:
     return all(set_checks)
 
 
+def _item_in_promo_scope(it: dict, p: dict, barcodes: set) -> bool:
+    """Whether a cart item is covered by this promotion's scope.
+
+    FIXED 2026-12-23: barcodes and taxonomy/price/date filters used to be
+    OR'd together unconditionally -- meant for a promo scoped PURELY by
+    filters (no barcode list at all). But several live Raphaaa promotions
+    set an explicit barcode list (e.g. "these 8 T-shirts") *and* a
+    created_from/created_to window meant as that campaign's own validity
+    period -- under the old OR logic, the date window alone became an
+    alternate match path, so ANY product created in that window (including
+    brand-new stock just transferred into a store) qualified for the
+    discount, regardless of its actual barcode. An explicit barcode list is
+    now authoritative once set -- it narrows scope to exactly those items,
+    full stop. Filters are only used as the (sole) matching method when no
+    barcode list is set at all, which is the only case they were ever
+    meant to stand in for one."""
+    if barcodes:
+        return _norm_bc(it["barcode"]) in barcodes
+    return _item_matches_filters(it, p)
+
+
 def _compute_bogo_like(p: dict, items: List[dict]) -> Optional[tuple]:
     """Returns (discount_amount, matched_barcodes) or None if the rule
     doesn't fire at all. Pulled out of evaluate_promotions so its overlap
@@ -443,7 +466,7 @@ def _compute_bogo_like(p: dict, items: List[dict]) -> Optional[tuple]:
     matching_value = 0.0
     matched_barcodes = set()
     for it in items:
-        if (barcodes and _norm_bc(it["barcode"]) in barcodes) or _item_matches_filters(it, p):
+        if _item_in_promo_scope(it, p, barcodes):
             matching_qty += it["qty"]
             matching_value += it["qty"] * it["price"]
             matched_barcodes.add(_norm_bc(it["barcode"]))
@@ -506,7 +529,7 @@ def _compute_fixed_price(p: dict, items: List[dict]) -> Optional[tuple]:
     discount_amount = 0.0
     matched_barcodes = set()
     for it in items:
-        if (barcodes and _norm_bc(it["barcode"]) in barcodes) or _item_matches_filters(it, p):
+        if _item_in_promo_scope(it, p, barcodes):
             per_unit = max(0.0, float(it["price"]) - fixed_price)
             if per_unit <= 0:
                 continue
@@ -526,7 +549,7 @@ def _compute_quantity_tiers(p: dict, items: List[dict]) -> Optional[tuple]:
     matching_value = 0.0
     matched_barcodes = set()
     for it in items:
-        if (barcodes and _norm_bc(it["barcode"]) in barcodes) or _item_matches_filters(it, p):
+        if _item_in_promo_scope(it, p, barcodes):
             matching_qty += it["qty"]
             matching_value += it["qty"] * it["price"]
             matched_barcodes.add(_norm_bc(it["barcode"]))
