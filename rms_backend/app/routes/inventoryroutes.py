@@ -701,7 +701,7 @@ async def get_current_stock(
     # are each expressible as a direct Mongo filter, so they get their own
     # fast path below instead of falling through to a full-tenant fetch.
     other_filters_active = any([
-        division, section, department, grn_no, created_from, created_to,
+        division, section, department, created_from, created_to,
         updated_from, updated_to, search,
     ])
     _cache_projection = {"_id": 0, "tenant_id": 0, "sort_key": 0}
@@ -731,11 +731,14 @@ async def get_current_stock(
         # Cold start (no cache built yet for this tenant at all) falls
         # through to the full-fetch path below, same as a filtered request.
 
-    # Fast path #2: only source/vendor/needs_fix selected (a tab click, not
-    # a combined filter search) -- push the filter into Mongo itself instead
-    # of pulling every one of the tenant's rows across the wire just to
-    # throw most of them away in Python. This is the path a plain source-tab
-    # click (e.g. "GRN Inward") was hitting the slow full-fetch path for.
+    # Fast path #2: only source/vendor/needs_fix/grn_no selected (a tab
+    # click or a single GRN's "Print Labels" lookup, not a combined filter
+    # search) -- push the filter into Mongo itself instead of pulling every
+    # one of the tenant's rows across the wire just to throw most of them
+    # away in Python. This is the path a plain source-tab click (e.g. "GRN
+    # Inward") -- and, separately, the GRN detail screen's grn_no-only
+    # lookup for its Print Labels button -- were hitting the slow
+    # full-fetch path for.
     elif not other_filters_active:
         meta = await inventory_current_stock_meta_collection.find_one({"tenant_id": tenant_id})
         if meta:
@@ -744,6 +747,8 @@ async def get_current_stock(
                 mongo_query["source"] = source
             if vendor:
                 mongo_query["vendor_name"] = vendor
+            if grn_no:
+                mongo_query["grn_no"] = grn_no
             if needs_fix:
                 blank_fields = ["division", "section", "department", "hsn_code", "sku"]
                 mongo_query["$or"] = (
