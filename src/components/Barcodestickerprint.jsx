@@ -21,6 +21,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from
 import ReactDOM from "react-dom";
 import {
   buildEplJob, requestPrinterDevice, getRememberedPrinters, openRememberedPrinter, sendEplToDevice,
+  getAgentPrinters, sendEplToLocalAgent,
 } from "../lib/eplLabelPrint.js";
 
 function useJsBarcode() {
@@ -677,21 +678,59 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
     }
   }, []);
 
+  const buildEplForBatch = useCallback(() => buildEplJob(
+    printItems,
+    (item) => buildLabelRows(templateFields, labelFields(item), stName ? stName.toUpperCase() : ""),
+    { labelWidthMm: safePaperW, labelHeightMm: safePaperH, gapMm: GAP_MM, perRow },
+  ), [printItems, templateFields, stName, safePaperW, safePaperH, perRow]);
+
   const handleUsbPrint = useCallback(async () => {
     if (!usbDevice) { setUsbStatus("Connect a printer first."); return; }
     setUsbStatus("Printing…");
     try {
-      const epl = buildEplJob(
-        printItems,
-        (item) => buildLabelRows(templateFields, labelFields(item), stName ? stName.toUpperCase() : ""),
-        { labelWidthMm: safePaperW, labelHeightMm: safePaperH, gapMm: GAP_MM, perRow },
-      );
-      await sendEplToDevice(usbDevice, epl);
+      await sendEplToDevice(usbDevice, buildEplForBatch());
       setUsbStatus(`Sent ${printItems.length} label${printItems.length !== 1 ? "s" : ""} to printer.`);
     } catch (err) {
       setUsbStatus(err?.message || "USB print failed.");
     }
-  }, [usbDevice, printItems, templateFields, stName, safePaperW, safePaperH, perRow]);
+  }, [usbDevice, printItems, buildEplForBatch]);
+
+  // ── Local print-agent (Option B) ─────────────────────────────────────
+  // For tills where WebUSB can't open the printer directly (Windows'
+  // existing driver already claims the USB interface -- confirmed live on
+  // this fleet's GT800s as "Access denied"). label_print_agent/print_agent.py
+  // runs on the till and forwards the same EPL bytes to Windows' own print
+  // queue as a RAW job instead.
+  const AGENT_PRINTER_KEY = "rms_label_agent_printer_v1";
+  const [agentPrinterName, setAgentPrinterName] = useState(() => localStorage.getItem(AGENT_PRINTER_KEY) || "");
+  const [agentPrinters, setAgentPrinters] = useState([]);
+  const [agentStatus, setAgentStatus] = useState("");
+
+  useEffect(() => {
+    localStorage.setItem(AGENT_PRINTER_KEY, agentPrinterName);
+  }, [agentPrinterName]);
+
+  const handleListAgentPrinters = useCallback(async () => {
+    setAgentStatus("Looking for the local print agent…");
+    try {
+      const printers = await getAgentPrinters();
+      setAgentPrinters(printers);
+      setAgentStatus(printers.length ? "Pick this till's printer below." : "Agent is running but reports no printers installed.");
+    } catch (err) {
+      setAgentStatus(err?.message || "Could not reach the local print agent.");
+    }
+  }, []);
+
+  const handleAgentPrint = useCallback(async () => {
+    if (!agentPrinterName.trim()) { setAgentStatus("Enter this till's exact Windows printer name first."); return; }
+    setAgentStatus("Printing…");
+    try {
+      await sendEplToLocalAgent(buildEplForBatch(), agentPrinterName.trim());
+      setAgentStatus(`Sent ${printItems.length} label${printItems.length !== 1 ? "s" : ""} to printer.`);
+    } catch (err) {
+      setAgentStatus(err?.message || "Local agent print failed.");
+    }
+  }, [agentPrinterName, printItems, buildEplForBatch]);
 
   return ReactDOM.createPortal(
     <>
@@ -797,6 +836,35 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
               🖨️ Print
             </button>
           </div>
+        </div>
+
+        {/* Local print-agent (Option B — works when WebUSB "Access denied" on this till) */}
+        <div style={{ flexShrink:0, padding:"10px 22px", borderBottom:"1px solid #F1F5F9", background:"#F8FAFD", display:"flex", flexWrap:"wrap", gap:10, alignItems:"center" }}>
+          <span style={{ fontSize:9, fontWeight:700, color:"#64748B", textTransform:"uppercase", letterSpacing:"0.07em" }}>Or via Local Agent</span>
+          <input
+            list="rms-agent-printers"
+            value={agentPrinterName}
+            onChange={e => setAgentPrinterName(e.target.value)}
+            placeholder="Exact Windows printer name on this till"
+            style={{ flex:1, minWidth:200, padding:"7px 12px", borderRadius:8, border:"1.5px solid #E4EAF3", fontSize:12.5, outline:"none", boxSizing:"border-box" }}
+          />
+          <datalist id="rms-agent-printers">
+            {agentPrinters.map(p => <option key={p} value={p} />)}
+          </datalist>
+          <button onClick={handleListAgentPrinters} style={{
+            padding:"7px 12px", borderRadius:8, border:"1.5px solid #6366F1",
+            background:"#fff", color:"#4F46E5", fontWeight:700, fontSize:11.5, cursor:"pointer",
+          }}>
+            Find Printers
+          </button>
+          <button onClick={handleAgentPrint} style={{
+            padding:"8px 18px", borderRadius:8, border:"none",
+            background:"linear-gradient(135deg,#4F46E5,#4338CA)",
+            color:"#fff", fontWeight:800, fontSize:12.5, cursor:"pointer",
+          }}>
+            Agent Print
+          </button>
+          {agentStatus && <span style={{ fontSize:11, color:"#64748B", fontWeight:600 }}>{agentStatus}</span>}
         </div>
 
         {/* Tip */}

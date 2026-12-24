@@ -193,3 +193,39 @@ export async function sendEplToDevice(device, eplText) {
     }
   }
 }
+
+/* ── Local print-agent transport (Option B) ─────────────────────────────
+ * On Windows, a USB label printer that already has a normal Windows driver
+ * installed (which every till here does -- "ZDesigner GT800 (EPL)") keeps
+ * an exclusive claim on the USB interface, so WebUSB's device.open() often
+ * fails with "Access denied" -- confirmed live on this fleet's hardware.
+ * Rather than require replacing that driver binding (via Zadig) on all 5
+ * tills, label_print_agent/print_agent.py is a small local HTTP server the
+ * till runs once in the background; it hands the same EPL bytes to
+ * Windows' EXISTING print queue as a RAW job (no GDI rendering, so still
+ * pixel-identical across tills), sidestepping the USB claim entirely. */
+
+const DEFAULT_AGENT_URL = "http://127.0.0.1:9100";
+
+export async function getAgentPrinters(agentUrl = DEFAULT_AGENT_URL) {
+  const res = await fetch(`${agentUrl}/printers`);
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || "Could not list printers from the local agent.");
+  return body.printers || [];
+}
+
+export async function sendEplToLocalAgent(eplText, printerName, agentUrl = DEFAULT_AGENT_URL) {
+  let res;
+  try {
+    res = await fetch(`${agentUrl}/print`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ printerName, eplText }),
+    });
+  } catch {
+    throw new Error("Could not reach the local print agent -- is print_agent.py running on this till?");
+  }
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || "Local agent print failed.");
+  return body;
+}
