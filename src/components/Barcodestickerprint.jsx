@@ -19,6 +19,9 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import ReactDOM from "react-dom";
+import {
+  buildEplJob, requestPrinterDevice, getRememberedPrinters, openRememberedPrinter, sendEplToDevice,
+} from "../lib/eplLabelPrint.js";
 
 function useJsBarcode() {
   const [ready, setReady] = useState(!!window.JsBarcode);
@@ -634,6 +637,62 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
     win.document.close();
   }, [printItems, stName, templateFields, lw, lh, gap, rollW, perRow, scale]);
 
+  // ── Direct USB printing ──────────────────────────────────────────────
+  // Bypasses the browser print dialog entirely -- see src/lib/eplLabelPrint.js
+  // for why: on Raphaaa's 5 tills, each machine's own print-driver settings
+  // (margins/scale/paper size) could silently distort the barcode's bar
+  // widths, which is what made some printed labels unscannable even though
+  // they looked fine on screen. Sending raw EPL bytes straight to the
+  // printer over WebUSB means every till prints pixel-identical output
+  // regardless of that machine's driver config.
+  const [usbDevice, setUsbDevice] = useState(null);
+  const [usbStatus, setUsbStatus] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const remembered = await getRememberedPrinters().catch(() => []);
+      if (!cancelled && remembered.length > 0) {
+        try {
+          const device = await openRememberedPrinter(remembered[0]);
+          if (!cancelled) { setUsbDevice(device); setUsbStatus(`Connected: ${device.productName || "USB printer"}`); }
+        } catch {
+          // Previously granted but not opening right now (unplugged, in use
+          // elsewhere) -- fall through silently, "Connect Printer" button
+          // still lets the user retry.
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleConnectPrinter = useCallback(async () => {
+    setUsbStatus("Connecting…");
+    try {
+      const device = await requestPrinterDevice();
+      setUsbDevice(device);
+      setUsbStatus(`Connected: ${device.productName || "USB printer"}`);
+    } catch (err) {
+      setUsbStatus(err?.message || "Could not connect to printer.");
+    }
+  }, []);
+
+  const handleUsbPrint = useCallback(async () => {
+    if (!usbDevice) { setUsbStatus("Connect a printer first."); return; }
+    setUsbStatus("Printing…");
+    try {
+      const epl = buildEplJob(
+        printItems,
+        (item) => buildLabelRows(templateFields, labelFields(item), stName ? stName.toUpperCase() : ""),
+        { labelWidthMm: safePaperW, labelHeightMm: safePaperH, gapMm: GAP_MM, perRow },
+      );
+      await sendEplToDevice(usbDevice, epl);
+      setUsbStatus(`Sent ${printItems.length} label${printItems.length !== 1 ? "s" : ""} to printer.`);
+    } catch (err) {
+      setUsbStatus(err?.message || "USB print failed.");
+    }
+  }, [usbDevice, printItems, templateFields, stName, safePaperW, safePaperH, perRow]);
+
   return ReactDOM.createPortal(
     <>
       <ContentFitProbe templateFields={templateFields} lw={lw} baselineScale={paperScale} onMeasured={handleProbeMeasured} item={probeItem} storeName={stName} />
@@ -708,20 +767,42 @@ export default function BarcodeStickerPrint({ items = [], onClose, storeName = "
               style={{ width:"100%", padding:"7px 12px", borderRadius:8, border:"1.5px solid #E4EAF3", fontSize:13, outline:"none", boxSizing:"border-box" }} />
           </div>
 
-          <button onClick={handlePrint} style={{
-            padding:"10px 28px", borderRadius:10, border:"none",
-            background:"linear-gradient(135deg,#D97706,#B45309)",
-            color:"#fff", fontWeight:800, fontSize:14, cursor:"pointer",
-            boxShadow:"0 4px 14px rgba(217,119,6,0.4)",
-            display:"flex", alignItems:"center", gap:8, flexShrink:0,
-          }}>
-            🖨️ Print
-          </button>
+          <div style={{ display:"flex", gap:8, flexShrink:0 }}>
+            {usbDevice ? (
+              <button onClick={handleUsbPrint} style={{
+                padding:"10px 22px", borderRadius:10, border:"none",
+                background:"linear-gradient(135deg,#059669,#047857)",
+                color:"#fff", fontWeight:800, fontSize:14, cursor:"pointer",
+                boxShadow:"0 4px 14px rgba(5,150,105,0.4)",
+                display:"flex", alignItems:"center", gap:8,
+              }}>
+                🔌 USB Print
+              </button>
+            ) : (
+              <button onClick={handleConnectPrinter} style={{
+                padding:"10px 16px", borderRadius:10, border:"1.5px solid #059669",
+                background:"#fff", color:"#047857", fontWeight:700, fontSize:12.5, cursor:"pointer",
+                display:"flex", alignItems:"center", gap:6,
+              }}>
+                🔌 Connect Printer (USB)
+              </button>
+            )}
+            <button onClick={handlePrint} style={{
+              padding:"10px 28px", borderRadius:10, border:"none",
+              background:"linear-gradient(135deg,#D97706,#B45309)",
+              color:"#fff", fontWeight:800, fontSize:14, cursor:"pointer",
+              boxShadow:"0 4px 14px rgba(217,119,6,0.4)",
+              display:"flex", alignItems:"center", gap:8,
+            }}>
+              🖨️ Print
+            </button>
+          </div>
         </div>
 
         {/* Tip */}
         <div style={{ flexShrink:0, padding:"8px 22px", background:"#FFFBEB", borderBottom:"1px solid #FDE68A", fontSize:11, color:"#92400E", fontWeight:600 }}>
           💡 Print dialog → Printer: <strong>ZDesigner GT800 (EPL)</strong> · Paper: <strong>{Math.round(rollW/96*25.4)}×{safePaperH}mm</strong> · Margins: <strong>None</strong> · Scale: <strong>100%</strong>
+          {usbStatus && <> · <strong>USB:</strong> {usbStatus}</>}
         </div>
         {barcodeTooDense && (
           <div role="alert" style={{ flexShrink:0, padding:"10px 22px", background:"#FEF2F2", color:"#991B1B", fontSize:12, fontWeight:700 }}>
